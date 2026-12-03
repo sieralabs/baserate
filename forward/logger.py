@@ -73,11 +73,13 @@ def top_pools(key, n=50, max_pages=3):
 def load_v0(path):
     with open(path) as f:
         d = json.load(f)
+    # Prefer the survivorship-free stratum; fall back to the full-day table.
     transitions = {}
-    for row in d.get("age_band_transitions", []):
+    for row in d.get("age_band_transitions_unbiased_stratum",
+                     d.get("age_band_transitions", [])):
         transitions[(row["launchpad"], row["age_band"])] = row
     fallback = {}
-    for row in d.get("dead_at_24h", []):
+    for row in d.get("dead_at_24h_unbiased_stratum", d.get("dead_at_24h", [])):
         fallback[row["launchpad"]] = row
     return d, transitions, fallback
 

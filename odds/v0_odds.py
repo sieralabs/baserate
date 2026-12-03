@@ -92,6 +92,11 @@ def main():
     ap.add_argument("--out", default="/root/long-tail/data/odds/v0-odds.json")
     ap.add_argument("--cohort-label", default="pools born 27 Nov 2026 (UTC)")
     ap.add_argument("--model-version", default="v0")
+    ap.add_argument("--unbiased-from", default="2026-11-27T18:00:00Z",
+                    help="births at or after this instant were still younger "
+                         "than 7 days at capture time, so the stratum is "
+                         "survivorship-free; earlier births are survivors "
+                         "of the day-7 megafilter drop")
     args = ap.parse_args()
 
     import calendar
@@ -114,6 +119,11 @@ def main():
     per_dex_band = defaultdict(lambda: [0, 0])   # dex -> band -> [dead, n]
     per_dex_24h = defaultdict(lambda: [0, 0])    # dex -> dead at 24h check, all births
     per_dex_2x24 = defaultdict(lambda: [0, 0])   # dex -> 2x by 24h
+    # unbiased stratum: births new enough to be fully listed at capture time
+    ub_cutoff = to_ts(args.unbiased_from)
+    per_dex_24h_ub = defaultdict(lambda: [0, 0])
+    per_dex_2x24_ub = defaultdict(lambda: [0, 0])
+    per_dex_band_ub = defaultdict(lambda: [0, 0])
     censored = 0
     for rec in recs:
         candles = parse_candles(rec["candles"])
@@ -122,6 +132,7 @@ def main():
             continue
         birth = to_ts(rec["created_at"])
         dex = rec.get("dex") or "unknown"
+        unbiased = birth >= ub_cutoff
         # observable dead-at-24h only once the pool is older than 24h
         if now - birth >= 86400:
             d, _ = dead_at(candles, birth, 86400)
@@ -131,6 +142,14 @@ def main():
             if r is not None:
                 per_dex_2x24[dex][0] += 1 if r else 0
                 per_dex_2x24[dex][1] += 1
+            if unbiased:
+                if d:
+                    per_dex_24h_ub[dex][0] += 1
+                per_dex_24h_ub[dex][1] += 1
+                if r is not None:
+                    if r:
+                        per_dex_2x24_ub[dex][0] += 1
+                    per_dex_2x24_ub[dex][1] += 1
         for name, alive_s, check_s in bands:
             if now - birth < check_s:
                 continue  # outcome window not fully elapsed for this pool
@@ -140,6 +159,10 @@ def main():
             key = (dex, name)
             per_dex_band[key][0] += 1 if d else 0
             per_dex_band[key][1] += 1
+            if unbiased:
+                if d:
+                    per_dex_band_ub[key][0] += 1
+                per_dex_band_ub[key][1] += 1
 
     def table(counter):
         rows = []
@@ -170,11 +193,25 @@ def main():
             "interval": "Wilson 95%",
         },
         "odds_hidden_below_n": 300,
+        "survivorship_note": "The megafilter drops pools that stopped trading "
+                             "soon after day 7. Births before " + args.unbiased_from +
+                             " were captured only if they survived to sweep time, "
+                             "so full-day rates understate death. The "
+                             "unbiased_stratum tables contain only births from "
+                             + args.unbiased_from + " onward and are the v0 "
+                             "headline numbers.",
+        "unbiased_from": args.unbiased_from,
         "dead_at_24h": table(per_dex_24h),
+        "dead_at_24h_unbiased_stratum": table(per_dex_24h_ub),
         "reached_2x_by_24h": [{"launchpad": r["launchpad"], "n": r["n"],
                                "p_2x": r["p_dead"], "ci95": r["ci95"]}
                               for r in table(per_dex_2x24)],
+        "reached_2x_by_24h_unbiased_stratum": [
+            {"launchpad": r["launchpad"], "n": r["n"],
+             "p_2x": r["p_dead"], "ci95": r["ci95"]}
+            for r in table(per_dex_2x24_ub)],
         "age_band_transitions": band_table(per_dex_band),
+        "age_band_transitions_unbiased_stratum": band_table(per_dex_band_ub),
         "censored_no_candles": censored,
         "generated_at": _time.strftime("%Y-%m-%dT%H:%M:%SZ", _time.gmtime()),
     }
@@ -182,8 +219,8 @@ def main():
     with open(args.out, "w") as f:
         json.dump(out, f, indent=1)
     print(f"v0 odds written to {args.out}")
-    for r in out["dead_at_24h"]:
-        print(f"  {r['launchpad']}: dead@24h {r['p_dead']} N={r['n']} CI={r['ci95']}")
+    for r in out["dead_at_24h_unbiased_stratum"]:
+        print(f"  [unbiased] {r['launchpad']}: dead@24h {r['p_dead']} N={r['n']} CI={r['ci95']}")
 
 
 if __name__ == "__main__":
