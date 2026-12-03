@@ -1,0 +1,12 @@
+# data and secrets never belong in the repo
+*.db
+*.db-journal
+data/
+*keypair*
+*api-key*
+.env
+__pycache__/
+*.pyc
+.venv/
+venv/
+nohup.out
