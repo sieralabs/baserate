@@ -1,0 +1,1628 @@
+{
+ "model": "v0",
+ "model_version": "v0",
+ "cohort": "5,000-pool stratified sample of Solana pools born 27 Nov 2026 (UTC)",
+ "definitions": {
+  "dead": "no trade volume in the 24 hours before the check, or the last price complete by the check is at or below 10% of the maximum high to date",
+  "alive": "not dead at the band-start check (traded within the 24h before it and not 90% below peak)",
+  "candles": "hourly USD buckets from CoinGecko; a bucket exists only for hours with trades; the birth-hour bucket starts before birth",
+  "censoring": "pools whose outcome window has not fully elapsed are excluded from that outcome",
+  "interval": "Wilson 95%"
+ },
+ "odds_hidden_below_n": 300,
+ "survivorship_note": "The megafilter drops pools that stopped trading soon after day 7. Births before 2026-11-27T18:00:00Z were captured only if they survived to sweep time, so full-day rates understate death. The unbiased_stratum tables contain only births from 2026-11-27T18:00:00Z onward and are the v0 headline numbers.",
+ "unbiased_from": "2026-11-27T18:00:00Z",
+ "dead_at_24h": [
+  {
+   "launchpad": "bags-fm",
+   "n": 7,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.3543
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "n": 4,
+   "dead": 1,
+   "p_dead": 0.25,
+   "ci95": [
+    0.0456,
+    0.6994
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "manifest",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "n": 6,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.3903
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "n": 525,
+   "dead": 138,
+   "p_dead": 0.2629,
+   "ci95": [
+    0.227,
+    0.3021
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "n": 166,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.0226
+   ]
+  },
+  {
+   "launchpad": "meteora-dlmm-pro",
+   "n": 4,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.4899
+   ]
+  },
+  {
+   "launchpad": "moonit",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "n": 15,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.2039
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "n": 3913,
+   "dead": 815,
+   "p_dead": 0.2083,
+   "ci95": [
+    0.1958,
+    0.2213
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "n": 254,
+   "dead": 156,
+   "p_dead": 0.6142,
+   "ci95": [
+    0.553,
+    0.6719
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "n": 9,
+   "dead": 7,
+   "p_dead": 0.7778,
+   "ci95": [
+    0.4526,
+    0.9368
+   ]
+  },
+  {
+   "launchpad": "raydium-clmm",
+   "n": 8,
+   "dead": 1,
+   "p_dead": 0.125,
+   "ci95": [
+    0.0224,
+    0.4709
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "n": 48,
+   "dead": 1,
+   "p_dead": 0.0208,
+   "ci95": [
+    0.0037,
+    0.109
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "n": 30,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.1135
+   ]
+  }
+ ],
+ "dead_at_24h_unbiased_stratum": [
+  {
+   "launchpad": "bags-fm",
+   "n": 3,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "n": 2,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "n": 119,
+   "dead": 38,
+   "p_dead": 0.3193,
+   "ci95": [
+    0.2423,
+    0.4076
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "n": 42,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.0838
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "n": 2,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "n": 1011,
+   "dead": 228,
+   "p_dead": 0.2255,
+   "ci95": [
+    0.2008,
+    0.2523
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "n": 45,
+   "dead": 30,
+   "p_dead": 0.6667,
+   "ci95": [
+    0.5207,
+    0.7864
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "n": 3,
+   "dead": 1,
+   "p_dead": 0.3333,
+   "ci95": [
+    0.0615,
+    0.7923
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "n": 16,
+   "dead": 1,
+   "p_dead": 0.0625,
+   "ci95": [
+    0.0111,
+    0.2833
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "n": 3,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  }
+ ],
+ "reached_2x_by_24h": [
+  {
+   "launchpad": "bags-fm",
+   "n": 7,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.3543
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "n": 4,
+   "p_2x": 1.0,
+   "ci95": [
+    0.5101,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "n": 1,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "manifest",
+   "n": 1,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "n": 6,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.3903
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "n": 525,
+   "p_2x": 0.4762,
+   "ci95": [
+    0.4338,
+    0.5189
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "n": 166,
+   "p_2x": 0.2771,
+   "ci95": [
+    0.2146,
+    0.3497
+   ]
+  },
+  {
+   "launchpad": "meteora-dlmm-pro",
+   "n": 4,
+   "p_2x": 0.25,
+   "ci95": [
+    0.0456,
+    0.6994
+   ]
+  },
+  {
+   "launchpad": "moonit",
+   "n": 1,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "n": 15,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.2039
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "n": 3913,
+   "p_2x": 0.2481,
+   "ci95": [
+    0.2349,
+    0.2619
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "n": 254,
+   "p_2x": 0.5709,
+   "ci95": [
+    0.5094,
+    0.6302
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "n": 9,
+   "p_2x": 0.5556,
+   "ci95": [
+    0.2666,
+    0.8112
+   ]
+  },
+  {
+   "launchpad": "raydium-clmm",
+   "n": 8,
+   "p_2x": 0.125,
+   "ci95": [
+    0.0224,
+    0.4709
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "n": 48,
+   "p_2x": 0.25,
+   "ci95": [
+    0.1492,
+    0.3878
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "n": 30,
+   "p_2x": 0.0333,
+   "ci95": [
+    0.0059,
+    0.1667
+   ]
+  }
+ ],
+ "reached_2x_by_24h_unbiased_stratum": [
+  {
+   "launchpad": "bags-fm",
+   "n": 3,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "n": 1,
+   "p_2x": 1.0,
+   "ci95": [
+    0.2065,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "n": 1,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "n": 2,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "n": 119,
+   "p_2x": 0.4958,
+   "ci95": [
+    0.4075,
+    0.5843
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "n": 42,
+   "p_2x": 0.3333,
+   "ci95": [
+    0.2101,
+    0.4845
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "n": 2,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "n": 1011,
+   "p_2x": 0.2552,
+   "ci95": [
+    0.2293,
+    0.283
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "n": 45,
+   "p_2x": 0.4889,
+   "ci95": [
+    0.3496,
+    0.63
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "n": 3,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "n": 16,
+   "p_2x": 0.25,
+   "ci95": [
+    0.1018,
+    0.495
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "n": 3,
+   "p_2x": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  }
+ ],
+ "age_band_transitions": [
+  {
+   "launchpad": "bags-fm",
+   "age_band": "1h",
+   "n": 7,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.3543
+   ]
+  },
+  {
+   "launchpad": "bags-fm",
+   "age_band": "24h",
+   "n": 7,
+   "dead": 7,
+   "p_dead": 1.0,
+   "ci95": [
+    0.6457,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "bags-fm",
+   "age_band": "6h",
+   "n": 7,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.3543
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "age_band": "1h",
+   "n": 3,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "age_band": "24h",
+   "n": 3,
+   "dead": 3,
+   "p_dead": 1.0,
+   "ci95": [
+    0.4385,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "age_band": "6h",
+   "n": 3,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "age_band": "1h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "age_band": "24h",
+   "n": 1,
+   "dead": 1,
+   "p_dead": 1.0,
+   "ci95": [
+    0.2065,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "age_band": "6h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "manifest",
+   "age_band": "1h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "manifest",
+   "age_band": "24h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "manifest",
+   "age_band": "48h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "age_band": "1h",
+   "n": 5,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.4345
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "age_band": "24h",
+   "n": 6,
+   "dead": 6,
+   "p_dead": 1.0,
+   "ci95": [
+    0.6097,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "age_band": "6h",
+   "n": 5,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.4345
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "age_band": "1h",
+   "n": 402,
+   "dead": 18,
+   "p_dead": 0.0448,
+   "ci95": [
+    0.0285,
+    0.0697
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "age_band": "24h",
+   "n": 387,
+   "dead": 382,
+   "p_dead": 0.9871,
+   "ci95": [
+    0.9701,
+    0.9945
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "age_band": "48h",
+   "n": 5,
+   "dead": 3,
+   "p_dead": 0.6,
+   "ci95": [
+    0.2307,
+    0.8824
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "age_band": "6h",
+   "n": 388,
+   "dead": 2,
+   "p_dead": 0.0052,
+   "ci95": [
+    0.0014,
+    0.0186
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "age_band": "1h",
+   "n": 166,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.0226
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "age_band": "24h",
+   "n": 166,
+   "dead": 161,
+   "p_dead": 0.9699,
+   "ci95": [
+    0.9314,
+    0.9871
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "age_band": "48h",
+   "n": 5,
+   "dead": 5,
+   "p_dead": 1.0,
+   "ci95": [
+    0.5655,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "age_band": "6h",
+   "n": 166,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.0226
+   ]
+  },
+  {
+   "launchpad": "meteora-dlmm-pro",
+   "age_band": "1h",
+   "n": 4,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.4899
+   ]
+  },
+  {
+   "launchpad": "meteora-dlmm-pro",
+   "age_band": "24h",
+   "n": 4,
+   "dead": 2,
+   "p_dead": 0.5,
+   "ci95": [
+    0.15,
+    0.85
+   ]
+  },
+  {
+   "launchpad": "meteora-dlmm-pro",
+   "age_band": "48h",
+   "n": 2,
+   "dead": 1,
+   "p_dead": 0.5,
+   "ci95": [
+    0.0945,
+    0.9055
+   ]
+  },
+  {
+   "launchpad": "meteora-dlmm-pro",
+   "age_band": "6h",
+   "n": 4,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.4899
+   ]
+  },
+  {
+   "launchpad": "moonit",
+   "age_band": "1h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "moonit",
+   "age_band": "24h",
+   "n": 1,
+   "dead": 1,
+   "p_dead": 1.0,
+   "ci95": [
+    0.2065,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "moonit",
+   "age_band": "6h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "age_band": "1h",
+   "n": 15,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.2039
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "age_band": "24h",
+   "n": 15,
+   "dead": 12,
+   "p_dead": 0.8,
+   "ci95": [
+    0.5481,
+    0.9295
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "age_band": "48h",
+   "n": 3,
+   "dead": 3,
+   "p_dead": 1.0,
+   "ci95": [
+    0.4385,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "age_band": "6h",
+   "n": 15,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.2039
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "age_band": "1h",
+   "n": 3144,
+   "dead": 49,
+   "p_dead": 0.0156,
+   "ci95": [
+    0.0118,
+    0.0205
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "age_band": "24h",
+   "n": 3098,
+   "dead": 2890,
+   "p_dead": 0.9329,
+   "ci95": [
+    0.9235,
+    0.9411
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "age_band": "48h",
+   "n": 208,
+   "dead": 165,
+   "p_dead": 0.7933,
+   "ci95": [
+    0.7332,
+    0.8427
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "age_band": "6h",
+   "n": 3107,
+   "dead": 10,
+   "p_dead": 0.0032,
+   "ci95": [
+    0.0017,
+    0.0059
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "age_band": "1h",
+   "n": 141,
+   "dead": 46,
+   "p_dead": 0.3262,
+   "ci95": [
+    0.2544,
+    0.4073
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "age_band": "24h",
+   "n": 98,
+   "dead": 90,
+   "p_dead": 0.9184,
+   "ci95": [
+    0.8471,
+    0.9581
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "age_band": "48h",
+   "n": 8,
+   "dead": 4,
+   "p_dead": 0.5,
+   "ci95": [
+    0.2152,
+    0.7848
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "age_band": "6h",
+   "n": 102,
+   "dead": 11,
+   "p_dead": 0.1078,
+   "ci95": [
+    0.0613,
+    0.1829
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "age_band": "1h",
+   "n": 6,
+   "dead": 4,
+   "p_dead": 0.6667,
+   "ci95": [
+    0.3,
+    0.9032
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "age_band": "24h",
+   "n": 2,
+   "dead": 2,
+   "p_dead": 1.0,
+   "ci95": [
+    0.3424,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "age_band": "6h",
+   "n": 3,
+   "dead": 1,
+   "p_dead": 0.3333,
+   "ci95": [
+    0.0615,
+    0.7923
+   ]
+  },
+  {
+   "launchpad": "raydium-clmm",
+   "age_band": "1h",
+   "n": 6,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.3903
+   ]
+  },
+  {
+   "launchpad": "raydium-clmm",
+   "age_band": "24h",
+   "n": 7,
+   "dead": 2,
+   "p_dead": 0.2857,
+   "ci95": [
+    0.0822,
+    0.6411
+   ]
+  },
+  {
+   "launchpad": "raydium-clmm",
+   "age_band": "48h",
+   "n": 5,
+   "dead": 1,
+   "p_dead": 0.2,
+   "ci95": [
+    0.0362,
+    0.6245
+   ]
+  },
+  {
+   "launchpad": "raydium-clmm",
+   "age_band": "6h",
+   "n": 7,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.3543
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "age_band": "1h",
+   "n": 47,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.0756
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "age_band": "24h",
+   "n": 47,
+   "dead": 40,
+   "p_dead": 0.8511,
+   "ci95": [
+    0.7231,
+    0.9259
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "age_band": "48h",
+   "n": 7,
+   "dead": 4,
+   "p_dead": 0.5714,
+   "ci95": [
+    0.2505,
+    0.8418
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "age_band": "6h",
+   "n": 47,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.0756
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "age_band": "1h",
+   "n": 30,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.1135
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "age_band": "24h",
+   "n": 30,
+   "dead": 28,
+   "p_dead": 0.9333,
+   "ci95": [
+    0.7868,
+    0.9815
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "age_band": "48h",
+   "n": 2,
+   "dead": 2,
+   "p_dead": 1.0,
+   "ci95": [
+    0.3424,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "age_band": "6h",
+   "n": 30,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.1135
+   ]
+  }
+ ],
+ "age_band_transitions_unbiased_stratum": [
+  {
+   "launchpad": "bags-fm",
+   "age_band": "1h",
+   "n": 3,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  },
+  {
+   "launchpad": "bags-fm",
+   "age_band": "24h",
+   "n": 3,
+   "dead": 3,
+   "p_dead": 1.0,
+   "ci95": [
+    0.4385,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "bags-fm",
+   "age_band": "6h",
+   "n": 3,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "age_band": "1h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "age_band": "24h",
+   "n": 1,
+   "dead": 1,
+   "p_dead": 1.0,
+   "ci95": [
+    0.2065,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "fluxbeam",
+   "age_band": "6h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "age_band": "1h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "age_band": "24h",
+   "n": 1,
+   "dead": 1,
+   "p_dead": 1.0,
+   "ci95": [
+    0.2065,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "letsbonk-fun",
+   "age_band": "6h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "age_band": "1h",
+   "n": 2,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "age_band": "24h",
+   "n": 2,
+   "dead": 2,
+   "p_dead": 1.0,
+   "ci95": [
+    0.3424,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "meteora",
+   "age_band": "6h",
+   "n": 2,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "age_band": "1h",
+   "n": 85,
+   "dead": 4,
+   "p_dead": 0.0471,
+   "ci95": [
+    0.0184,
+    0.1148
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "age_band": "24h",
+   "n": 81,
+   "dead": 80,
+   "p_dead": 0.9877,
+   "ci95": [
+    0.9333,
+    0.9978
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "age_band": "48h",
+   "n": 1,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.7935
+   ]
+  },
+  {
+   "launchpad": "meteora-damm-v2",
+   "age_band": "6h",
+   "n": 82,
+   "dead": 1,
+   "p_dead": 0.0122,
+   "ci95": [
+    0.0022,
+    0.0659
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "age_band": "1h",
+   "n": 42,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.0838
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "age_band": "24h",
+   "n": 42,
+   "dead": 41,
+   "p_dead": 0.9762,
+   "ci95": [
+    0.8768,
+    0.9958
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "age_band": "48h",
+   "n": 1,
+   "dead": 1,
+   "p_dead": 1.0,
+   "ci95": [
+    0.2065,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "meteora-dbc",
+   "age_band": "6h",
+   "n": 42,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.0838
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "age_band": "1h",
+   "n": 2,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "age_band": "24h",
+   "n": 2,
+   "dead": 2,
+   "p_dead": 1.0,
+   "ci95": [
+    0.3424,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "orca",
+   "age_band": "6h",
+   "n": 2,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "age_band": "1h",
+   "n": 797,
+   "dead": 14,
+   "p_dead": 0.0176,
+   "ci95": [
+    0.0105,
+    0.0293
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "age_band": "24h",
+   "n": 783,
+   "dead": 739,
+   "p_dead": 0.9438,
+   "ci95": [
+    0.9254,
+    0.9579
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "age_band": "48h",
+   "n": 44,
+   "dead": 34,
+   "p_dead": 0.7727,
+   "ci95": [
+    0.6301,
+    0.8716
+   ]
+  },
+  {
+   "launchpad": "pump-fun",
+   "age_band": "6h",
+   "n": 785,
+   "dead": 2,
+   "p_dead": 0.0025,
+   "ci95": [
+    0.0007,
+    0.0092
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "age_band": "1h",
+   "n": 21,
+   "dead": 7,
+   "p_dead": 0.3333,
+   "ci95": [
+    0.1719,
+    0.5463
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "age_band": "24h",
+   "n": 15,
+   "dead": 14,
+   "p_dead": 0.9333,
+   "ci95": [
+    0.7018,
+    0.9881
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "age_band": "48h",
+   "n": 1,
+   "dead": 1,
+   "p_dead": 1.0,
+   "ci95": [
+    0.2065,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "pumpswap",
+   "age_band": "6h",
+   "n": 16,
+   "dead": 2,
+   "p_dead": 0.125,
+   "ci95": [
+    0.035,
+    0.3602
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "age_band": "1h",
+   "n": 3,
+   "dead": 1,
+   "p_dead": 0.3333,
+   "ci95": [
+    0.0615,
+    0.7923
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "age_band": "24h",
+   "n": 2,
+   "dead": 2,
+   "p_dead": 1.0,
+   "ci95": [
+    0.3424,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "raydium",
+   "age_band": "6h",
+   "n": 2,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.6576
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "age_band": "1h",
+   "n": 15,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.2039
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "age_band": "24h",
+   "n": 15,
+   "dead": 15,
+   "p_dead": 1.0,
+   "ci95": [
+    0.7961,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "raydium-launchlab",
+   "age_band": "6h",
+   "n": 15,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.2039
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "age_band": "1h",
+   "n": 3,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "age_band": "24h",
+   "n": 3,
+   "dead": 3,
+   "p_dead": 1.0,
+   "ci95": [
+    0.4385,
+    1.0
+   ]
+  },
+  {
+   "launchpad": "stonkfun",
+   "age_band": "6h",
+   "n": 3,
+   "dead": 0,
+   "p_dead": 0.0,
+   "ci95": [
+    0.0,
+    0.5615
+   ]
+  }
+ ],
+ "censored_no_candles": 0,
+ "generated_at": "2026-12-03T20:35:40Z"
+}

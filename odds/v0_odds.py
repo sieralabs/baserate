@@ -56,30 +56,45 @@ def birth_ts(rec, created_at_to_ts):
 
 
 def dead_at(candles, birth, age_s):
-    """Dead at the age-A check, and whether the check is observable."""
-    lo, hi = birth + age_s - 86400, birth + age_s
-    window = [c for c in candles if lo <= c[0] < hi]
-    if not window:
-        return True, True  # no trade in the 24h before the check
-    closes = [c[4] for c in candles if c[0] < hi]
-    peak = max(closes)
-    last = window[-1][4]
-    return (True if last <= 0.1 * peak else False), True
+    """Dead at the age-A check.
+
+    Candles are hourly buckets starting at `ts`. A candle "overlaps" a wall
+    window when [ts, ts+3600) intersects it.
+    - quiet: no candle with volume overlapping the 24 hours before the check
+    - crash: close of the last candle complete by the check is <= 10% of the
+      maximum high to date
+    Dead = quiet or crash.
+    """
+    T = birth + age_s
+    lo = T - 86400
+    quiet = not any(c[5] > 0 and c[0] < T and c[0] + 3600 > lo for c in candles)
+    if quiet:
+        return True
+    complete = [c for c in candles if c[0] + 3600 <= T]
+    if not complete:
+        return False
+    last_close = complete[-1][4]
+    peak = max(c[2] for c in complete)
+    return last_close <= 0.1 * peak
 
 
 def alive_at(candles, birth, age_s):
-    return any(c[0] < birth + age_s and c[5] > 0 for c in candles)
+    """Alive at the age-A check = not dead at it (traded within the 24h before
+    the check AND not 90% below peak)."""
+    return not dead_at(candles, birth, age_s)
 
 
 def reached_multiple(candles, multiple, until_age_s, birth):
-    """2x by age A. Caller must ensure the pool has aged past until_age_s."""
-    if not candles:
+    """2x by age A, judged only on candles complete by age A.
+    Caller must ensure the pool has aged past until_age_s."""
+    hi = birth + until_age_s
+    complete = [c for c in candles if c[0] + 3600 <= hi and c[0] + 3600 > birth]
+    if not complete:
         return None
-    first_open = candles[0][1]
+    first_open = complete[0][1]
     if first_open <= 0:
         return None
-    hi = birth + until_age_s
-    if any(c[0] < hi and c[2] >= multiple * first_open for c in candles):
+    if any(c[2] >= multiple * first_open for c in complete):
         return True
     # the pool has aged past hi, so an early end of the candle series means
     # it stopped trading without reaching the multiple
@@ -135,7 +150,7 @@ def main():
         unbiased = birth >= ub_cutoff
         # observable dead-at-24h only once the pool is older than 24h
         if now - birth >= 86400:
-            d, _ = dead_at(candles, birth, 86400)
+            d = dead_at(candles, birth, 86400)
             per_dex_24h[dex][0] += 1 if d else 0
             per_dex_24h[dex][1] += 1
             r = reached_multiple(candles, 2.0, 86400, birth)
@@ -155,7 +170,7 @@ def main():
                 continue  # outcome window not fully elapsed for this pool
             if not alive_at(candles, birth, alive_s):
                 continue
-            d, _ = dead_at(candles, birth, check_s)
+            d = dead_at(candles, birth, check_s)
             key = (dex, name)
             per_dex_band[key][0] += 1 if d else 0
             per_dex_band[key][1] += 1
@@ -187,8 +202,9 @@ def main():
         "model_version": args.model_version,
         "cohort": args.cohort_label,
         "definitions": {
-            "dead": "no trade volume in the 24 hours ending at the check, or close at the check <= 10% of the max close to date",
-            "alive": "at least one candle with volume > 0 in [birth, band start)",
+            "dead": "no trade volume in the 24 hours before the check, or the last price complete by the check is at or below 10% of the maximum high to date",
+            "alive": "not dead at the band-start check (traded within the 24h before it and not 90% below peak)",
+            "candles": "hourly USD buckets from CoinGecko; a bucket exists only for hours with trades; the birth-hour bucket starts before birth",
             "censoring": "pools whose outcome window has not fully elapsed are excluded from that outcome",
             "interval": "Wilson 95%",
         },
