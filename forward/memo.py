@@ -12,6 +12,7 @@ never committed). Requires `solders` (pip install solders).
 
 import base64
 import json
+import os
 import time
 import urllib.request
 
@@ -22,15 +23,34 @@ from solders.pubkey import Pubkey
 from solders.transaction import Transaction
 
 MEMO_PROGRAM = Pubkey.from_string("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr")
-DEVNET_RPC = "https://api.devnet.solana.com"
 
 
-def rpc(method: str, params: list, url: str = DEVNET_RPC, retries: int = 3):
+def _endpoints():
+    """Public devnet RPC first; an optional private endpoint from
+    /root/long-tail/devnet-rpc-url (file-based, never printed) is used as
+    fallback when the public endpoint rate-limits."""
+    eps = [os.environ.get("DEVNET_RPC_URL", "https://api.devnet.solana.com")]
+    try:
+        with open("/root/long-tail/devnet-rpc-url") as f:
+            u = f.read().strip()
+        if u.startswith("http"):
+            eps.append(u)
+    except OSError:
+        pass
+    return eps
+
+
+DEVNET_RPC = _endpoints()[0]
+
+
+def rpc(method: str, params: list, url: str | None = None, retries: int = 3):
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method,
                        "params": params}).encode()
     last = None
+    endpoints = [url] if url else _endpoints()
     for attempt in range(retries):
-        req = urllib.request.Request(url, data=body,
+        ep = endpoints[attempt % len(endpoints)]
+        req = urllib.request.Request(ep, data=body,
                                      headers={"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -74,6 +94,18 @@ def confirm(signature: str, tries: int = 20, delay: float = 3.0) -> bool:
     return False
 
 
+def _b58decode(s: str) -> bytes:
+    """Minimal base58 decoder for instruction data returned by the RPC's
+    JSON encoding (Solana returns legacy base58 there, not base64)."""
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    num = 0
+    for ch in s:
+        num = num * 58 + alphabet.index(ch)
+    raw = num.to_bytes((num.bit_length() + 7) // 8, "big")
+    pad = len(s) - len(s.lstrip("1"))
+    return b"\x00" * pad + raw
+
+
 def memo_content_from_tx(signature: str) -> str | None:
     """Verify a signature on devnet: return the memo text it carried."""
     r = rpc("getTransaction", [signature, {"encoding": "json",
@@ -88,7 +120,7 @@ def memo_content_from_tx(signature: str) -> str | None:
         if pid == str(MEMO_PROGRAM):
             data = ix.get("data", "")
             try:
-                return base64.b64decode(data).decode("utf-8")
+                return _b58decode(data).decode("utf-8")
             except Exception:
                 return data
     return None

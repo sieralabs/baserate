@@ -73,15 +73,31 @@ def top_pools(key, n=50, max_pages=3):
 def load_v0(path):
     with open(path) as f:
         d = json.load(f)
-    # Prefer the survivorship-free stratum; fall back to the full-day table.
+    # The unbiased stratum (births captured before the day-7 drop) is the
+    # statistically correct v0 estimator; use it for every prediction and
+    # publish N and CI with each one. The product card hides odds below
+    # N = 300; the forward test still pre-registers them (flagged) so the
+    # model can be graded on all scored pools.
     transitions = {}
-    for row in d.get("age_band_transitions_unbiased_stratum",
-                     d.get("age_band_transitions", [])):
+    for row in d.get("age_band_transitions_unbiased_stratum", []):
         transitions[(row["launchpad"], row["age_band"])] = row
     fallback = {}
-    for row in d.get("dead_at_24h_unbiased_stratum", d.get("dead_at_24h", [])):
+    for row in d.get("dead_at_24h_unbiased_stratum", []):
         fallback[row["launchpad"]] = row
-    return d, transitions, fallback
+    # pooled all-launchpad rates as a last resort
+    pooled_band = {}
+    for row in d.get("age_band_transitions_unbiased_stratum", []):
+        key = (row["age_band"])
+        agg = pooled_band.setdefault(key, {"launchpad": "*all*",
+                                            "age_band": row["age_band"],
+                                            "n": 0, "dead": 0})
+        agg["n"] += row["n"]
+        agg["dead"] += row["dead"]
+    pooled_24h = {"launchpad": "*all*", "n": 0, "dead": 0}
+    for row in d.get("dead_at_24h_unbiased_stratum", []):
+        pooled_24h["n"] += row["n"]
+        pooled_24h["dead"] += row["dead"]
+    return d, transitions, fallback, pooled_band, pooled_24h
 
 
 def main():
@@ -99,7 +115,7 @@ def main():
     with open(args.key_file) as f:
         key = f.read().strip()
 
-    odds_doc, transitions, fallback = load_v0(args.odds)
+    odds_doc, transitions, fallback, pooled_band, pooled_24h = load_v0(args.odds)
     model_version = odds_doc.get("model_version", args.model_version)
 
     pools = top_pools(key, n=50)
@@ -125,6 +141,13 @@ def main():
             row = fallback.get(dex)
             if row is not None:
                 row = dict(row, age_band=band)
+        source = "cohort_same_launchpad"
+        if row is None:
+            row = pooled_band.get(band)
+            source = "cohort_all_launchpads_pooled"
+        if row is None and band in ("1h", "6h"):
+            row = dict(pooled_24h, age_band=band)
+            source = "cohort_all_launchpads_pooled"
         pred = {
             "address": p["address"],
             "name": p.get("name"),
@@ -133,13 +156,15 @@ def main():
             "age_hours": round(age_s / 3600.0, 2),
             "age_band": band,
         }
-        if row and row.get("n") and row["n"] >= 300 and row.get("p_dead") is not None:
+        if row and row.get("n") and row.get("p_dead") is not None:
             pred["p_dead_next24h"] = row["p_dead"]
-            pred["ci95"] = row["ci95"]
+            pred["ci95"] = row.get("ci95") or row.get("p_dead_ci95")
             pred["n"] = row["n"]
+            pred["estimate_source"] = source
+            pred["odds_display_hidden"] = row["n"] < 300
         else:
             pred["p_dead_next24h"] = None
-            pred["reason"] = "no_odds_n_below_300_or_missing_bin"
+            pred["reason"] = "no_cohort_bin"
         predictions.append(pred)
 
     doc = {
@@ -178,7 +203,13 @@ def main():
     with con:
         con.execute("INSERT INTO runs(issued_at, sha256, signature, model_version, pool_count, json_path) VALUES(?,?,?,?,?,?)",
                     (now_iso, sha, sig, model_version, len(predictions), run_path))
-    verified = memo.memo_content_from_tx(sig)
+    verified = None
+    try:
+        verified = memo.memo_content_from_tx(sig)
+    except Exception as e:
+        # The signature is already recorded; on-chain verification is a
+        # follow-up check and can be retried against a devnet explorer.
+        print(f"verification read failed (will retry later): {str(e)[:120]}", flush=True)
     print(f"RUN-COMPLETE issued_at={now_iso} pools={len(predictions)} "
           f"sha256={sha} signature={sig} memo_on_chain={verified}")
 
