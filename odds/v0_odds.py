@@ -23,65 +23,18 @@ Older transitions are omitted while the cohort has not fully aged past them.
 
 import argparse
 import json
-import math
 import os
+import sys
 from collections import defaultdict
 
-
-def wilson(p, n, z=1.96):
-    if n == 0:
-        return (0.0, 1.0)
-    phat = p / n
-    denom = 1 + z * z / n
-    centre = (phat + z * z / (2 * n)) / denom
-    half = z * math.sqrt(phat * (1 - phat) / n + z * z / (4 * n * n)) / denom
-    return (max(0.0, centre - half), min(1.0, centre + half))
-
-
-def parse_candles(raw):
-    """Return list of (ts, open, high, low, close, volume), ascending by ts."""
-    out = []
-    for c in raw:
-        try:
-            out.append((int(c[0]), float(c[1]), float(c[2]), float(c[3]),
-                        float(c[4]), float(c[5])))
-        except (TypeError, ValueError, IndexError):
-            continue
-    out.sort(key=lambda x: x[0])
-    return out
-
-
-def birth_ts(rec, created_at_to_ts):
-    return created_at_to_ts(rec["created_at"])
-
-
-def dead_at(candles, birth, age_s):
-    """Dead at the age-A check.
-
-    Candles are hourly buckets starting at `ts`. A candle "overlaps" a wall
-    window when [ts, ts+3600) intersects it.
-    - quiet: no candle with volume overlapping the 24 hours before the check
-    - crash: close of the last candle complete by the check is <= 10% of the
-      maximum high to date
-    Dead = quiet or crash.
-    """
-    T = birth + age_s
-    lo = T - 86400
-    quiet = not any(c[5] > 0 and c[0] < T and c[0] + 3600 > lo for c in candles)
-    if quiet:
-        return True
-    complete = [c for c in candles if c[0] + 3600 <= T]
-    if not complete:
-        return False
-    last_close = complete[-1][4]
-    peak = max(c[2] for c in complete)
-    return last_close <= 0.1 * peak
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "features"))
+import features
 
 
 def alive_at(candles, birth, age_s):
     """Alive at the age-A check = not dead at it (traded within the 24h before
     the check AND not 90% below peak)."""
-    return not dead_at(candles, birth, age_s)
+    return not features.dead_at(candles, birth, age_s)
 
 
 def reached_multiple(candles, multiple, until_age_s, birth):
@@ -103,7 +56,9 @@ def reached_multiple(candles, multiple, until_age_s, birth):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ohlcv", required=True, help="NDJSON file from pull_ohlcv.py")
+    ap.add_argument("--ohlcv", required=True,
+                    help="NDJSON file(s) from pull_ohlcv.py / bulk_pull.py, "
+                         "comma-separated")
     ap.add_argument("--out", default="/root/long-tail/data/odds/v0-odds.json")
     ap.add_argument("--cohort-label", default="pools born 27 Nov 2026 (UTC)")
     ap.add_argument("--model-version", default="v0")
@@ -122,10 +77,12 @@ def main():
 
     now = _time.time()
     recs = []
-    with open(args.ohlcv) as f:
-        for line in f:
-            if line.strip():
-                recs.append(json.loads(line))
+    for path in [x.strip() for x in args.ohlcv.split(",") if x.strip()]:
+        with open(path) as f:
+            for line in f:
+                if line.strip():
+                    recs.append(json.loads(line))
+    recs = {r["address"]: r for r in recs}.values()  # dedupe across files
     print(f"loaded {len(recs)} pools from {args.ohlcv}")
 
     # bands: (name, alive_age_s, check_age_s)
@@ -141,7 +98,7 @@ def main():
     per_dex_band_ub = defaultdict(lambda: [0, 0])
     censored = 0
     for rec in recs:
-        candles = parse_candles(rec["candles"])
+        candles = features.parse_candles(rec["candles"])
         if not candles:
             censored += 1
             continue
@@ -150,10 +107,10 @@ def main():
         unbiased = birth >= ub_cutoff
         # observable dead-at-24h only once the pool is older than 24h
         if now - birth >= 86400:
-            d = dead_at(candles, birth, 86400)
+            d = features.dead_at(candles, birth, 86400)
             per_dex_24h[dex][0] += 1 if d else 0
             per_dex_24h[dex][1] += 1
-            r = reached_multiple(candles, 2.0, 86400, birth)
+            r = features.reached_multiple(candles, birth, 0, 2.0, 86400)
             if r is not None:
                 per_dex_2x24[dex][0] += 1 if r else 0
                 per_dex_2x24[dex][1] += 1
@@ -170,7 +127,7 @@ def main():
                 continue  # outcome window not fully elapsed for this pool
             if not alive_at(candles, birth, alive_s):
                 continue
-            d = dead_at(candles, birth, check_s)
+            d = features.dead_at(candles, birth, check_s)
             key = (dex, name)
             per_dex_band[key][0] += 1 if d else 0
             per_dex_band[key][1] += 1
@@ -182,7 +139,7 @@ def main():
     def table(counter):
         rows = []
         for (dex), (d, n) in sorted(counter.items()):
-            lo, hi = wilson(d, n)
+            lo, hi = features.wilson(d, n)
             rows.append({"launchpad": dex, "n": n, "dead": d,
                          "p_dead": round(d / n, 4) if n else None,
                          "ci95": [round(lo, 4), round(hi, 4)]})
@@ -191,7 +148,7 @@ def main():
     def band_table(counter):
         rows = []
         for (dex, band), (d, n) in sorted(counter.items()):
-            lo, hi = wilson(d, n)
+            lo, hi = features.wilson(d, n)
             rows.append({"launchpad": dex, "age_band": band, "n": n, "dead": d,
                          "p_dead": round(d / n, 4) if n else None,
                          "ci95": [round(lo, 4), round(hi, 4)]})
@@ -204,7 +161,7 @@ def main():
         "definitions": {
             "dead": "no trade volume in the 24 hours before the check, or the last price complete by the check is at or below 10% of the maximum high to date",
             "alive": "not dead at the band-start check (traded within the 24h before it and not 90% below peak)",
-            "candles": "hourly USD buckets from CoinGecko; a bucket exists only for hours with trades; the birth-hour bucket starts before birth",
+            "candles": "USD buckets from CoinGecko; since 4 Dec 2026 pulled at 15-minute aggregate with empty intervals recorded explicitly; the labelled cohort may mix 15-minute and legacy hourly pulls (bucket length inferred per pool)",
             "censoring": "pools whose outcome window has not fully elapsed are excluded from that outcome",
             "interval": "Wilson 95%",
         },
