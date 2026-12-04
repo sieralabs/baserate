@@ -173,10 +173,11 @@ number below N=300); the six readings the lookalikes were matched on; the
 launchpad's life curve and median price path with a "you are here"
 marker; an exit check for the next 24 hours; a share PNG; and the API call
 behind every number (`GET /api/score?address=<pool>`). Live pools are read
-from CoinGecko through a 2-minute on-disk cache, one `pools/multi` call
-covers the featured pools, and a daily cap bounds the spend, so a demo
-costs a handful of calls. Mobile first, standard library only, no build
-step. Reference: docs/web.md.
+from CoinGecko through a 2-minute on-disk cache and one `pools/multi` call
+covers the featured pools: a demo costs a handful of calls per pool on top
+of about 700 a day for the background featured refresh, and a daily cap
+plus per-client limits bound the spend. Mobile first, standard library
+only, no build step. Reference: docs/web.md.
 
 ## Running
 

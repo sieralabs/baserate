@@ -52,7 +52,7 @@ class RateBook:
         self._state = {}
 
     def allow(self, key):
-        now = time.time()
+        now = time.monotonic()
         with self._lock:
             if len(self._state) > self.MAX_KEYS:
                 # a bucket idle for a full refill period is full again:
@@ -74,7 +74,8 @@ class Handler(BaseHTTPRequestHandler):
     service = None
     book = None
     status = None
-    timeout = 30            # idle or trickling connections are dropped
+    timeout = 10            # per read: idle sockets are dropped (front a
+                            # public deployment with a buffering proxy)
 
     def log_request(self, code="-", size="-"):
         """One access line per request comes from log_request_line."""
@@ -143,11 +144,19 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, f.read(), ctype, cache=cache)
 
     # -- routing -----------------------------------------------------------
+    def _url(self):
+        """(path, query) of the request line; a malformed absolute URL
+        reads as an unknown path, never as an exception."""
+        try:
+            url = urlparse(self.path)
+            return url.path, url.query
+        except ValueError:
+            return self.path.split("?", 1)[0], ""
+
     def do_GET(self):
         started = time.time()
         self.status = None
-        url = urlparse(self.path)
-        path = url.path
+        path, query = self._url()
         try:
             if not path.startswith("/api/"):
                 self._static(path)
@@ -155,7 +164,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._error(429, "rate_limited",
                             f"slow down: {BUCKET_PER_MIN} requests a minute")
             else:
-                self._api(path, parse_qs(url.query))
+                self._api(path, parse_qs(query))
         except (BrokenPipeError, ConnectionResetError):
             return
         except Exception:
@@ -172,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
         self.status = None
         self._error(405, "method_not_allowed", "GET only",
                     extra=[("Allow", "GET, HEAD")])
-        self.log_request_line(urlparse(self.path).path, self.status, started)
+        self.log_request_line(self._url()[0], self.status, started)
 
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_POST
 
@@ -205,8 +214,9 @@ class Handler(BaseHTTPRequestHandler):
                                            "age is a number of hours >= 0")
                 fresh = ((q.get("fresh") or ["0"])[0].lower()
                          not in ("0", "false", "no"))
-                payload, status = self.service.card(address, age,
-                                                   fresh=fresh)
+                payload, status = self.service.card(
+                    address, age, fresh=fresh,
+                    client=self.client_address[0])
                 return self._json(status, payload, extra=cors)
             return self._error(404, "not_found", "unknown API route")
         except (BrokenPipeError, ConnectionResetError):

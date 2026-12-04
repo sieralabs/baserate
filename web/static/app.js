@@ -8,7 +8,9 @@
   const $ = (s) => document.querySelector(s);
   /* seq: id of the newest request allowed to paint the card; busy: a
      user-started load is in flight (the background refresh waits) */
-  const state = { address: null, card: null, tick: null, seq: 0, busy: false, skew: 0 };
+  const state = { address: null, card: null, tick: null, seq: 0, busy: false, skew: 0,
+    silentSeq: 0, silentBusy: false, readAt: 0 };
+  const TIMEOUT_MS = 20000;
   const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -66,10 +68,19 @@
   }
 
   async function getJSON(url) {
-    const r = await fetch(url, { headers: { Accept: 'application/json' } });
-    let body = null;
-    try { body = await r.json(); } catch (_) { body = null; }
-    return [r.status, body];
+    /* a stalled request gives up after 20 s instead of holding the card */
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+    try {
+      const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctl.signal });
+      const served = Date.parse(r.headers.get('Date'));
+      if (isFinite(served)) state.skew = served - Date.now();   /* the server's clock, now */
+      let body = null;
+      try { body = await r.json(); } catch (_) { body = null; }
+      return [r.status, body];
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   const curlFor = (addr) => `curl "${location.origin}/api/score?address=${addr}"`;
@@ -114,7 +125,7 @@
   function render(card) {
     state.card = card;
     state.address = card.pool.address;
-    state.skew = (Date.parse(card.generated_at) || Date.now()) - Date.now();
+    state.readAt = Date.now();
     const p = card.pool;
     const s = card.score || {};
     const odds = s.odds || {};
@@ -144,7 +155,8 @@
     markChip(p.address);
 
     const big = $('#big');
-    const verdict = $('#verdict');
+    /* the verdict is the live region: rewrite it only when it changes */
+    const verdict = { set innerHTML(html) { const v = $('#verdict'); if (v.innerHTML !== html) v.innerHTML = html; } };
     const ci = $('#ci');
 
     if (s.reason) {
@@ -332,7 +344,7 @@
       <stop offset="0" stop-color="#5eead4" stop-opacity=".20"/>
       <stop offset="1" stop-color="#5eead4" stop-opacity="0"/>
     </linearGradient>
-    <clipPath id="pastClip"><rect x="0" y="0" width="${(inRange ? xm : W).toFixed(1)}" height="${H}"/></clipPath>
+    <clipPath id="pastClip"><rect x="0" y="0" width="${(inRange ? xm : age < 1 ? 0 : W).toFixed(1)}" height="${H}"/></clipPath>
   </defs>
   ${grid}
   <path d="${area}" fill="url(#lifeFill)" opacity=".6"/>
@@ -476,9 +488,11 @@
       return;
     }
     if (!ex) {
-      box.innerHTML = `${head}<p class="exit-note">Only ${plural(blk.n_entry, 'labelled pool', 'labelled pools')} ` +
-        `on ${pad} traded between ${a - 1}h and ${a}h old with a full day of candles after it, ` +
-        'fewer than 20, so no exit numbers are shown.</p>';
+      const who = blk.n_entry
+        ? `Only ${plural(blk.n_entry, 'labelled pool', 'labelled pools')} on ${pad}`
+        : `No labelled pool on ${pad}`;
+      box.innerHTML = `${head}<p class="exit-note">${who} traded between ${a - 1}h and ${a}h old ` +
+        'with a full day of candles after it (20 are needed), so no exit numbers are shown.</p>';
       return;
     }
     const n = blk.n_entry;
@@ -528,7 +542,10 @@
     $('#verdict').innerHTML = `<b>${esc(title)}</b> ${esc(detail || '')}`;
     $('#ci').textContent = '';
     clearPanels();
-    setActions(ADDRESS_RE.test(state.address || '') ? state.address : null);
+    const addr = ADDRESS_RE.test(state.address || '') ? state.address : null;
+    setActions(addr);
+    markChip(null);
+    history.replaceState(null, '', addr ? `?pool=${addr}` : location.pathname);
   }
 
   function skeleton() {
@@ -548,9 +565,12 @@
       if (!opts.silent) fail(...ERROR_COPY.bad_address);
       return;
     }
-    if (opts.silent && state.busy) return;    /* a user load owns the card */
+    if (opts.silent && (state.busy || state.silentBusy)) return;   /* one at a time */
     const seq = state.seq;
-    if (!opts.silent) {
+    const silentSeq = opts.silent ? ++state.silentSeq : 0;
+    if (opts.silent) {
+      state.silentBusy = true;
+    } else {
       state.busy = true;
       skeleton();
     }
@@ -562,11 +582,19 @@
     } catch (_) {
       status = 0;
     }
+    if (opts.silent && silentSeq === state.silentSeq) state.silentBusy = false;
     if (seq !== state.seq) return;            /* a newer user request owns the card */
     if (opts.silent) {
       /* a background refresh only ever replaces the card it refreshed */
-      if (state.busy || !state.card || state.card.pool.address !== clean) return;
-      if (status === 200 && body && body.ok) render(body);
+      if (silentSeq !== state.silentSeq || state.busy || !state.card ||
+          state.card.pool.address !== clean) return;
+      if (status === 200 && body && body.ok) {
+        render(body);
+      } else if (Date.now() - state.readAt > 5 * 60000) {
+        /* re-reads keep failing: stop presenting the card as live */
+        clearInterval(state.tick);
+        $('#asof').textContent = `last read · as of ${stamp(state.card.pool.as_of || state.card.generated_at)}`;
+      }
       return;
     }
     state.busy = false;
@@ -592,9 +620,11 @@
     const box = $('#chips');
     box.innerHTML = items.map((it) => {
       const sym = esc(it.pool.symbol || 'pool');
-      const age = (now() - Date.parse(it.pool.created_at)) / 3.6e6;
+      const live = (now() - Date.parse(it.pool.created_at)) / 3.6e6;
+      /* a snapshot chip shows the age the card was scored at, like its card */
+      const age = it.pool.data === 'cohort_snapshot' || !isFinite(live) ? it.pool.age_hours : live;
       return `<button class="chip" type="button" data-addr="${esc(it.pool.address)}">` +
-        `<b>${sym}</b><span>${esc(fmtAge(isFinite(age) ? age : it.pool.age_hours))}</span></button>`;
+        `<b>${sym}</b><span>${esc(fmtAge(age))}</span></button>`;
     }).join('');
     if (state.card) markChip(state.card.pool.address);
   }
@@ -617,17 +647,22 @@
   async function refreshFeatured() {
     let items = [];
     let reachable = false;
+    let status = 0;
     try {
-      const [status, data] = await getJSON('/api/featured');
+      let data = null;
+      [status, data] = await getJSON('/api/featured');
       reachable = status === 200;
       items = (data && data.items) || [];
     } catch (_) { /* reported in the status line */ }
+    const answered = status !== 0;
+    /* a failed refresh keeps the chips already on screen */
+    if (!reachable && $('#chips').children.length) return [items, answered];
     renderChips(items);
     const live = items.filter((it) => it.pool.data !== 'cohort_snapshot').length;
     $('#pulse').classList.toggle('on', live > 0);
     $('#status').textContent = live ? plural(live, 'live pool', 'live pools')
-      : items.length ? 'cohort snapshot' : reachable ? 'no live pools' : 'offline';
-    return [items, reachable];
+      : items.length ? 'cohort snapshot' : answered ? 'no live pools' : 'offline';
+    return [items, answered];
   }
 
   /* ---------- share image ---------- */
@@ -648,19 +683,20 @@
     return y + lh;
   }
 
-  function fitLine(g, text, max) {
-    /* shrink to 28px, then cut with an ellipsis: token names can run to 260 characters */
+  function fitTitle(g, name, tail, max) {
+    /* shrink to 28px, then cut the name (never the launchpad) with an
+       ellipsis: token names can run to 260 characters */
     let px = 44;
     const font = (s) => `600 ${s}px "Space Grotesk", Inter, sans-serif`;
     g.font = font(px);
-    while (px > 28 && g.measureText(text).width > max) {
+    while (px > 28 && g.measureText(name + tail).width > max) {
       px -= 2;
       g.font = font(px);
     }
-    if (g.measureText(text).width <= max) return text;
-    let cut = text;
-    while (cut.length > 1 && g.measureText(`${cut}…`).width > max) cut = cut.slice(0, -1);
-    return `${cut}…`;
+    if (g.measureText(name + tail).width <= max) return name + tail;
+    let cut = name;
+    while (cut.length > 1 && g.measureText(`${cut}…${tail}`).width > max) cut = cut.slice(0, -1);
+    return `${cut}…${tail}`;
   }
 
   function shareImage(card) {
@@ -686,7 +722,7 @@
     const p = card.pool;
     const s = card.score || {};
     g.fillStyle = '#f3f5f8';
-    const title = fitLine(g, `${p.symbol || p.name || 'Pool'} · ${p.launchpad}`, W - 128);
+    const title = fitTitle(g, p.symbol || p.name || 'Pool', ` · ${p.launchpad}`, W - 128);
     g.fillText(title, 64, 196);
     g.fillStyle = '#9ba1aa';
     g.font = `400 22px ${TEXT}`;
@@ -806,6 +842,13 @@
     load(state.address, { silent: true });
   }, 60000);
 
+  /* back on the tab after a while: re-read at once instead of waiting */
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !state.card) return;
+    if (state.card.pool.data === 'cohort_snapshot') return;
+    if (Date.now() - state.readAt > 60000) load(state.address, { silent: true });
+  });
+
   /* the chips and the live count follow the server's 15-minute refresh */
   setInterval(() => {
     if (document.visibilityState === 'visible') refreshFeatured();
@@ -831,7 +874,7 @@
       load(wanted);
       return;
     }
-    const [items, reachable] = await refreshFeatured();
+    const [items, answered] = await refreshFeatured();
     if (state.seq > 0) return;                 /* the visitor already opened a pool */
     if (items.length) {
       const first = items[0];
@@ -841,8 +884,8 @@
       if (first.pool.data !== 'cohort_snapshot') load(first.pool.address, { silent: true });
       return;
     }
-    fail(reachable ? 'No live card right now.' : 'The API is not answering.',
-      reachable ? 'The featured set could not be scored. Paste a pool address above, or reload in a minute.'
+    fail(answered ? 'No live card right now.' : 'The API is not answering.',
+      answered ? 'The featured set could not be loaded. Paste a pool address above, or reload in a minute.'
         : 'Reload the page in a minute.');
   }
 

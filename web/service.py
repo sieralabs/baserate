@@ -59,6 +59,41 @@ def parse_iso(s):
         return None
 
 
+class ClientBudget:
+    """Per-client allowance of card builds that cost CoinGecko calls: a
+    token bucket per minute plus a count per UTC day, so no single client
+    can spend the server's daily budget."""
+
+    MAX_KEYS = 10000
+
+    def __init__(self, per_min=10, per_day=300):
+        self.rate = per_min / 60.0
+        self.cap = float(per_min)
+        self.per_day = per_day
+        self._lock = threading.Lock()
+        self._state = {}
+        self._day = None
+
+    def allow(self, key):
+        now = time.monotonic()
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        with self._lock:
+            if day != self._day or len(self._state) > self.MAX_KEYS:
+                self._day, self._state = day, {}
+            tokens, at, used = self._state.get(key, (self.cap, now, 0))
+            tokens = min(self.cap, tokens + (now - at) * self.rate)
+            if tokens < 1 or used >= self.per_day:
+                self._state[key] = (tokens, now, used)
+                return False
+            self._state[key] = (tokens - 1, now, used + 1)
+            return True
+
+
+SPEND_REFUSED = ({"ok": False, "error": "rate_limited",
+                  "detail": "too many new pools from this connection; "
+                            "try again in a minute"}, 429)
+
+
 def symbol_of(name):
     """'MUSK / WBTC' -> 'MUSK'; keeps odd but real symbols intact."""
     if not name:
@@ -85,6 +120,7 @@ class CardService:
         self._featured = {"at": 0, "items": []}
         self._featured_lock = threading.Lock()
         self._stats = None
+        self.budget = ClientBudget()
 
     # ---- engine + cohort ---------------------------------------------
     def engine(self):
@@ -125,8 +161,8 @@ class CardService:
 
     def _path(self, launchpad, age_s, candles, birth):
         pop = self.population(launchpad)
-        exit_block = pathstats.exit_check(pop, round(age_s / HOUR, 3),
-                                          EXIT_HORIZON)
+        # unrounded: the entry hour must be the floor query_traded uses
+        exit_block = pathstats.exit_check(pop, age_s / HOUR, EXIT_HORIZON)
         # the entry set is pools that traded in the hour before this age:
         # a comparison only for a pool that did too
         exit_block["query_traded"] = pathstats.query_traded_in_hour(
@@ -156,7 +192,7 @@ class CardService:
     def _pool_block(self, address, name, launchpad, birth, age_s, market,
                     market_source, market_as_of, in_cohort, data, as_of):
         if isinstance(name, str):
-            name = html.unescape(name)      # names arrive HTML-escaped
+            name = html.unescape(name)      # names arrive HTML-escaped (once)
         block = {
             "address": address,
             "name": name,
@@ -176,9 +212,32 @@ class CardService:
         })
         return block
 
+    def _as_served(self, payload, now):
+        """A stored card as it is now: a live read older than the TTL is
+        a cached copy. Never mutates the stored payload."""
+        pool = payload["pool"]
+        relabel = {}
+        if (pool["data"] == "live"
+                and now - (parse_iso(pool["as_of"]) or 0) > self.live.ttl):
+            relabel["data"] = "cached"
+        if (pool["market_source"] == "live"
+                and now - (parse_iso(pool["market_as_of"]) or 0)
+                > self.live.ttl):
+            relabel["market_source"] = "cached"
+        return dict(payload, pool=dict(pool, **relabel)) if relabel else payload
+
+    def _may_spend(self, client, address, in_registry):
+        """Charge the client's allowance when this card would cost a call."""
+        if client is None or self.live.is_cached(address, in_registry):
+            return True
+        return self.budget.allow(client)
+
     # ---- card ----------------------------------------------------------
-    def card(self, address, age_hours=None, fresh=False):
-        """Build the card payload. Returns (payload, http_status)."""
+    def card(self, address, age_hours=None, fresh=False, client=None):
+        """Build the card payload. Returns (payload, http_status).
+
+        client (the caller's address) is charged when the card costs
+        CoinGecko calls; None (the featured set) is never charged."""
         address = (address or "").strip()
         if not ADDRESS_RE.match(address):
             return {"ok": False, "error": "bad_address",
@@ -186,6 +245,8 @@ class CardService:
         reg = self.registry_row(address)
         live_meta, live_at = None, None
         if reg is None:
+            if not self._may_spend(client, address, False):
+                return SPEND_REFUSED
             live_meta, live_at = self.live.pool(address)
             if live_meta is None and self.live.pool_missing(address):
                 return {"ok": False, "error": "unknown_pool",
@@ -211,13 +272,17 @@ class CardService:
         with self._cache_lock:
             hit = self._cache.get(key)
             if hit and hit[0] > now and not fresh:
-                return hit[1], 200
+                return self._as_served(hit[1], now), 200
 
         if reg is not None:
+            if not self._may_spend(client, address, True):
+                return SPEND_REFUSED
             live_meta, live_at = self.live.pool(address)
         cohort_pool = next((p for p in self.engine().pools
                             if p["address"] == address), None)
         raw, candles_at = self.live.candles(address)
+        if not raw and cohort_pool is not None:
+            raw = None              # no live trades read: the stored pull knows more
         if raw is not None:
             candles = features.parse_candles(raw)
             stale = now - candles_at > self.live.ttl
@@ -248,6 +313,9 @@ class CardService:
 
         res = self.engine().score(launchpad, age_s, candles, birth,
                                   query_address=address)
+        for odd in (res.get("odds") or {}).values():
+            if odd.get("odds_display_hidden"):
+                odd.pop("successes", None)      # p would be successes / n
         path = (None if "reason" in res
                 else self._path(launchpad, age_s, candles, birth))
 
@@ -368,17 +436,5 @@ class CardService:
         with self._featured_lock:
             built, items = self._featured["at"], list(self._featured["items"])
         now = time.time()
-        out = []
-        for item in items:
-            pool = item["pool"]
-            relabel = {}
-            if (pool["data"] == "live"
-                    and now - (parse_iso(pool["as_of"]) or 0) > self.live.ttl):
-                relabel["data"] = "cached"
-            if (pool["market_source"] == "live"
-                    and now - (parse_iso(pool["market_as_of"]) or 0)
-                    > self.live.ttl):
-                relabel["market_source"] = "cached"
-            out.append(dict(item, pool=dict(pool, **relabel))
-                       if relabel else item)
-        return out, now - built > FEATURED_STALE_S
+        return ([self._as_served(item, now) for item in items],
+                now - built > FEATURED_STALE_S)

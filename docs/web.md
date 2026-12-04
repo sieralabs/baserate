@@ -53,9 +53,10 @@ candle pull ran:
 - **exit check**: entry hour a = the whole hour of this pool's age; the
   entry set is every labelled pool that traded in the hour ending at a and
   is observed to a + 24 hours; "traded again" means a trade in
-  (a, a + 24h], the opposite of the engine's quiet death; it needs at
-  least 20 pools, and is shown only when this pool itself traded in that
-  hour, because otherwise the entry set is not like it.
+  (a, a + 24h], the opposite of the engine's quiet death. Its numbers need
+  at least 20 pools and are shown only when this pool itself traded in
+  that hour, because otherwise the entry set is not like it; the card says
+  which of the two is missing instead.
 
 Definitions shared with the engine (`docs/lookalike-v1.md`):
 
@@ -74,11 +75,11 @@ Definitions shared with the engine (`docs/lookalike-v1.md`):
    (`/pools/{address}`); its launchpad comes from the `dex` relationship.
 2. **Candles.** 15-minute OHLCV from CoinGecko with empty intervals, the
    endpoint and parameters the forward logger uses
-   (`/pools/{address}/ohlcv/minute?aggregate=15&limit=1000&include_empty_intervals=true`),
+   (`/pools/{address}/ohlcv/minute?aggregate=15&limit=1000&currency=usd&include_empty_intervals=true`),
    so the card scores a pool the way the pre-registered forward test does.
    If the refresh fails, the last good copy is used and the card says
-   `data: "cached"`; a cohort pool with no live candles uses its stored pull
-   (`data: "cohort_snapshot"`).
+   `data: "cached"`; a cohort pool with no live candles (or an empty live
+   list) uses its stored pull (`data: "cohort_snapshot"`).
 3. **Age.** The pool is scored at the age its candles cover (`as_of`), never
    later: an old copy knows nothing about the time since, and a bucket that
    was still open when it was read must not pass for a complete one.
@@ -100,23 +101,30 @@ formats the numbers the API returns.
 
 | what | lifetime | cost |
 |---|---|---|
-| candles, per pool | 120 s on disk | at most 1 call per pool per 2 minutes |
-| pool data, per pool | 120 s on disk | at most 1 call per pool per 2 minutes (0 for featured pools) |
-| "CoinGecko does not know this pool" (HTTP 404) | 10 minutes on disk | 0 for repeats |
-| card, per pool and age minute | 60 s in memory | 0 |
-| featured set: 6 live pump.fun pools aged 3-14 h, the busiest by live 24h volume among the 40 with the most volume at first sighting | rebuilt every 15 minutes | 1 `pools/multi` call + 1 candle call per candidate tried |
+| candles, per pool | 120 s on disk | at most 1 call per pool per 2 minutes; a failed read is retried after 60 s, never per request |
+| pool data, per pool | 120 s on disk | the same (0 for featured pools) |
+| "CoinGecko has no usable pool here" (HTTP 404, or a document without a creation time) | 10 minutes on disk | 0 for repeats |
+| card, per pool and age minute | 60 s in memory (relabelled `cached` once its candles pass 2 minutes) | 0 |
+| featured set: 6 live pump.fun pools aged 3-14 h, the busiest by live 24h volume among the 40 with the most volume at first sighting | rebuilt every 15 minutes | 1 `pools/multi` call + 1 candle call per candidate tried: about 7 a rebuild, some 700 a day in the background |
 
-Spend has hard limits whatever clients send: outbound calls are spaced to
-120 a minute, a call that would wait more than 2 seconds for its slot is
-skipped (the card falls back) instead of queued, and at most
-`--max-calls-per-day` calls (5,000) are made per UTC day. Each client
-address may make 60 `/api/*` requests a minute (HTTP 429 beyond).
+Concurrent reads of one pool share a single call. Spend has hard limits
+whatever clients send:
+
+- outbound calls come from a token bucket (bursts of 10, 120 a minute on
+  average); a call that would wait more than 2 seconds is skipped (the
+  card falls back) instead of queued;
+- at most `--max-calls-per-day` calls (5,000) per UTC day per server
+  process;
+- each client address may build 10 cards a minute and 300 a day that cost
+  calls (HTTP 429 `rate_limited` beyond; cached cards are free), within 60
+  `/api/*` requests a minute.
+
 `fresh=1` (the Rescore button) rebuilds the card at the pool's current age
-but never bypasses the 120-second CoinGecko cache. A request for an
-address CoinGecko has never answered for does cost one call, which the
-limits above bound. Behind a reverse proxy every client shares the
-proxy's address and therefore one rate-limit bucket. Cache files untouched
-for a day are deleted at each featured refresh.
+but never bypasses the 120-second CoinGecko cache. Behind a reverse proxy
+every client shares the proxy's address and therefore one bucket; a
+public deployment belongs behind one anyway, since the standard-library
+server only times out idle reads (10 s), not slow clients. Cache files
+untouched for a day are deleted at each featured refresh.
 
 ## API
 
@@ -182,8 +190,8 @@ clamped to the age its candles cover.
 ```
 
 - `score` is the engine's contract (`docs/lookalike-v1.md`). Below N = 300
-  an odd keeps `n` and `odds_display_hidden: true` but has no `p` or
-  `ci95`. A pool the engine cannot score has `score.reason`
+  an odd keeps `n` and `odds_display_hidden: true` but has no `p`, `ci95`
+  or `successes` (the API drops `successes`, from which `p` would follow). A pool the engine cannot score has `score.reason`
   (`no_candles_by_age`: no complete candle yet; `no_candidates`: no labelled
   pool on that launchpad is observable at that age) and `path: null`.
 - `pool.data`: `live` (candles read within the last 2 minutes), `cached`
@@ -221,8 +229,8 @@ true when a rebuild was missed (the set is older than 30 minutes).
 | 404 | `not_found` | unknown route or static file |
 | 405 | `method_not_allowed` | any method but GET or HEAD (with `Allow: GET, HEAD`) |
 | 409 | `no_birth` | the pool's creation time is unknown |
-| 409 | `history_truncated` | `age` asks for an age older than the latest 1,000 candles reach |
-| 429 | `rate_limited` | more than 60 API requests a minute from one address (`Retry-After: 60`) |
+| 409 | `history_truncated` | `age` is given and CoinGecko's latest 1,000 candles start after the pool's birth |
+| 429 | `rate_limited` | more than 60 API requests a minute, or more than 10 paid card builds a minute (300 a day), from one address (`Retry-After: 60`) |
 | 500 | `internal` | an unexpected failure (logged with its trace) |
 | 503 | `pool_unavailable` | not in the registry, and CoinGecko did not answer for it (`Retry-After: 60`) |
 | 503 | `candles_unavailable` | no candles from CoinGecko and the pool is not in the cohort (`Retry-After: 60`) |
@@ -237,11 +245,14 @@ tokens (background `#141416`, text `#f3f5f8`, mint `#5eead4`, lavender
 Checked in headless Chrome at 320 px, 390 px and 1,440 px wide: no
 horizontal overflow, no text under 11 px.
 
-A card re-reads itself once a minute while the tab is visible (unless it
-is the offline cohort snapshot); a failed background refresh keeps the
-card on screen, and a refresh never overwrites a pool the visitor opened
-meanwhile. The chips follow the featured set every 5 minutes. Buttons
-without something to act on are disabled. HTML, JS and CSS are served
+A card re-reads itself once a minute while the tab is visible, and at
+once when the tab comes back (unless it is the offline cohort snapshot).
+A failed background refresh keeps the card on screen (after 5 minutes of
+failures it is labelled "last read" and its age stops ticking), and a
+refresh never overwrites a pool the visitor opened meanwhile. Requests
+give up after 20 seconds. The chips follow the featured set every 5
+minutes and stay as they are when a refresh fails. Buttons without
+something to act on are disabled. HTML, JS and CSS are served
 `Cache-Control: no-cache`, so a deploy reaches returning visitors; fonts
 are immutable.
 
@@ -259,6 +270,8 @@ stale and cohort fallbacks, pools outside the registry, odds hidden below
 300, featured relabelling and ranking, caching, every error code and its
 headers, static-root escapes, rate limiting, cache headers); the CoinGecko
 layer itself (the 404 memory, `fresh=1` never refetching inside the TTL,
-the fail-fast and daily limits, malformed rows, cache pruning); and the
+the burst, fail-fast, daily and per-client limits, failure back-off, one
+shared call for concurrent reads, malformed rows, refused redirects, cache
+pruning); and the
 path statistics (15-minute buckets, empty intervals, censoring,
 pull-length independence, the 20- and 30-pool floors). No network.

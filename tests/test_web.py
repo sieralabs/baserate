@@ -161,6 +161,7 @@ class FakeLive:
         self.rows = {}
         self.boom = set()
         self.unreachable = set()
+        self.costly = set()
 
     def pool(self, address):
         if address in self.boom:
@@ -174,6 +175,9 @@ class FakeLive:
 
     def multi_meta(self, addresses):
         return {}
+
+    def is_cached(self, address, in_registry=True):
+        return address not in self.costly
 
     def pool_missing(self, address):
         # CoinGecko "answers 404" for anything the stub does not know,
@@ -251,13 +255,14 @@ class TestPathStats(unittest.TestCase):
         self.assertIsNone(pathstats.exit_check(steady + stop, 0.5)["exit"])
 
     def test_stats_do_not_depend_on_how_long_a_pull_ran(self):
-        """Identical pools (trade 0-6h, then once at 60h) pulled to 80h or
-        150h must read the same."""
+        """Identical pools (trade 0-6h, then once at 100h) pulled to 80h or
+        150h must read the same: the 100h trade is past every look-ahead,
+        and only the longer pull can see it."""
         b = self.BIRTH
 
         def pool(obs_h):
             c = hourly(b, 6, 1.0)
-            c.append([c[0][0] + 59 * HOUR, 1.0, 1.0, 1.0, 1.0, 5.0])
+            c.append([c[0][0] + 99 * HOUR, 1.0, 1.0, 1.0, 1.0, 5.0])
             return pathstats.hourly_series(c, b, obs_h * HOUR)
 
         short = [pool(80) for _ in range(20)]
@@ -266,7 +271,9 @@ class TestPathStats(unittest.TestCase):
                      lambda pop: pathstats.exit_check(pop, 6, 24)):
             self.assertEqual(stat(short), stat(long_))
         ex = pathstats.exit_check(short + long_, 6, 24)
-        self.assertEqual(ex["exit"]["n_trading"], 0)   # the 60h trade is past +24h
+        self.assertEqual(ex["exit"]["n_trading"], 0)   # the 100h trade is past +24h
+        life = pathstats.cohort_life(short + long_)
+        self.assertEqual(life["points"][-1]["h"], 6)   # nobody trading past 6h
 
     def test_query_traded_in_hour(self):
         b = self.BIRTH
@@ -479,6 +486,56 @@ class TestAPI(unittest.TestCase):
         finally:
             self.svc._featured = saved
 
+    def test_client_budget_bounds_paid_cards(self):
+        a = addr("Live", 0)
+        saved = self.svc.budget
+        self.fake.costly.add(a)
+        try:
+            self.svc.budget = service.ClientBudget(per_min=1, per_day=10)
+            self.assertEqual(self.svc.card(a, fresh=True, client="1.2.3.4")[1], 200)
+            payload, status = self.svc.card(a, fresh=True, client="1.2.3.4")
+            self.assertEqual((status, payload["error"]), (429, "rate_limited"))
+            self.assertEqual(self.svc.card(a, fresh=True, client="5.6.7.8")[1], 200)
+            self.assertEqual(self.svc.card(a, fresh=True)[1], 200)   # featured: free
+            self.fake.costly.discard(a)                  # cached reads are free
+            self.assertEqual(self.svc.card(a, fresh=True, client="1.2.3.4")[1], 200)
+            day = service.ClientBudget(per_min=100, per_day=2)
+            self.assertEqual([day.allow("k") for _ in range(3)], [True, True, False])
+        finally:
+            self.fake.costly.discard(a)
+            self.svc.budget = saved
+
+    def test_cached_card_is_relabelled_when_it_ages(self):
+        a = addr("Live", 0)
+        payload, _ = self.svc.card(a, age_hours=1.5)
+        stored = next(v[1] for k, v in self.svc._cache.items()
+                      if k[0] == a and v[1] is payload)
+        stored["pool"]["as_of"] = iso(time.time() - 600)
+        again, _ = self.svc.card(a, age_hours=1.5)
+        self.assertEqual(again["pool"]["data"], "cached")
+        self.assertEqual(stored["pool"]["data"], "live")   # store untouched
+
+    def test_empty_live_candles_fall_back_to_the_cohort_pull(self):
+        a = addr("Pump", 5)
+        self.fake.rows[a] = ([], time.time())
+        try:
+            payload, status = self.svc.card(a)
+        finally:
+            del self.fake.rows[a]
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["pool"]["data"], "cohort_snapshot")
+
+    def test_exit_entry_hour_matches_the_query_hour(self):
+        birth = NOW - 10 * HOUR
+        candles = [tuple(c) for c in hourly(birth, 10, 50.0)]
+        blk = self.svc._path("pump-fun", 6 * HOUR - 1, candles, birth)["exit"]
+        self.assertEqual(blk["entry_hour"], 5)
+        self.assertTrue(blk["query_traded"])
+        block = self.svc._pool_block(NEW_POOL, "A&amp;amp;B / SOL", "pump-fun",
+                                     birth, HOUR, {}, "live", None, False,
+                                     "live", iso(NOW))
+        self.assertEqual(block["name"], "A&amp;B / SOL")    # unescaped once
+
     def test_featured_ranks_candidates_by_live_volume(self):
         live, bare = addr("Live", 0), addr("Bare", 0)
         busier = {bare: {"vol_h24_usd": 9e9}, live: {"vol_h24_usd": 1.0}}
@@ -550,6 +607,7 @@ class TestAPI(unittest.TestCase):
         self.assertLess(dead["n"], 300)
         self.assertNotIn("p", dead)
         self.assertNotIn("ci95", dead)
+        self.assertNotIn("successes", dead)        # p would be successes / n
 
     def test_age_parameter_scores_an_earlier_age(self):
         status, d = self.get_json(
@@ -615,6 +673,12 @@ class TestAPI(unittest.TestCase):
         # a NUL byte (http.client refuses to send one, so a raw socket)
         with socket.create_connection(("127.0.0.1", self.port), timeout=30) as sk:
             sk.sendall(b"GET /a\x00b HTTP/1.0\r\n\r\n")
+            reply = b""
+            while chunk := sk.recv(65536):
+                reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.0 404"), reply[:40])
+        with socket.create_connection(("127.0.0.1", self.port), timeout=30) as sk:
+            sk.sendall(b"GET http://[x HTTP/1.0\r\n\r\n")
             reply = b""
             while chunk := sk.recv(65536):
                 reply += chunk
@@ -707,7 +771,12 @@ class TestLivePools(unittest.TestCase):
         day = RateLimiter(per_minute=6000, per_day=3)
         self.assertEqual([day.acquire() for _ in range(4)],
                          [True, True, True, False])
-        slow = RateLimiter(per_minute=1, per_day=100)
+        burst = RateLimiter(per_minute=1, per_day=100, burst=5)
+        t0 = time.monotonic()
+        self.assertEqual([burst.acquire() for _ in range(5)], [True] * 5)
+        self.assertLess(time.monotonic() - t0, 0.5)    # a burst does not wait
+        self.assertFalse(burst.acquire(max_wait=0.1))
+        slow = RateLimiter(per_minute=1, per_day=100, burst=1)
         self.assertTrue(slow.acquire())
         t0 = time.monotonic()
         self.assertFalse(slow.acquire(max_wait=0.1))   # next slot is 60s away
@@ -720,7 +789,53 @@ class TestLivePools(unittest.TestCase):
             "ohlcv_list": [good, {"x": 1}, [1, 2], "junk"]}}}), [good])
         self.assertIsNone(_rows({"data": {"attributes": {"ohlcv_list": {}}}}))
         self.assertIsNone(_rows({"data": []}))
+        self.assertEqual(_rows({"data": {"attributes": {"ohlcv_list": []}}}), [])
         self.assertIsNone(LivePools._parse_pool({"data": {"attributes": []}}))
+        lp = LivePools(self.key, self.tmp, ttl=60)
+        then = time.time() - 600
+        lp._update(NEW_POOL, candles=[good], candles_at=then)
+        self.counting_get(lp, {"/pools/": (
+            {"data": {"attributes": {"ohlcv_list": [{"t": 1}]}}}, 200)})
+        self.assertEqual(lp.candles(NEW_POOL), ([good], then))
+
+    def test_failed_reads_back_off_and_concurrent_reads_share_one_call(self):
+        lp = LivePools(self.key, self.tmp)
+        calls = self.counting_get(lp, {"/pools/": (None, 500)})
+        lp.candles(NEW_POOL)
+        lp.candles(NEW_POOL)
+        lp.pool(NEW_POOL)
+        lp.pool(NEW_POOL)
+        self.assertEqual(len(calls), 2)             # one each, then the back-off
+        self.assertFalse(lp.pool_missing(NEW_POOL))  # a 500 is not "unknown"
+
+        lp2 = LivePools(self.key, os.path.join(self.tmp, "b"))
+        rows = [[1, 2, 3, 4, 5, 6]]
+        seen = []
+
+        def slow_get(path):
+            seen.append(path)
+            time.sleep(0.2)
+            return {"data": {"attributes": {"ohlcv_list": rows}}}, 200
+        lp2._get = slow_get
+        threads = [threading.Thread(target=lp2.candles, args=(NEW_POOL,))
+                   for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(seen), 1)
+
+    def test_document_without_birth_is_remembered_and_redirects_refused(self):
+        import live
+        lp = LivePools(self.key, self.tmp)
+        calls = self.counting_get(lp, {"/pools/": (
+            {"data": {"attributes": {"name": "X"}}}, 200)})
+        self.assertEqual(lp.pool(NEW_POOL), (None, None))
+        self.assertTrue(lp.pool_missing(NEW_POOL))
+        lp.pool(NEW_POOL)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(live._NoRedirect().redirect_request(
+            None, None, 302, "Found", {}, "https://elsewhere.example/"))
 
     def test_prune_drops_only_old_cache_files(self):
         lp = LivePools(self.key, self.tmp)
