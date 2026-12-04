@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Lookalike engine v1 cohort test: score 100 held-out 27 Nov pools.
+"""Lookalike engine v1 cohort test: score 100 held-out labelled pools.
 
-Holds out 100 pools from the survivorship-free stratum (births from
-27 Nov 18:00 UTC), scores each leave-one-out at age 6h with the
-lookalike engine, and checks the odds are sane:
+Holds out 100 pools from the survivorship-free labelled cohort (27 Nov
+births from 18:00 UTC plus the sampled 28 Nov births), scores each
+leave-one-out at age 6h with the lookalike engine, and checks the odds
+are sane:
 
   1. common launchpads (>= 300 unbiased pools): the +24h odds are shown
      with N >= 300 and a Wilson 95% interval;
@@ -80,7 +81,8 @@ class TestEngineOn27NovCohort(unittest.TestCase):
         os.makedirs(os.path.dirname(REPORT), exist_ok=True)
         with open(REPORT, "w") as f:
             json.dump({
-                "test": "lookalike-v1 held-out scoring, 27 Nov cohort",
+                "test": "lookalike-v1 held-out scoring, unbiased labelled "
+                        "cohort (27 Nov 18:00 UTC + 28 Nov births)",
                 "query_age_hours": QUERY_AGE_H,
                 "n_heldout": len(cls.results),
                 "k": 500,

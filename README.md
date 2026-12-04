@@ -30,18 +30,48 @@ capture/                     birth registry (every Solana pool, recorded at birt
 ohlcv/
   pull_ohlcv.py              hourly OHLCV for a stratified sample of registry
                              pools (one CoinGecko call per pool, 1000 candles)
+features/
+  features.py                point-in-time features and outcomes from hourly
+                             candles - no look-ahead, only complete buckets
+  builder.py                 imports the labelled cohort into the registry DB
+                             and builds the feature grid + outcome labels
+engine/
+  lookalike.py               lookalike engine v1: cohort odds from the 500
+                             nearest labelled pools in the same launchpad
 odds/
   v0_odds.py                 v0 odds: launchpad-by-age base rates with Wilson
                              95% intervals, from the labelled cohort
+  heldout_24h.py             24-hour held-out calibration table (fit on births
+                             of 27-28 Nov, test on 29 Nov births)
 forward/
   logger.py                  every 6 hours: score the 50 most-traded pools aged
-                             1h..7d, write the prediction JSON, commit its
-                             SHA-256 to the Solana devnet Memo program
+                             1h..7d with the lookalike engine, write the
+                             prediction JSON, commit its SHA-256 to the
+                             Solana devnet Memo program
   memo.py                    devnet Memo sender (solders, public devnet RPC)
+tests/                       unit + cohort tests (synthetic no-look-ahead
+                             checks, stored-vs-raw recomputation, engine
+                             behavior, 100 held-out cohort scores)
+docs/
+  v0-odds.md                 published v0 base rates (real data)
+  lookalike-v1.md            engine v1: features, distance, outcomes, tests
+  heldout-24h.md             24-hour held-out calibration table
 ```
 
 Data lives outside the repo: SQLite registry, OHLCV NDJSON, forward-test runs.
 The CoinGecko API key is read from a file and never logged or committed.
+
+## Model
+
+- **v0** — launchpad-by-age base rates from the labelled cohort
+  (docs/v0-odds.md).
+- **v1** — the lookalike engine: the 500 nearest labelled pools in the
+  same launchpad, scored at the pool's exact age with point-in-time
+  features, cohort odds with N and a Wilson 95% interval
+  (docs/lookalike-v1.md). Odds below N=300 return "insufficient data"
+  instead of a number; horizons that have not fully elapsed are
+  censored, never extrapolated. The forward logger and the calibration
+  table (docs/heldout-24h.md) grade v1 out of sample.
 
 ## Outcomes (definitions)
 
@@ -73,9 +103,19 @@ python3 capture/sweep_driver.py --key-file <coingecko-key-file> \
 # persistent capture (systemd)
 systemctl enable --now baserate-capture.service
 
-# labelled cohort + v0 odds
+# labelled cohort + features/outcomes + odds
 python3 ohlcv/pull_ohlcv.py --day 2026-11-27 --sample 5000
+python3 features/builder.py import --ndjson data/ohlcv/day-2026-11-27.ndjson \
+        --obs-end <pull-completion-instant>
+python3 features/builder.py build
 python3 odds/v0_odds.py --ohlcv data/ohlcv/day-2026-11-27.ndjson
+
+# engine + tests
+python3 engine/lookalike.py --address <pool-address> --age-hours 6
+python3 tests/test_features.py && python3 tests/test_engine.py
+
+# held-out calibration table (needs fit + test days imported)
+python3 odds/heldout_24h.py
 
 # forward logger (systemd timer, every 6 hours)
 systemctl enable --now baserate-forward-logger.timer

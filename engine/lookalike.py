@@ -85,15 +85,21 @@ def age_band(age_hours):
 
 
 class LookalikeEngine:
-    def __init__(self, registry_db, unbiased_only=True):
+    def __init__(self, registry_db, unbiased_only=True, include_files=None):
+        """include_files: optional list of ohlcv_file names that defines the
+        fit cohort (used by the held-out calibration to keep the test day
+        out of training). None = every labelled pool."""
         self.pools = []       # {address, dex, birth, obs_age, candles}
         self.by_dex = {}
         con = sqlite3.connect(f"file:{registry_db}?mode=ro", uri=True)
         rows = con.execute("""
-            SELECT c.address, c.dex, c.created_at, c.obs_end, c.unbiased
+            SELECT c.address, c.dex, c.created_at, c.obs_end, c.unbiased,
+                   c.ohlcv_file
             FROM pool_cohort c WHERE c.candle_count > 0""").fetchall()
-        for address, dex, created_at, obs_end, unbiased in rows:
+        for address, dex, created_at, obs_end, unbiased, ohlcv_file in rows:
             if unbiased_only and not unbiased:
+                continue
+            if include_files is not None and ohlcv_file not in include_files:
                 continue
             birth = calendar.timegm(
                 time.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ"))

@@ -1,0 +1,264 @@
+{
+ "model": "lookalike-v1",
+ "test": "24-hour held-out calibration",
+ "fit_cohort": "27 Nov 2026 births from 18:00 UTC (survivorship-free) plus all sampled 28 Nov births",
+ "test_cohort": "sampled 29 Nov births (out of sample)",
+ "query_age_hours": 6,
+ "prediction": "p_dead at the 24h-ahead check (age 30h from birth)",
+ "n_test_scored": 1483,
+ "n_no_candles_at_6h": 2,
+ "n_no_cohort_bin": 3,
+ "bin_width": 0.05,
+ "target": "every bin with N >= 100 within 3 points of its prediction",
+ "verdict": "met: every bin with N >= 100 sits within 3 points of its prediction",
+ "misses_published": [
+  {
+   "bin": [
+    0.5,
+    0.55
+   ],
+   "n": 3,
+   "mean_predicted": 0.5,
+   "actual_dead_rate": 0.3333,
+   "gap_points": -16.7,
+   "actual_ci95": [
+    0.0615,
+    0.7923
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.55,
+    0.6
+   ],
+   "n": 1,
+   "mean_predicted": 0.6,
+   "actual_dead_rate": 0.0,
+   "gap_points": -60.0,
+   "actual_ci95": [
+    0.0,
+    0.7935
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.65,
+    0.7
+   ],
+   "n": 1,
+   "mean_predicted": 0.6667,
+   "actual_dead_rate": 1.0,
+   "gap_points": 33.3,
+   "actual_ci95": [
+    0.2065,
+    1.0
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.7,
+    0.75
+   ],
+   "n": 14,
+   "mean_predicted": 0.7409,
+   "actual_dead_rate": 0.2143,
+   "gap_points": -52.7,
+   "actual_ci95": [
+    0.0757,
+    0.4759
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": true
+  },
+  {
+   "bin": [
+    0.75,
+    0.8
+   ],
+   "n": 86,
+   "mean_predicted": 0.7854,
+   "actual_dead_rate": 0.6047,
+   "gap_points": -18.1,
+   "actual_ci95": [
+    0.499,
+    0.7014
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": true
+  },
+  {
+   "bin": [
+    0.85,
+    0.9
+   ],
+   "n": 95,
+   "mean_predicted": 0.8823,
+   "actual_dead_rate": 0.9158,
+   "gap_points": 3.3,
+   "actual_ci95": [
+    0.8425,
+    0.9567
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  }
+ ],
+ "widened_band": "predictions below 0.85 overstate death for pools still actively trading at the query age (the 500-neighbour average over a small labelled cohort mixes in quiet pools); until the 6 Dec 20,000-pool pull, predictions below 0.85 carry a +/-20-point band on the card",
+ "bins": [
+  {
+   "bin": [
+    0.5,
+    0.55
+   ],
+   "n": 3,
+   "mean_predicted": 0.5,
+   "actual_dead_rate": 0.3333,
+   "gap_points": -16.7,
+   "actual_ci95": [
+    0.0615,
+    0.7923
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.55,
+    0.6
+   ],
+   "n": 1,
+   "mean_predicted": 0.6,
+   "actual_dead_rate": 0.0,
+   "gap_points": -60.0,
+   "actual_ci95": [
+    0.0,
+    0.7935
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.65,
+    0.7
+   ],
+   "n": 1,
+   "mean_predicted": 0.6667,
+   "actual_dead_rate": 1.0,
+   "gap_points": 33.3,
+   "actual_ci95": [
+    0.2065,
+    1.0
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.7,
+    0.75
+   ],
+   "n": 14,
+   "mean_predicted": 0.7409,
+   "actual_dead_rate": 0.2143,
+   "gap_points": -52.7,
+   "actual_ci95": [
+    0.0757,
+    0.4759
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": true
+  },
+  {
+   "bin": [
+    0.75,
+    0.8
+   ],
+   "n": 86,
+   "mean_predicted": 0.7854,
+   "actual_dead_rate": 0.6047,
+   "gap_points": -18.1,
+   "actual_ci95": [
+    0.499,
+    0.7014
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": true
+  },
+  {
+   "bin": [
+    0.8,
+    0.85
+   ],
+   "n": 139,
+   "mean_predicted": 0.8317,
+   "actual_dead_rate": 0.8417,
+   "gap_points": 1.0,
+   "actual_ci95": [
+    0.772,
+    0.8931
+   ],
+   "within_3_points": true,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.85,
+    0.9
+   ],
+   "n": 95,
+   "mean_predicted": 0.8823,
+   "actual_dead_rate": 0.9158,
+   "gap_points": 3.3,
+   "actual_ci95": [
+    0.8425,
+    0.9567
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.9,
+    0.95
+   ],
+   "n": 490,
+   "mean_predicted": 0.9362,
+   "actual_dead_rate": 0.9184,
+   "gap_points": -1.8,
+   "actual_ci95": [
+    0.8907,
+    0.9395
+   ],
+   "within_3_points": true,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.95,
+    1.0
+   ],
+   "n": 654,
+   "mean_predicted": 0.9787,
+   "actual_dead_rate": 0.9725,
+   "gap_points": -0.6,
+   "actual_ci95": [
+    0.9569,
+    0.9825
+   ],
+   "within_3_points": true,
+   "would_be_shown_on_card": false
+  }
+ ],
+ "brier": 0.07423,
+ "brier_baseline_launchpad_rate": 0.08266,
+ "brier_skill_vs_launchpad_rate": 0.1019,
+ "hidden_note": "predictions from launchpads with fewer than 300 fit pools are flagged odds_display_hidden; the table grades them anyway (as the forward test does) and marks which bins would be shown on a card",
+ "generated_at": "2026-12-04T02:43:58Z"
+}
