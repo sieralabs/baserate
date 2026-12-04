@@ -9,6 +9,7 @@ Run:  python3 tests/test_engine.py
 """
 
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -50,6 +51,7 @@ class TestEngine(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         cls.db = os.path.join(cls.tmp, "test.db")
         con = sqlite3.connect(cls.db)
         con.executescript(SCHEMA)
@@ -127,6 +129,7 @@ class TestEngine(unittest.TestCase):
         observable at A + horizon - a censored candidate must not take
         a slot that a fully observable candidate could have filled."""
         tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         db = os.path.join(tmp, "test.db")
         con = sqlite3.connect(db)
         con.executescript(SCHEMA)

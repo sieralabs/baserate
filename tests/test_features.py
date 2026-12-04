@@ -151,6 +151,9 @@ class TestStoredRowsMatchRawCandles(unittest.TestCase):
                 if cls.pools and rec["address"] == cls.pools[0][0]:
                     cls.raw = features.parse_candles(rec["candles"])
                     break
+        if not cls.pools or not hasattr(cls, "raw"):
+            raise unittest.SkipTest(
+                "no cohort pool with >= 20 candles found in the NDJSON file")
 
     def test_features_grid_matches_raw(self):
         import calendar
