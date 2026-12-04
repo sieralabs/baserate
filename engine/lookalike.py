@@ -131,9 +131,15 @@ class LookalikeEngine:
         return v
 
     def score(self, launchpad, age_s, query_candles, query_birth,
-               query_address=None, k=K_DEFAULT):
+               query_address=None, k=K_DEFAULT, include_hidden_rates=False):
         """Odds for one query pool. Returns a dict, never raises on
-        missing data - the reason field explains what is missing."""
+        missing data - the reason field explains what is missing.
+
+        include_hidden_rates=True keeps p and ci95 on odds with N below
+        the display threshold (still flagged odds_display_hidden). It is
+        used by the forward logger, which pre-registers flagged rates so
+        the model can be graded on every scored pool; the public API hides
+        the number."""
         age_h = age_s / HOUR
         fv = features.features_at(query_candles, query_birth, age_s)
         if fv is None:
@@ -213,6 +219,8 @@ class LookalikeEngine:
             r = self._rate(name, hit, len(eligible))
             r["n_excluded_already_reached"] = already
             odds[name] = r
+        if not include_hidden_rates:
+            odds = {name: self._hide(o) for name, o in odds.items()}
         return {
             "age_hours": round(age_h, 3),
             "age_band": age_band(age_h),
@@ -234,8 +242,16 @@ class LookalikeEngine:
                "odds_display_hidden": n < ODDS_HIDDEN_BELOW_N}
         if n < ODDS_HIDDEN_BELOW_N:
             out["status"] = "insufficient_data"
-            out.pop("p")
-            out.pop("ci95")
+        return out
+
+    @staticmethod
+    def _hide(out):
+        """Public contract: below N=300 no number is returned."""
+        if out.get("odds_display_hidden"):
+            r = dict(out)
+            r.pop("p", None)
+            r.pop("ci95", None)
+            return r
         return out
 
 
