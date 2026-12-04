@@ -40,9 +40,9 @@
            spellcheck="false" autocapitalize="off" autocorrect="off" inputmode="text">
     <button type="submit">Score it</button>
   </form>
-  <div class="chips" id="chips" aria-label="Live pools"></div>
+  <div class="chips" id="chips" role="group" aria-label="Live pools"></div>
 
-  <article class="card" id="card" aria-live="polite" aria-busy="true">
+  <article class="card" id="card" aria-busy="true">
 
     <div class="card-head">
       <div class="id">
@@ -60,7 +60,7 @@
 
     <div class="odds">
       <div class="big" id="big"><span class="skeleton">00</span></div>
-      <p class="verdict" id="verdict">Reading the labelled cohort…</p>
+      <p class="verdict" id="verdict" aria-live="polite">Reading the labelled cohort…</p>
       <p class="ci" id="ci"></p>
     </div>
 
@@ -144,10 +144,11 @@
         <p><span id="prov-pools">—</span> Solana pools recorded at birth;
           <span id="prov-cohort">—</span> survivorship-free pools labelled with candles
           back the engine, <span id="prov-lp">—</span> of them on
-          <span id="prov-pad">this launchpad</span>. Live cards read CoinGecko: hourly
-          candles and pool data, cached for two minutes, plus one
-          <code>pools/multi</code> call per 50 featured pools. A card is cached for one
-          minute; <em>Rescore</em> rebuilds it at the pool's current age.</p>
+          <span id="prov-pad">this launchpad</span>. Live cards read CoinGecko:
+          15-minute candles, the same pull the forward test scores, and pool data,
+          each cached for two minutes; one <code>pools/multi</code> call refreshes the
+          featured pools every 15 minutes. A card is cached for one minute;
+          <em>Rescore</em> rebuilds it at the pool's current age.</p>
       </div>
     </div>
 

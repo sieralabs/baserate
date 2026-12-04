@@ -34,13 +34,13 @@
   --ink: #f3f5f8;
   --ink-2: #ccd2d9;
   --muted: #9ba1aa;
-  --faint: #797f88;
+  --faint: #858b94;
   --mint: #5eead4;
   --mint-dim: rgba(94, 234, 212, 0.14);
   --lav: #d6adf2;
   --risk: #fb7185;
   --risk-dim: rgba(251, 113, 133, 0.13);
-  --amber: #e8b75a;
+  --gold: #e3b866;
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --disp: 'Space Grotesk', 'Inter', system-ui, sans-serif;
   --serif: 'Instrument Serif', Georgia, serif;
@@ -92,7 +92,7 @@ button { font: inherit; color: inherit; }
 .top-right { display: flex; align-items: center; gap: 9px; font-size: 12.5px; }
 .pulse {
   width: 7px; height: 7px; border-radius: 50%;
-  background: var(--amber); box-shadow: 0 0 0 0 rgba(232, 183, 90, 0.5);
+  background: var(--gold); box-shadow: 0 0 0 0 rgba(227, 184, 102, 0.5);
 }
 .pulse.on { background: var(--mint); animation: beat 2.6s ease-out infinite; }
 @keyframes beat {
@@ -139,7 +139,7 @@ h1 em {
 .find:focus-within { border-color: rgba(94, 234, 212, 0.55); }
 .find input {
   flex: 1; min-width: 0; background: none; border: 0; outline: 0;
-  color: var(--ink); font-family: var(--disp); font-size: 14px;
+  color: var(--ink); font-family: var(--disp); font-size: 16px;
   letter-spacing: 0.01em; padding: 10px 12px;
 }
 .find input::placeholder { color: var(--faint); }
@@ -315,7 +315,8 @@ figcaption { display: flex; flex-direction: column; gap: 3px; margin-bottom: 10p
   font-family: var(--disp); font-weight: 500;
   transition: border-color .15s ease, color .15s ease, background .15s ease;
 }
-.btn:hover { border-color: rgba(243, 245, 248, 0.3); color: var(--ink); }
+.btn:hover:not(:disabled) { border-color: rgba(243, 245, 248, 0.3); color: var(--ink); }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn:active { background: rgba(243, 245, 248, 0.04); }
 .btn.ghost { border-style: dashed; }
 .as-of { margin-left: auto; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }

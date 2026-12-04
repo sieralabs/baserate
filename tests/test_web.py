@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -134,6 +135,7 @@ def build_registry(path):
     for tag, hours_ago, vol in LIVE_POOLS:
         add_pool_row(con, addr(tag, 0), f"{tag.upper()} / SOL", "pump-fun",
                      NOW - hours_ago * HOUR, price=2e-6, fdv=2000.0, vol=vol)
+    add_pool_row(con, ANCIENT, "ANCIENT / SOL", "pump-fun", NOW - 30 * 86400)
     con.commit()
     con.close()
 
@@ -145,6 +147,8 @@ LIVE_POOLS = [("Live", 6, 9000.0),      # fresh candles + fresh market data
               ("Gone", 5, 6000.0),      # CoinGecko returns no candles
               ("Boom", 4, 5000.0)]      # the live layer raises
 NEW_POOL = addr("New", 0)               # only CoinGecko knows this one
+OFFLINE = addr("Unreach", 0)            # CoinGecko cannot be reached for it
+ANCIENT = addr("Ancient", 0)            # 30 days old: 1,000 candles miss its birth
 
 
 class FakeLive:
@@ -156,6 +160,7 @@ class FakeLive:
         self.meta = {}
         self.rows = {}
         self.boom = set()
+        self.unreachable = set()
 
     def pool(self, address):
         if address in self.boom:
@@ -169,6 +174,11 @@ class FakeLive:
 
     def multi_meta(self, addresses):
         return {}
+
+    def pool_missing(self, address):
+        # CoinGecko "answers 404" for anything the stub does not know,
+        # except the addresses marked as unreachable
+        return address not in self.meta and address not in self.unreachable
 
 
 def fresh_meta(address, launchpad=None, created=None):
@@ -189,9 +199,9 @@ class TestPathStats(unittest.TestCase):
                    (b + 2 * q, 1.0, 1.0, 1.0, 1.0, 0.0),   # empty interval
                    (b + 5 * q, 2.0, 2.0, 2.0, 2.0, 10.0)]  # trade, ends +1h30m
         s = pathstats.hourly_series(candles, b, 10 * HOUR)
-        self.assertEqual(s[0], (None, None))
-        self.assertEqual(s[1], (1.0, q))            # not +1h: real 15m bucket
-        self.assertEqual(s[2], (2.0, 6 * q))
+        self.assertEqual(s[0], (None, None, None))
+        self.assertEqual(s[1], (1.0, q, 1.0))       # not +1h: real 15m bucket
+        self.assertEqual(s[2], (2.0, 6 * q, 1.0))   # base: first traded open
         self.assertTrue(pathstats.traded_in_hour(s, 1))
         self.assertTrue(pathstats.traded_in_hour(s, 2))
         self.assertFalse(pathstats.traded_in_hour(s, 3))   # empty, not a trade
@@ -200,16 +210,16 @@ class TestPathStats(unittest.TestCase):
         b = self.BIRTH + 1800                       # born mid-hour
         candles = hourly(b, 3, 5.0)
         s = pathstats.hourly_series(candles, b, 6 * HOUR)
-        self.assertEqual(s[0], (None, None))
+        self.assertEqual(s[0], (None, None, None))
         self.assertEqual(s[1][1], 1800)             # birth bucket ends +30m
         self.assertEqual(s[3][1], 1800 + 2 * HOUR)
         self.assertEqual(s[6], s[3])                # quiet: last print kept
 
     def test_cohort_life_is_monotone_and_skips_censored_pools(self):
         b = self.BIRTH
-        pop = [pathstats.hourly_series(hourly(b, h, 1.0), b, 60 * HOUR)
+        pop = [pathstats.hourly_series(hourly(b, h, 1.0), b, 80 * HOUR)
                for h in (1, 5, 30, 50)]
-        censored = pathstats.hourly_series(hourly(b, 2, 1.0), b, 10 * HOUR)
+        censored = pathstats.hourly_series(hourly(b, 2, 1.0), b, 60 * HOUR)
         life = pathstats.cohort_life(pop + [censored], horizon=48)
         self.assertEqual(life["n_pools"], 4)        # censored pool left out
         alive = [p["alive"] for p in life["points"]]
@@ -221,21 +231,49 @@ class TestPathStats(unittest.TestCase):
 
     def test_exit_check_needs_20_entries_and_drops_censored(self):
         b = self.BIRTH
-        long_ = [pathstats.hourly_series(hourly(b, 40, 1.0), b, 60 * HOUR)
-                 for _ in range(15)]
-        short = [pathstats.hourly_series(hourly(b, 8, 1.0, drift=0.6), b,
-                                         60 * HOUR) for _ in range(10)]
-        censored = [pathstats.hourly_series(hourly(b, 40, 1.0), b, 20 * HOUR)
+        series = pathstats.hourly_series
+        steady = [series(hourly(b, 40, 1.0), b, 60 * HOUR) for _ in range(15)]
+        stop = [series(hourly(b, 6, 1.0), b, 60 * HOUR) for _ in range(5)]
+        fade = [series(hourly(b, 10, 1.0, drift=0.6), b, 60 * HOUR)
+                for _ in range(5)]
+        censored = [series(hourly(b, 40, 1.0), b, 20 * HOUR)
                     for _ in range(30)]
-        ex = pathstats.exit_check(long_ + short + censored, 6, 24)
-        self.assertEqual(ex["n_entry"], 25)
+        ex = pathstats.exit_check(steady + stop + fade + censored, 6.7, 24)
+        self.assertEqual((ex["entry_hour"], ex["n_entry"]), (6, 25))
         e = ex["exit"]
-        self.assertEqual(e["n_trading"], 15)
-        self.assertEqual(e["share_trading"], 0.6)
-        self.assertEqual(e["n_below_50pct"], 10)    # last print 0.6^2 of entry
-        few = pathstats.exit_check(long_, 6, 24)
+        self.assertEqual(e["n_trading"], 20)        # stop: last trade was the entry
+        self.assertEqual(e["share_trading"], 0.8)
+        self.assertEqual(e["n_below_50pct"], 5)     # fade: 0.6^4 of entry
+        self.assertEqual(e["n_below_10pct"], 0)
+        few = pathstats.exit_check(steady, 6, 24)
+        self.assertEqual(few["n_entry"], 15)
         self.assertIsNone(few["exit"])
-        self.assertIsNone(pathstats.exit_check(long_ + short, 0.5)["exit"])
+        self.assertIsNone(pathstats.exit_check(steady + stop, 0.5)["exit"])
+
+    def test_stats_do_not_depend_on_how_long_a_pull_ran(self):
+        """Identical pools (trade 0-6h, then once at 60h) pulled to 80h or
+        150h must read the same."""
+        b = self.BIRTH
+
+        def pool(obs_h):
+            c = hourly(b, 6, 1.0)
+            c.append([c[0][0] + 59 * HOUR, 1.0, 1.0, 1.0, 1.0, 5.0])
+            return pathstats.hourly_series(c, b, obs_h * HOUR)
+
+        short = [pool(80) for _ in range(20)]
+        long_ = [pool(150) for _ in range(20)]
+        for stat in (lambda pop: pathstats.cohort_life(pop),
+                     lambda pop: pathstats.exit_check(pop, 6, 24)):
+            self.assertEqual(stat(short), stat(long_))
+        ex = pathstats.exit_check(short + long_, 6, 24)
+        self.assertEqual(ex["exit"]["n_trading"], 0)   # the 60h trade is past +24h
+
+    def test_query_traded_in_hour(self):
+        b = self.BIRTH
+        candles = hourly(b, 3, 1.0)
+        self.assertTrue(pathstats.query_traded_in_hour(candles, b, 3 * HOUR))
+        self.assertFalse(pathstats.query_traded_in_hour(candles, b, 6 * HOUR))
+        self.assertFalse(pathstats.query_traded_in_hour(candles, b, 1800))
 
     def test_median_price_path_counts_only_hours_with_trades(self):
         b = self.BIRTH
@@ -249,7 +287,8 @@ class TestPathStats(unittest.TestCase):
         self.assertEqual(pts[0]["h"], 1)
         self.assertEqual(pts[0]["n"], 240)          # hour 1: everyone traded
         self.assertEqual(pts[1]["n"], 40)           # frozen prints never count
-        self.assertGreater(pts[1]["p50"], 1.0)
+        # base = first-trade open: two hours of +10% are 1.21x
+        self.assertAlmostEqual(pts[1]["p50"], 1.21, places=3)
         self.assertEqual(pts[-1]["h"], 10)          # stops below 30 samples
 
 
@@ -299,7 +338,7 @@ class TestServerStartup(unittest.TestCase):
         health = json.loads(body)
         self.assertTrue(health["ok"])
         self.assertEqual(health["registry_pools"],
-                         N_PUMP + N_RARE + len(LIVE_POOLS))
+                         N_PUMP + N_RARE + len(LIVE_POOLS) + 1)   # + ANCIENT
         self.assertEqual(health["cohort_unbiased"], N_PUMP + N_RARE)
 
         status, _, body = http_get(port, "/api/featured")
@@ -345,6 +384,10 @@ class TestAPI(unittest.TestCase):
         fake.meta[NEW_POOL] = (fresh_meta(NEW_POOL, "pump-fun",
                                           NOW - 6 * HOUR), now)
         fake.rows[NEW_POOL] = (hourly(NOW - 6 * HOUR, 6, 800.0), now)
+        fake.unreachable.add(OFFLINE)
+        start = (int(now) // 900) * 900 - 1000 * 900
+        fake.rows[ANCIENT] = ([[start + i * 900, 1.0, 1.0, 1.0, 1.0, 1.0]
+                               for i in range(1000)], now)
         cls.fake = fake
         cls.svc.live = fake
         cls.svc.build_featured()
@@ -399,7 +442,8 @@ class TestAPI(unittest.TestCase):
             self.assertLessEqual(q["p25"], q["p50"])
             self.assertLessEqual(q["p50"], q["p75"])
             self.assertGreaterEqual(q["n"], 30)
-        self.assertIn("n_entry", path["exit"])
+        for k in ("n_entry", "entry_hour", "query_traded", "exit"):
+            self.assertIn(k, path["exit"])
         prov = card["provenance"]
         self.assertEqual(prov["launchpad_cohort"], N_PUMP)
         self.assertEqual(prov["model"], "lookalike-v1")
@@ -416,6 +460,24 @@ class TestAPI(unittest.TestCase):
         for it in d["items"]:
             self.assertEqual(it["pool"]["data"], "live")
             self.assert_card_shape(it)
+
+    def test_featured_relabels_copies_older_than_the_ttl(self):
+        items, _ = self.svc.featured()
+        aged = dict(items[0], pool=dict(items[0]["pool"],
+                                        as_of=iso(time.time() - 600),
+                                        market_as_of=iso(time.time() - 600)))
+        saved = self.svc._featured
+        try:
+            self.svc._featured = {"at": time.time() - 1000, "items": [aged]}
+            got, stale = self.svc.featured()
+            self.assertEqual(got[0]["pool"]["data"], "cached")
+            self.assertEqual(got[0]["pool"]["market_source"], "cached")
+            self.assertFalse(stale)                 # one refresh period is not stale
+            self.assertEqual(aged["pool"]["data"], "live")  # stored copy untouched
+            self.svc._featured = {"at": time.time() - 2000, "items": [aged]}
+            self.assertTrue(self.svc.featured()[1])
+        finally:
+            self.svc._featured = saved
 
     def test_featured_ranks_candidates_by_live_volume(self):
         live, bare = addr("Live", 0), addr("Bare", 0)
@@ -468,7 +530,7 @@ class TestAPI(unittest.TestCase):
         pool = d["pool"]
         self.assertEqual(pool["data"], "cohort_snapshot")
         self.assertTrue(pool["in_cohort"])
-        self.assertLessEqual(pool["age_hours"], OBS_HOURS)  # never past its pull
+        self.assertEqual(pool["age_hours"], OBS_HOURS)  # scored where its pull ends
 
     def test_pool_outside_the_registry_takes_coingeckos_launchpad(self):
         status, d = self.get_json(f"/api/score?address={NEW_POOL}")
@@ -512,6 +574,10 @@ class TestAPI(unittest.TestCase):
             ("/api/score?address=not-a-pool", 400, "bad_address"),
             ("/api/score", 400, "bad_address"),
             (f"/api/score?address={addr('Nobody', 0)}", 404, "unknown_pool"),
+            (f"/api/score?address={addr('Unreach', 0)}", 503,
+             "pool_unavailable"),
+            (f"/api/score?address={addr('Ancient', 0)}&age=6", 409,
+             "history_truncated"),
             (f"/api/score?address={addr('Gone', 0)}", 503,
              "candles_unavailable"),
             (f"/api/score?address={addr('Boom', 0)}", 500, "internal"),
@@ -531,10 +597,13 @@ class TestAPI(unittest.TestCase):
                 self.assertTrue(d["detail"])
         for method in ("POST", "PUT", "DELETE", "OPTIONS"):
             with self.subTest(method=method):
-                status, _, body = self.get("/api/score", method=method)
+                status, h, body = self.get("/api/score", method=method)
                 self.assertEqual(status, 405)
+                self.assertEqual(h["allow"], "GET, HEAD")
                 self.assertEqual(json.loads(body)["error"],
                                  "method_not_allowed")
+        status, h, _ = self.get(f"/api/score?address={addr('Gone', 0)}")
+        self.assertEqual((status, h["retry-after"]), (503, "60"))
 
     def test_static_root_cannot_be_escaped(self):
         for path in ("/../server.py", "/..%2fserver.py", "/fonts/../../server.py",
@@ -543,15 +612,23 @@ class TestAPI(unittest.TestCase):
                 status, _, body = self.get(path)
                 self.assertIn(status, (403, 404))
                 self.assertNotIn(b"import", body)
+        # a NUL byte (http.client refuses to send one, so a raw socket)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=30) as sk:
+            sk.sendall(b"GET /a\x00b HTTP/1.0\r\n\r\n")
+            reply = b""
+            while chunk := sk.recv(65536):
+                reply += chunk
+        self.assertTrue(reply.startswith(b"HTTP/1.0 404"), reply[:40])
 
     def test_rate_limit_answers_429(self):
         old = server.Handler.book
         server.Handler.book = server.RateBook(2)
         try:
-            codes = [self.get("/api/health")[0] for _ in range(3)]
+            got = [self.get("/api/health") for _ in range(3)]
         finally:
             server.Handler.book = old
-        self.assertEqual(codes, [200, 200, 429])
+        self.assertEqual([g[0] for g in got], [200, 200, 429])
+        self.assertEqual(got[2][1]["retry-after"], "60")
 
     def test_static_files_and_cache_headers(self):
         status, h, body = self.get("/")
@@ -575,6 +652,85 @@ class TestLivePools(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.key = os.path.join(self.tmp, "key")
+        with open(self.key, "w") as f:
+            f.write("test-key-not-real\n")
+
+    def counting_get(self, lp, answers):
+        """Replace the network: answers maps a path prefix to (doc, status)."""
+        calls = []
+
+        def fake_get(path):
+            calls.append(path)
+            for prefix, answer in answers.items():
+                if path.startswith(prefix):
+                    return answer
+            return None, 0
+        lp._get = fake_get
+        return calls
+
+    def test_unknown_pool_is_remembered_not_asked_again(self):
+        lp = LivePools(self.key, self.tmp)
+        calls = self.counting_get(lp, {"/pools/": (None, 404)})
+        self.assertEqual(lp.pool(NEW_POOL), (None, None))
+        self.assertTrue(lp.pool_missing(NEW_POOL))
+        self.assertEqual(lp.pool(NEW_POOL), (None, None))
+        self.assertEqual(len(calls), 1)
+        # a timeout is not a "not found"
+        lp2 = LivePools(self.key, os.path.join(self.tmp, "b"))
+        self.counting_get(lp2, {"/pools/": (None, 0)})
+        lp2.pool(NEW_POOL)
+        self.assertFalse(lp2.pool_missing(NEW_POOL))
+
+    def test_fresh_rebuild_never_bypasses_the_coingecko_cache(self):
+        db = os.path.join(self.tmp, "registry.db")
+        build_registry(db)
+        svc = service.CardService(db, cache_dir=os.path.join(self.tmp, "c"),
+                                  key_file=self.key)
+        a = addr("Live", 0)
+        rows = hourly(NOW - 6 * HOUR, 6, 500.0)
+        doc = {"data": {"attributes": {"pool_created_at": iso(NOW - 6 * HOUR),
+                                       "name": "LIVE / SOL"},
+                        "relationships": {"dex": {"data": {"id": "pump-fun"}}}}}
+        calls = self.counting_get(svc.live, {
+            f"/pools/{a}/ohlcv": ({"data": {"attributes": {"ohlcv_list": rows}}},
+                                  200),
+            f"/pools/{a}": (doc, 200)})
+        for _ in range(3):
+            payload, status = svc.card(a, fresh=True)
+            self.assertEqual(status, 200)
+            self.assertEqual(payload["pool"]["data"], "live")
+        self.assertEqual(len(calls), 2)             # one pool read, one candle read
+
+    def test_budget_fails_fast_and_caps_the_day(self):
+        from live import RateLimiter
+        day = RateLimiter(per_minute=6000, per_day=3)
+        self.assertEqual([day.acquire() for _ in range(4)],
+                         [True, True, True, False])
+        slow = RateLimiter(per_minute=1, per_day=100)
+        self.assertTrue(slow.acquire())
+        t0 = time.monotonic()
+        self.assertFalse(slow.acquire(max_wait=0.1))   # next slot is 60s away
+        self.assertLess(time.monotonic() - t0, 0.5)    # refused, not queued
+
+    def test_malformed_candles_never_replace_a_good_copy(self):
+        from live import _rows
+        good = [1, 2, 3, 4, 5, 6]
+        self.assertEqual(_rows({"data": {"attributes": {
+            "ohlcv_list": [good, {"x": 1}, [1, 2], "junk"]}}}), [good])
+        self.assertIsNone(_rows({"data": {"attributes": {"ohlcv_list": {}}}}))
+        self.assertIsNone(_rows({"data": []}))
+        self.assertIsNone(LivePools._parse_pool({"data": {"attributes": []}}))
+
+    def test_prune_drops_only_old_cache_files(self):
+        lp = LivePools(self.key, self.tmp)
+        lp._update(NEW_POOL, candles=[], candles_at=time.time())
+        lp._update(OFFLINE, candles=[], candles_at=time.time())
+        old = lp._cache_path(OFFLINE)
+        os.utime(old, (time.time() - 2 * 86400,) * 2)
+        self.assertEqual(lp.prune(), 1)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(lp._cache_path(NEW_POOL)))
 
     def test_no_key_means_no_live_reads(self):
         lp = LivePools(os.path.join(self.tmp, "missing"), self.tmp)

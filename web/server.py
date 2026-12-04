@@ -33,10 +33,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 sys.path.insert(0, HERE)
 
-from service import CardService   # noqa: E402
+from service import FEATURED_REFRESH_S, CardService   # noqa: E402
 
-REFRESH_S = 900
-BUCKET_PER_MIN = 120
+REFRESH_S = FEATURED_REFRESH_S
+BUCKET_PER_MIN = 60
+RETRY_AFTER = {429: "60", 503: "60"}
 
 
 class RateBook:
@@ -73,6 +74,7 @@ class Handler(BaseHTTPRequestHandler):
     service = None
     book = None
     status = None
+    timeout = 30            # idle or trickling connections are dropped
 
     def log_request(self, code="-", size="-"):
         """One access line per request comes from log_request_line."""
@@ -96,6 +98,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = buf.getvalue()
                 headers.append(("Content-Encoding", "gzip"))
         headers.append(("Content-Length", str(len(body))))
+        if status in RETRY_AFTER:
+            headers.append(("Retry-After", RETRY_AFTER[status]))
         for k, v in (extra or []):
             headers.append((k, v))
         self.status = status
@@ -111,12 +115,15 @@ class Handler(BaseHTTPRequestHandler):
                                       default=str),
                    "application/json; charset=utf-8", extra=extra)
 
-    def _error(self, status, code, detail):
+    def _error(self, status, code, detail, extra=None):
         self._json(status, {"ok": False, "error": code, "detail": detail},
-                   extra=[("Access-Control-Allow-Origin", "*")])
+                   extra=[("Access-Control-Allow-Origin", "*")]
+                   + (extra or []))
 
     # -- static files ------------------------------------------------------
     def _static(self, path):
+        if "\x00" in path:
+            return self._error(404, "not_found", "no such asset")
         rel = path.lstrip("/") or "index.html"
         full = os.path.realpath(os.path.join(STATIC, rel))
         if not full.startswith(os.path.realpath(STATIC) + os.sep):
@@ -146,11 +153,15 @@ class Handler(BaseHTTPRequestHandler):
                 self._static(path)
             elif not self.book.allow(self.client_address[0]):
                 self._error(429, "rate_limited",
-                            "slow down: 120 requests a minute")
+                            f"slow down: {BUCKET_PER_MIN} requests a minute")
             else:
                 self._api(path, parse_qs(url.query))
         except (BrokenPipeError, ConnectionResetError):
             return
+        except Exception:
+            traceback.print_exc()
+            if self.status is None:
+                self._error(500, "internal", "the request failed")
         self.log_request_line(path, self.status, started)
 
     def do_HEAD(self):
@@ -159,14 +170,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         started = time.time()
         self.status = None
-        self._error(405, "method_not_allowed", "GET only")
+        self._error(405, "method_not_allowed", "GET only",
+                    extra=[("Allow", "GET, HEAD")])
         self.log_request_line(urlparse(self.path).path, self.status, started)
 
     do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_POST
 
     def log_request_line(self, path, status, started):
         ms = (time.time() - started) * 1000
-        sys.stderr.write(f"{self.command} {path} {status} {ms:.0f}ms\n")
+        shown = "".join(c if c.isprintable() else "?" for c in path[:200])
+        sys.stderr.write(f"{self.command} {shown} {status} {ms:.0f}ms\n")
 
     def _api(self, path, q):
         cors = [("Access-Control-Allow-Origin", "*")]
@@ -190,7 +203,8 @@ class Handler(BaseHTTPRequestHandler):
                     if not math.isfinite(age) or age < 0:
                         return self._error(400, "bad_age",
                                            "age is a number of hours >= 0")
-                fresh = (q.get("fresh") or ["0"])[0] not in ("0", "false")
+                fresh = ((q.get("fresh") or ["0"])[0].lower()
+                         not in ("0", "false", "no"))
                 payload, status = self.service.card(address, age,
                                                    fresh=fresh)
                 return self._json(status, payload, extra=cors)
@@ -217,9 +231,11 @@ def refresh_loop(service, first_delay):
         delay = REFRESH_S
         try:
             service.build_featured()
-            sys.stderr.write("featured refreshed\n")
+            pruned = service.live.prune()
+            sys.stderr.write(f"featured refreshed, {pruned} old cache "
+                             "files pruned\n")
         except Exception as e:  # a refresh must never kill the server
-            sys.stderr.write(f"featured refresh failed: {e}\n")
+            sys.stderr.write(f"featured refresh failed: {e!r}\n")
 
 
 def main():
@@ -233,10 +249,14 @@ def main():
     ap.add_argument("--no-warm", action="store_true",
                     help="serve at once and build the featured set in the "
                          "background instead of before serving")
+    ap.add_argument("--max-calls-per-day", type=int, default=5000,
+                    help="CoinGecko calls this server may make per UTC day; "
+                         "past it every card falls back to cached data")
     args = ap.parse_args()
 
     t0 = time.time()
-    service = CardService(args.registry, args.cache_dir, args.key_file)
+    service = CardService(args.registry, args.cache_dir, args.key_file,
+                          calls_per_day=args.max_calls_per_day)
     service.engine()
     sys.stderr.write(f"engine loaded in {time.time() - t0:.2f}s: "
                      f"{len(service.engine().pools)} labelled pools\n")

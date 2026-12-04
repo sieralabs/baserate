@@ -18,6 +18,7 @@ pool.market_source. Nothing is invented.
 """
 
 import calendar
+import html
 import math
 import os
 import sqlite3
@@ -41,7 +42,9 @@ HOUR = 3600
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 EXIT_HORIZON = 24
 CARD_TTL = 60
-FEATURED_STALE_S = 900
+FEATURED_REFRESH_S = 900
+FEATURED_STALE_S = 2 * FEATURED_REFRESH_S   # stale = a refresh was missed
+OHLCV_LIMIT = 1000                          # CoinGecko returns the latest 1,000 buckets
 MARKET_FIELDS = ("price_usd", "mcap_usd", "fdv_usd", "vol_h24_usd")
 
 
@@ -67,11 +70,12 @@ def symbol_of(name):
 class CardService:
     def __init__(self, registry="/root/long-tail/data/registry.db",
                  cache_dir=None, key_file="/root/long-tail/coingecko-api-key",
-                 ttl=120):
+                 ttl=120, calls_per_day=5000):
         self.registry = registry
         self.cache_dir = cache_dir or os.path.join(HERE, "cache")
         os.makedirs(self.cache_dir, exist_ok=True)
-        self.live = LivePools(key_file, self.cache_dir, ttl=ttl)
+        self.live = LivePools(key_file, self.cache_dir, ttl=ttl,
+                              per_day=calls_per_day)
         self._engine = None
         self._engine_lock = threading.Lock()
         self._pop = {}
@@ -119,13 +123,18 @@ class CardService:
                     launchpad_cohort=len(by_dex.get(launchpad, [])),
                     launchpad_known=launchpad in by_dex)
 
-    def _path(self, launchpad, age_s):
+    def _path(self, launchpad, age_s, candles, birth):
         pop = self.population(launchpad)
+        exit_block = pathstats.exit_check(pop, round(age_s / HOUR, 3),
+                                          EXIT_HORIZON)
+        # the entry set is pools that traded in the hour before this age:
+        # a comparison only for a pool that did too
+        exit_block["query_traded"] = pathstats.query_traded_in_hour(
+            candles, birth, age_s)
         return {
             "life": pathstats.cohort_life(pop),
             "price": pathstats.median_price_path(pop),
-            "exit": pathstats.exit_check(pop, round(age_s / HOUR, 3),
-                                         EXIT_HORIZON),
+            "exit": exit_block,
         }
 
     # ---- registry ------------------------------------------------------
@@ -146,6 +155,8 @@ class CardService:
 
     def _pool_block(self, address, name, launchpad, birth, age_s, market,
                     market_source, market_as_of, in_cohort, data, as_of):
+        if isinstance(name, str):
+            name = html.unescape(name)      # names arrive HTML-escaped
         block = {
             "address": address,
             "name": name,
@@ -176,10 +187,15 @@ class CardService:
         live_meta, live_at = None, None
         if reg is None:
             live_meta, live_at = self.live.pool(address)
-            if live_meta is None:
+            if live_meta is None and self.live.pool_missing(address):
                 return {"ok": False, "error": "unknown_pool",
                         "detail": "not in the local registry and CoinGecko "
                                   "does not know this pool address"}, 404
+            if live_meta is None:
+                return {"ok": False, "error": "pool_unavailable",
+                        "detail": "not in the local registry and CoinGecko "
+                                  "did not answer for it; retry in a "
+                                  "minute"}, 503
         ident = reg or live_meta
         launchpad = ident.get("launchpad") or "unknown"
         birth = parse_iso(ident.get("created_at"))
@@ -207,6 +223,16 @@ class CardService:
             stale = now - candles_at > self.live.ttl
             data_source = "cached" if stale else "live"
             data_at = candles_at
+            # the latest 1,000 buckets only: replaying an earlier age of a
+            # pool whose first buckets fell off would read wrong features
+            bs = features.bucket_sec(candles)
+            if (age_hours is not None and len(raw) >= OHLCV_LIMIT
+                    and candles and candles[0][0] > birth + bs):
+                return {"ok": False, "error": "history_truncated",
+                        "detail": "CoinGecko returns this pool's latest "
+                                  "1,000 candles, which start after its "
+                                  "birth, so an earlier age cannot be "
+                                  "read"}, 409
         elif cohort_pool is not None:
             candles = cohort_pool["candles"]
             data_source = "cohort_snapshot"
@@ -222,7 +248,8 @@ class CardService:
 
         res = self.engine().score(launchpad, age_s, candles, birth,
                                   query_address=address)
-        path = None if "reason" in res else self._path(launchpad, age_s)
+        path = (None if "reason" in res
+                else self._path(launchpad, age_s, candles, birth))
 
         if live_meta is not None:
             market = live_meta
@@ -327,7 +354,8 @@ class CardService:
                     meta, "birth_snapshot", meta.get("first_seen"), True,
                     "cohort_snapshot", iso(p["birth"] + age_s)),
                 "score": res,
-                "path": self._path(p["dex"], age_s),
+                "path": self._path(p["dex"], age_s, p["candles"],
+                                   p["birth"]),
                 "provenance": self._provenance(p["dex"]),
             })
             if len(items) >= n:
@@ -335,6 +363,22 @@ class CardService:
         return items
 
     def featured(self):
+        """The featured cards. A card older than the live TTL is served
+        as what it now is - a cached copy - never as a live read."""
         with self._featured_lock:
-            stale = time.time() - self._featured["at"] > FEATURED_STALE_S
-            return list(self._featured["items"]), stale
+            built, items = self._featured["at"], list(self._featured["items"])
+        now = time.time()
+        out = []
+        for item in items:
+            pool = item["pool"]
+            relabel = {}
+            if (pool["data"] == "live"
+                    and now - (parse_iso(pool["as_of"]) or 0) > self.live.ttl):
+                relabel["data"] = "cached"
+            if (pool["market_source"] == "live"
+                    and now - (parse_iso(pool["market_as_of"]) or 0)
+                    > self.live.ttl):
+                relabel["market_source"] = "cached"
+            out.append(dict(item, pool=dict(pool, **relabel))
+                       if relabel else item)
+        return out, now - built > FEATURED_STALE_S

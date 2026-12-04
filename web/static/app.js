@@ -1,16 +1,23 @@
 /* Base Rate card. Vanilla JS: one fetch per pool, two SVG charts, one
    canvas share image. No framework, no build step. Numbers are rendered
-   exactly as the engine returns them; nothing is estimated client-side. */
+   exactly as the API returns them; nothing is estimated client-side. */
 
 (() => {
   'use strict';
 
   const $ = (s) => document.querySelector(s);
-  const state = { address: null, card: null, tick: null, seq: 0 };
+  /* seq: id of the newest request allowed to paint the card; busy: a
+     user-started load is in flight (the background refresh waits) */
+  const state = { address: null, card: null, tick: null, seq: 0, busy: false, skew: 0 };
   const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   /* ---------- formatting ---------- */
   const pct = (x, d = 0) => `${(x * 100).toFixed(d)}%`;
+  const count = (n) => Number(n || 0).toLocaleString('en-US');
+  const plural = (n, one, many) => `${count(n)} ${n === 1 ? one : many}`;
+  const mul = (m) => `${m >= 10 ? m.toFixed(0) : m.toFixed(2)}×`;
+  const now = () => Date.now() + state.skew;     /* server clock, not the phone's */
 
   function fmtAge(hours) {
     if (!isFinite(hours) || hours < 0) return '—';
@@ -27,23 +34,18 @@
     return h ? `${d}d ${h}h` : `${d}d`;
   }
 
-  function shortAge(hours) {
-    if (hours < 10) return fmtAge(hours);
-    if (hours < 48) return `${Math.floor(hours)}h`;
-    return fmtAge(hours);
-  }
-
   function money(x) {
     if (x == null || !isFinite(x)) return null;
     if (x >= 1e9) return `$${(x / 1e9).toFixed(1)}B`;
     if (x >= 1e6) return `$${(x / 1e6).toFixed(1)}M`;
     if (x >= 1e3) return `$${(x / 1e3).toFixed(1)}k`;
+    if (x > 0 && x < 1) return '<$1';
     return `$${x.toFixed(0)}`;
   }
 
   function price(x) {
     if (x == null || !isFinite(x) || x <= 0) return null;
-    if (x < 0.001) return `$${x.toPrecision(2)}`;
+    if (x < 0.001) return `$${x.toFixed(Math.min(20, 1 - Math.floor(Math.log10(x))))}`;
     if (x < 1) return `$${x.toPrecision(4)}`;
     return `$${x.toFixed(2)}`;
   }
@@ -52,19 +54,15 @@
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
 
-  const count = (n) => Number(n || 0).toLocaleString('en-US');
-
-  function utcTime(iso) {
-    if (!iso) return '';
+  /* "14:05 UTC" today, "20 Nov 06:52 UTC" any other day */
+  function stamp(iso, withDate = false) {
     const d = new Date(iso);
-    if (isNaN(d)) return '';
-    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`;
-  }
-
-  function utcDate(iso) {
-    const d = new Date(iso);
-    if (isNaN(d)) return '';
-    return `${d.getUTCDate()} ${d.toLocaleString('en-US', { month: 'short', timeZone: 'UTC' })}`;
+    if (!iso || isNaN(d)) return '';
+    const hm = `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} UTC`;
+    const today = new Date(now());
+    const sameDay = d.getUTCFullYear() === today.getUTCFullYear() &&
+      d.getUTCMonth() === today.getUTCMonth() && d.getUTCDate() === today.getUTCDate();
+    return withDate || !sameDay ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${hm}` : hm;
   }
 
   async function getJSON(url) {
@@ -80,26 +78,43 @@
   function metaLine(card) {
     const p = card.pool;
     const bits = [];
-    const mcap = money(p.mcap_usd ?? p.fdv_usd);
-    if (mcap) bits.push(`${mcap} ${p.mcap_usd != null ? 'mcap' : 'FDV'}`);
-    if (price(p.price_usd)) bits.push(price(p.price_usd));
+    const mc = p.mcap_usd > 0 ? p.mcap_usd : null;
+    const cap = money(mc ?? p.fdv_usd);
+    if (cap) bits.push(`${cap} ${mc != null ? 'mcap' : 'FDV'}`);
+    if (price(p.price_usd)) bits.push(`price ${price(p.price_usd)}`);
     const vol = money(p.vol_h24_usd);
     if (vol) bits.push(`${vol} 24h vol`);
     if (bits.length) {
       const lag = Date.parse(card.generated_at) - Date.parse(p.market_as_of);
       if (p.market_source === 'birth_snapshot') {
-        bits.push(`at birth${p.market_as_of ? ` (${utcDate(p.market_as_of)} ${utcTime(p.market_as_of)})` : ''}`);
+        bits.push(`at birth${p.market_as_of ? ` (${stamp(p.market_as_of, true)})` : ''}`);
       } else if (lag > 10 * 60 * 1000) {
-        bits.push(`as of ${utcTime(p.market_as_of)}`);
+        bits.push(`as of ${stamp(p.market_as_of)}`);
       }
     }
     bits.push(`${p.address.slice(0, 4)}…${p.address.slice(-4)}`);
     return bits.join(' · ');
   }
 
+  function setActions(address) {
+    /* every button does something, or is visibly off */
+    $('#share').disabled = !state.card;
+    $('#rescore').disabled = !address;
+    $('#apibtn').disabled = !address;
+    if (address) {
+      $('#apicode').textContent = curlFor(address);
+      $('#apilink').href = `/api/score?address=${encodeURIComponent(address)}`;
+    } else {
+      $('#apipop').hidden = true;
+      $('#apibtn').setAttribute('aria-expanded', 'false');
+      $('#apibtn').textContent = 'Show the API';
+    }
+  }
+
   function render(card) {
     state.card = card;
     state.address = card.pool.address;
+    state.skew = (Date.parse(card.generated_at) || Date.now()) - Date.now();
     const p = card.pool;
     const s = card.score || {};
     const odds = s.odds || {};
@@ -110,11 +125,12 @@
     $('#sym').textContent = p.symbol || p.name || 'Unknown pool';
     $('#pad').textContent = p.launchpad || 'unknown launchpad';
     $('#meta').textContent = metaLine(card);
+    $('.age-lab').hidden = false;
 
-    /* the age ticks only on a live read; a snapshot shows the age it was scored at */
+    /* the age ticks only on a live read; any copy shows the age it was scored at */
     const born = Date.parse(p.created_at);
     const showAge = () => {
-      const h = p.data === 'live' ? (Date.now() - born) / 3.6e6 : p.age_hours;
+      const h = p.data === 'live' ? (now() - born) / 3.6e6 : p.age_hours;
       $('#age').textContent = fmtAge(Math.max(0, h));
     };
     showAge();
@@ -122,9 +138,8 @@
     if (p.data === 'live') state.tick = setInterval(showAge, 1000);
 
     const label = { live: 'live', cached: 'cached copy', cohort_snapshot: 'cohort snapshot' }[p.data] || p.data;
-    $('#asof').textContent = `${label} · as of ${utcTime(p.as_of || card.generated_at)}`;
-    $('#apicode').textContent = curlFor(p.address);
-    $('#apilink').href = `/api/score?address=${encodeURIComponent(p.address)}`;
+    $('#asof').textContent = `${label} · as of ${stamp(p.as_of || card.generated_at)}`;
+    setActions(p.address);
     fillProvenance(card);
     markChip(p.address);
 
@@ -145,9 +160,9 @@
     const n24 = dead.n || 0;
     if (dead.p == null) {
       big.className = 'big is-hidden';
-      big.textContent = 'N<300';
+      big.textContent = 'N < 300';
       verdict.innerHTML = n24
-        ? `Only <b>${n24}</b> labelled lookalikes on <b>${esc(p.launchpad)}</b> have a 24-hour outcome ` +
+        ? `Only <b>${count(n24)}</b> labelled lookalikes on <b>${esc(p.launchpad)}</b> have a 24-hour outcome ` +
           'at this age. Below 300 the card publishes no odds: a rate from fewer pools is noise with ' +
           'a confidence interval attached.'
         : `No labelled lookalike on <b>${esc(p.launchpad)}</b> has a 24-hour outcome at this age yet, ` +
@@ -157,7 +172,7 @@
       big.className = 'big';
       big.innerHTML = `${(dead.p * 100).toFixed(0)}<span class="pct">%</span>`;
       verdict.innerHTML = `of the <b>${count(n24)}</b> pools most like this one when it was ` +
-        `<b>${esc(shortAge(p.age_hours))}</b> old were <span class="dead">dead</span> ` +
+        `<b>${esc(fmtAge(p.age_hours))}</b> old were <span class="dead">dead</span> ` +
         '24 hours later.';
       ci.innerHTML = `<strong>95% CI ${pct(dead.ci95[0])}–${pct(dead.ci95[1])}</strong> · N = ${count(n24)} · ` +
         'dead = no trade in 24h, or price ≤ 10% of its peak';
@@ -180,7 +195,7 @@
         (n7 ? `only ${count(n7)} lookalikes have a full week of candles after this age, ` +
           'and no rate is published below 300.'
           : 'no lookalike has a full week of candles after this age yet.') +
-        ' It fills in as older birth days are pulled again with a full week of candles.</span>';
+        ' The count grows as each birth day is pulled again once it is a week old.</span>';
     }
 
     $('#life-fig').hidden = false;
@@ -193,14 +208,17 @@
   function reasonCopy(reason, card) {
     const p = card.pool;
     if (reason === 'no_candles_by_age') {
-      return 'No complete hourly candle yet. The first honest read of this pool is at one hour old.';
+      return 'No complete candle yet: the first honest read of this pool comes once its first ' +
+        '15-minute bucket has closed.';
     }
     if (reason === 'no_candidates') {
-      const known = (card.provenance || {}).launchpad_known;
-      return known
+      if (!p.launchpad || p.launchpad === 'unknown') {
+        return 'CoinGecko does not say which launchpad this pool is on, so there are no lookalikes to count.';
+      }
+      return (card.provenance || {}).launchpad_known
         ? `No labelled <b>${esc(p.launchpad)}</b> pool is observable at <b>${esc(fmtAge(p.age_hours))}</b> old. ` +
           'The labelled cohort covers the first days of a pool\'s life.'
-        : `The labelled cohort has no pools from <b>${esc(p.launchpad)}</b> yet, so there are no lookalikes to count.`;
+        : `The labelled cohort has no <b>${esc(p.launchpad)}</b> pools yet, so there are no lookalikes to count.`;
     }
     return `The engine returned no score (${esc(reason)}).`;
   }
@@ -227,16 +245,16 @@
       box.hidden = true;
       return;
     }
-    const num = (x) => (Number.isInteger(x) ? String(x) : x.toFixed(1));
+    const num = (x) => (Number.isInteger(x) ? String(x) : x.toFixed(2).replace(/0$/, ''));
     const n = ((card.score.odds || {}).dead_next24h || {}).n;
     $('#match-lab').innerHTML = `Lookalikes: ${n ? `the <b>${count(n)}</b>` : 'the'} ` +
       `${esc(card.pool.launchpad)} pools nearest to these six readings, each taken at ` +
-      `<b>${esc(shortAge(card.pool.age_hours))}</b> old`;
+      `<b>${esc(fmtAge(card.pool.age_hours))}</b> old`;
     const items = [
       [money(f.cum_volume_usd) || '$0', 'volume so far'],
       [money(f.vol_last_1h) || '$0', 'last hour'],
       [money(f.vol_last_6h) || '$0', 'last 6 hours'],
-      [`${f.price_multiple >= 10 ? f.price_multiple.toFixed(0) : f.price_multiple.toFixed(2)}×`, 'first-trade price'],
+      [mul(f.price_multiple), 'first-trade price'],
       [pct(f.drawdown), 'below its peak'],
       [num(f.traded_hours), f.traded_hours === 1 ? 'hour with trades' : 'hours with trades'],
     ];
@@ -259,7 +277,7 @@
   <line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${y.toFixed(1)}" y2="${yBase.toFixed(1)}"
         stroke="rgba(243,245,248,.42)" stroke-width="1" stroke-dasharray="3 3"/>
   <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" class="you-dot" stroke="#141416" stroke-width="2"/>
-  <text x="${lx.toFixed(1)}" y="${(y - 10).toFixed(1)}" class="you">you are here</text>`;
+  <text x="${lx.toFixed(1)}" y="${Math.max(12, y - 10).toFixed(1)}" class="you">you are here</text>`;
   }
 
   /* ---------- life curve ---------- */
@@ -268,8 +286,9 @@
     const pts = life.points || [];
     const wrap = $('#chart');
     const pad = card.pool.launchpad;
-    $('#life-sub').textContent =
-      `share of ${life.n_pools ? count(life.n_pools) : 'the'} labelled ${pad} pools still trading, by age`;
+    $('#life-sub').textContent = life.n_pools
+      ? `share of ${count(life.n_pools)} labelled ${pad} pools still trading past each age`
+      : `share of labelled ${pad} pools still trading past each age`;
 
     if (pts.length < 3) {
       wrap.innerHTML = '<p class="readout chart-empty">Not enough labelled history on this launchpad to draw a life curve.</p>';
@@ -288,9 +307,14 @@
 
     const age = card.pool.age_hours;
     const last = pts[pts.length - 1];
-    const inRange = age <= last.h;
+    const inRange = age >= 1 && age <= last.h;
     const at = pts.filter((q) => q.h <= Math.floor(age)).pop() || pts[0];
-    const xm = x(Math.max(1, Math.min(HMAX - 0.4, age)));
+    const xm = x(Math.max(1, Math.min(last.h, age)));
+    /* the dot sits on the drawn segment, not on the floored hour */
+    const nxt = pts.find((q) => q.h > at.h);
+    const ym = nxt && xm > x(at.h)
+      ? y(at.alive) + (xm - x(at.h)) / (x(nxt.h) - x(at.h)) * (y(nxt.alive) - y(at.alive))
+      : y(at.alive);
 
     let grid = '';
     [[1, '100%'], [0.1, '10%'], [0.01, '1%'], [0.001, '0.1%']].forEach(([v, lab]) => {
@@ -302,7 +326,7 @@
     });
 
     wrap.innerHTML = `
-<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Share of ${esc(pad)} pools still trading by age">
+<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Share of ${esc(pad)} pools still trading past each age">
   <defs>
     <linearGradient id="lifeFill" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#5eead4" stop-opacity=".20"/>
@@ -318,24 +342,29 @@
     <path d="${path}" fill="none" stroke="#5eead4" stroke-width="2.2"
           stroke-linejoin="round" stroke-linecap="round"/>
   </g>
-  ${inRange ? marker(xm, y(at.alive), W, R, y(YMIN)) : ''}
+  ${inRange ? marker(xm, ym, W, R, y(YMIN)) : ''}
 </svg>`;
 
-    const lines = [];
     /* a small cohort reads as counts: "385 in every 1,000" of 13 pools is false precision */
     const small = life.n_pools < 300;
     const share = (q) => (small
       ? `<b>${count(q.n_alive)}</b> of the ${count(life.n_pools)}`
       : `<b>${Math.round(q.alive * 1000)}</b> in every 1,000`);
-    if (inRange) {
-      lines.push(`At <b>${at.h}h</b> old, ${share(at)} labelled ${esc(pad)} pools were still trading.`);
+    const lines = [];
+    if (age < 1) {
+      lines.push(`The curve starts at 1h; this pool is ${esc(fmtAge(age))} old. At 1h, ${share(pts[0])} ` +
+        `labelled ${esc(pad)} pools kept trading past that age.`);
+    } else if (inRange) {
+      lines.push(`At <b>${at.h}h</b> old, ${share(at)} labelled ${esc(pad)} pools kept trading past that age.`);
       const by24 = pts.find((q) => q.h === 24);
       if (by24 && at.h < 24) {
-        lines.push(small ? `By 24h: ${count(by24.n_alive)}.` : `By 24h: ${Math.round(by24.alive * 1000)} in 1,000.`);
+        lines.push(small
+          ? `Past 24h: ${count(by24.n_alive)} of the ${count(life.n_pools)}.`
+          : `Past 24h: ${Math.round(by24.alive * 1000)} in 1,000.`);
       }
     } else {
-      lines.push(`The curve covers the first <b>${last.h}h</b>: by then ${share(last)} labelled ${esc(pad)} ` +
-        `pools were still trading. This pool is ${esc(fmtAge(age))} old.`);
+      lines.push(`The curve covers the first <b>${last.h}h</b>: ${share(last)} labelled ${esc(pad)} ` +
+        `pools kept trading past that age. This pool is ${esc(fmtAge(age))} old.`);
     }
     $('#readout').innerHTML = lines.join(' ');
   }
@@ -348,7 +377,7 @@
     const series = card.path && card.path.price;
     const pts = (series && series.points) || [];
     $('#price-sub').textContent =
-      `multiples of the first print, for ${pad} pools still trading each hour`;
+      `multiples of the first-trade price: the median and middle half of ${pad} pools still trading each hour, and this pool`;
 
     if (pts.length < 3) {
       wrap.innerHTML = '<p class="readout chart-empty">Fewer than 30 labelled pools on this launchpad print a trade ' +
@@ -357,13 +386,12 @@
       return;
     }
 
-    const { W, H, L, R, T, B, narrow } = frame(wrap);
+    const { W, H, L, R, T, B } = frame(wrap);
     const last = pts[pts.length - 1];
     const HMAX = Math.max(6, last.h);
-    const LO = 0.1, HI = 10;                     /* y domain: 0.1× – 10× first print */
+    const LO = 0.1, HI = 10;                     /* y domain: 0.1× – 10× the first-trade price */
     const x = (h) => L + (Math.min(h, HMAX) / HMAX) * (W - L - R);
     const y = (m) => T + (1 - (Math.log10(Math.max(LO, Math.min(HI, m))) + 1) / 2) * (H - T - B);
-    const mul = (m) => `${m >= 10 ? m.toFixed(0) : m.toFixed(2)}×`;
 
     const band = pts.map((q, i) => `${i ? 'L' : 'M'}${x(q.h).toFixed(1)},${y(q.p75).toFixed(1)}`)
       .join('') +
@@ -391,13 +419,16 @@
       lastX = xh;
     });
 
+    /* this pool: its own price multiple (the engine's reading), at its age */
     const age = card.pool.age_hours;
-    const inRange = age >= 1 && age < last.h + 1;
+    const own = ((card.score || {}).features || {}).price_multiple;
+    const ageIn = age >= 1 && age < last.h + 1;
+    const hasOwn = isFinite(own) && own > 0;
     const at = pts.filter((q) => q.h <= Math.floor(age)).pop() || pts[0];
     const xm = x(Math.max(1, Math.min(HMAX, age)));
 
     wrap.innerHTML = `
-<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Median price path for ${esc(pad)} pools, as a multiple of the first print">
+<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Median price path for ${esc(pad)} pools, as a multiple of the first-trade price">
   <defs>
     <linearGradient id="priceFill" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#5eead4" stop-opacity=".16"/>
@@ -408,46 +439,78 @@
   <path d="${band}" fill="url(#priceFill)" stroke="none"/>
   <path d="${line}" fill="none" stroke="#5eead4" stroke-width="2"
         stroke-linejoin="round" stroke-linecap="round"/>
-  ${dots}${inRange ? marker(xm, y(at.p50), W, R, y(LO)) : ''}
+  ${dots}${ageIn && hasOwn ? marker(xm, y(own), W, R, y(LO)) : ''}
 </svg>`;
 
-    out.innerHTML = inRange
-      ? `At <b>${at.h}h</b>, the median ${esc(pad)} pool still printing trades sat at <b>${mul(at.p50)}</b> ` +
-        `its first print (middle half ${mul(at.p25)}–${mul(at.p75)}), across <b>${count(at.n)}</b> pools ` +
-        'that traded in that hour.'
-      : `The path stops at <b>${last.h}h</b>, where fewer than 30 labelled ${esc(pad)} pools still printed ` +
-        `a trade in an hour. This pool is ${esc(fmtAge(age))} old.`;
+    const median = `the median ${esc(pad)} pool still trading in that hour sat at <b>${mul(at.p50)}</b> ` +
+      `(middle half ${mul(at.p25)}–${mul(at.p75)}, ${count(at.n)} pools)`;
+    const mine = hasOwn
+      ? `This pool is at <b>${mul(own)}</b> its first-trade price${own < LO || own > HI ? ' (off the chart)' : ''}. `
+      : '';
+    if (ageIn) {
+      out.innerHTML = `${mine}At <b>${at.h}h</b>, ${median}.`;
+    } else if (age < 1) {
+      out.innerHTML = `${mine}The path starts at 1h; this pool is ${esc(fmtAge(age))} old. At 1h, ${median}.`;
+    } else {
+      out.innerHTML = `${mine}The path stops at <b>${last.h}h</b>, where fewer than 30 labelled ${esc(pad)} ` +
+        `pools still traded in an hour. This pool is ${esc(fmtAge(age))} old.`;
+    }
   }
 
   /* ---------- exit check ---------- */
   function drawExit(card) {
     const box = $('#exit');
-    const path = card.path || {};
-    const ex = path.exit && path.exit.exit;
-    if (!ex) {
+    const blk = (card.path || {}).exit;
+    if (!blk || !(blk.entry_hour >= 1)) {
       box.hidden = true;
       return;
     }
+    const a = blk.entry_hour;
+    const pad = esc(card.pool.launchpad);
+    const ex = blk.exit;
+    const head = `<p class="exit-lab">Exit check: the next ${ex ? ex.horizon_h : 24} hours</p>`;
     box.hidden = false;
-    const n = path.exit.n_entry;
+    if (blk.query_traded === false) {
+      box.innerHTML = `${head}<p class="exit-note">This pool printed no trade between ${a - 1}h and ${a}h old. ` +
+        `The exit check compares pools that did, so it would not describe this one.</p>`;
+      return;
+    }
+    if (!ex) {
+      box.innerHTML = `${head}<p class="exit-note">Only ${plural(blk.n_entry, 'labelled pool', 'labelled pools')} ` +
+        `on ${pad} traded between ${a - 1}h and ${a}h old with a full day of candles after it, ` +
+        'fewer than 20, so no exit numbers are shown.</p>';
+      return;
+    }
+    const n = blk.n_entry;
     const small = n < 100;
     const cell = (value, label) => small
       ? `<div class="exit-cell"><b>${value}</b><span>of ${n} · ${label}</span></div>`
       : `<div class="exit-cell"><b>${value}</b><span>${label}</span></div>`;
     const share = (v) => pct(v, v > 0 && v < 0.1 ? 1 : 0);
-    box.innerHTML = `
-  <p class="exit-lab">Exit check: the next ${ex.horizon_h} hours</p>
+    box.innerHTML = `${head}
   <div class="exit-grid">
-    ${cell(small ? ex.n_trading : share(ex.share_trading), 'still trading')}
-    ${cell(small ? n - ex.n_trading : share(1 - ex.share_trading), 'stopped trading')}
-    ${cell(small ? ex.n_below_50pct : share(ex.share_below_50pct), 'below half the entry price')}
+    ${cell(small ? ex.n_trading : share(ex.share_trading), 'traded again')}
+    ${cell(small ? n - ex.n_trading : share(1 - ex.share_trading), 'no trade since')}
+    ${cell(small ? ex.n_below_50pct : share(ex.share_below_50pct), 'last price under half the entry')}
   </div>
-  <p class="exit-note">Of the <b>${count(n)}</b> labelled ${esc(card.pool.launchpad)} pools that traded in
-    the hour before this age, ${count(ex.n_trading)} were still trading ${ex.horizon_h} hours later.
+  <p class="exit-note">Of the <b>${count(n)}</b> labelled ${pad} pools that traded between ${a - 1}h and
+    ${a}h old, like this one, ${count(ex.n_trading)} traded again in the next ${ex.horizon_h} hours.
     A pool that stops trading keeps its last print: the price on screen is the last trade, not a bid.</p>`;
   }
 
   /* ---------- states ---------- */
+  const ERROR_COPY = {
+    bad_address: ['That is not a pool address.', 'A Solana pool address is 32–44 base58 characters.'],
+    unknown_pool: ['No pool with this address.', 'Neither the registry nor CoinGecko knows it. A token mint is ' +
+      'not a pool address: paste the pool (pair) address from the token\'s chart page.'],
+    candles_unavailable: ['CoinGecko did not return candles for this pool.', 'Try again in a minute.'],
+    pool_unavailable: ['CoinGecko did not answer for this pool.', 'Try again in a minute.'],
+    history_truncated: ['That age cannot be replayed.', 'CoinGecko only returns this pool\'s latest candles, ' +
+      'which start after its birth.'],
+    rate_limited: ['Too many requests from this connection.', 'Wait a minute and try again.'],
+    internal: ['The card could not be built.', 'Something failed on our side. Try again in a minute.'],
+  };
+
   function fail(title, detail) {
     state.card = null;
     clearInterval(state.tick);
@@ -457,13 +520,15 @@
     $('#sym').textContent = 'No card';
     $('#pad').textContent = '—';
     $('#meta').textContent = '';
-    $('#age').textContent = '—';
+    $('#age').textContent = '';
+    $('.age-lab').hidden = true;
     $('#asof').textContent = '';
     $('#big').className = 'big is-hidden';
     $('#big').textContent = '—';
     $('#verdict').innerHTML = `<b>${esc(title)}</b> ${esc(detail || '')}`;
     $('#ci').textContent = '';
     clearPanels();
+    setActions(ADDRESS_RE.test(state.address || '') ? state.address : null);
   }
 
   function skeleton() {
@@ -474,13 +539,19 @@
   /* ---------- data ---------- */
   async function load(address, opts = {}) {
     const clean = (address || '').trim();
+    if (!opts.silent) {
+      state.seq += 1;                         /* anything in flight loses the card */
+      state.busy = false;
+      state.address = ADDRESS_RE.test(clean) ? clean : null;
+    }
     if (!ADDRESS_RE.test(clean)) {
-      fail('That is not a pool address.', 'A Solana pool address is 32–44 base58 characters.');
+      if (!opts.silent) fail(...ERROR_COPY.bad_address);
       return;
     }
-    const seq = ++state.seq;
+    if (opts.silent && state.busy) return;    /* a user load owns the card */
+    const seq = state.seq;
     if (!opts.silent) {
-      state.address = clean;                  /* Rescore and the refresh follow the pool being opened */
+      state.busy = true;
       skeleton();
     }
     const fresh = opts.fresh ? '&fresh=1' : '';
@@ -491,21 +562,29 @@
     } catch (_) {
       status = 0;
     }
-    if (seq !== state.seq) return;            /* a newer request owns the card */
+    if (seq !== state.seq) return;            /* a newer user request owns the card */
+    if (opts.silent) {
+      /* a background refresh only ever replaces the card it refreshed */
+      if (state.busy || !state.card || state.card.pool.address !== clean) return;
+      if (status === 200 && body && body.ok) render(body);
+      return;
+    }
+    state.busy = false;
     if (status === 200 && body && body.ok) {
       render(body);
       history.replaceState(null, '', `?pool=${clean}`);
       return;
     }
-    if (opts.silent && state.card) return;    /* a failed background refresh keeps the card */
     if (status === 0) {
       fail('The API is not answering.', 'Check the connection and try again in a minute.');
       return;
     }
-    const detail = (body && (body.detail || body.error)) || `HTTP ${status}`;
-    fail('No card for this pool.', detail);
-    if (status === 404) {
-      $('#verdict').innerHTML += ' Check the address, or try one of the live pools above.';
+    const known = body && ERROR_COPY[body.error];
+    if (known) {
+      fail(...known);
+    } else {
+      const detail = (body && (body.detail || body.error)) || `HTTP ${status}`;
+      fail('No card for this pool.', `${detail.charAt(0).toUpperCase()}${detail.slice(1)}.`);
     }
   }
 
@@ -513,9 +592,11 @@
     const box = $('#chips');
     box.innerHTML = items.map((it) => {
       const sym = esc(it.pool.symbol || 'pool');
+      const age = (now() - Date.parse(it.pool.created_at)) / 3.6e6;
       return `<button class="chip" type="button" data-addr="${esc(it.pool.address)}">` +
-        `<b>${sym}</b><span>${esc(fmtAge(it.pool.age_hours))}</span></button>`;
+        `<b>${sym}</b><span>${esc(fmtAge(isFinite(age) ? age : it.pool.age_hours))}</span></button>`;
     }).join('');
+    if (state.card) markChip(state.card.pool.address);
   }
 
   function markChip(addr) {
@@ -531,6 +612,22 @@
     $('#prov-cohort').textContent = count(pv.cohort_unbiased);
     $('#prov-lp').textContent = count(pv.launchpad_cohort);
     $('#prov-pad').textContent = card.pool.launchpad;
+  }
+
+  async function refreshFeatured() {
+    let items = [];
+    let reachable = false;
+    try {
+      const [status, data] = await getJSON('/api/featured');
+      reachable = status === 200;
+      items = (data && data.items) || [];
+    } catch (_) { /* reported in the status line */ }
+    renderChips(items);
+    const live = items.filter((it) => it.pool.data !== 'cohort_snapshot').length;
+    $('#pulse').classList.toggle('on', live > 0);
+    $('#status').textContent = live ? plural(live, 'live pool', 'live pools')
+      : items.length ? 'cohort snapshot' : reachable ? 'no live pools' : 'offline';
+    return [items, reachable];
   }
 
   /* ---------- share image ---------- */
@@ -551,13 +648,19 @@
     return y + lh;
   }
 
-  function fitText(g, text, max, weight, size, family) {
-    let px = size;
-    g.font = `${weight} ${px}px ${family}`;
-    while (px > 18 && g.measureText(text).width > max) {
+  function fitLine(g, text, max) {
+    /* shrink to 28px, then cut with an ellipsis: token names can run to 260 characters */
+    let px = 44;
+    const font = (s) => `600 ${s}px "Space Grotesk", Inter, sans-serif`;
+    g.font = font(px);
+    while (px > 28 && g.measureText(text).width > max) {
       px -= 2;
-      g.font = `${weight} ${px}px ${family}`;
+      g.font = font(px);
     }
+    if (g.measureText(text).width <= max) return text;
+    let cut = text;
+    while (cut.length > 1 && g.measureText(`${cut}…`).width > max) cut = cut.slice(0, -1);
+    return `${cut}…`;
   }
 
   function shareImage(card) {
@@ -581,41 +684,40 @@
     g.fillText('survival odds, at the age you meet it', 64, 106);
 
     const p = card.pool;
-    const title = `${p.symbol || p.name || 'Pool'} · ${p.launchpad}`;
+    const s = card.score || {};
     g.fillStyle = '#f3f5f8';
-    fitText(g, title, W - 128, 600, 44, DISP);
+    const title = fitLine(g, `${p.symbol || p.name || 'Pool'} · ${p.launchpad}`, W - 128);
     g.fillText(title, 64, 196);
     g.fillStyle = '#9ba1aa';
     g.font = `400 22px ${TEXT}`;
-    g.fillText(`${fmtAge(p.age_hours)} old · ${p.address.slice(0, 4)}…${p.address.slice(-4)}`, 64, 234);
+    g.fillText(`${fmtAge(p.age_hours)} old · ${p.address.slice(0, 4)}…${p.address.slice(-4)} · ` +
+      `as of ${stamp(p.as_of || card.generated_at, true)}`, 64, 234);
 
-    const dead = ((card.score || {}).odds || {}).dead_next24h || {};
+    const dead = (s.odds || {}).dead_next24h || {};
     if (dead.p != null) {
       g.fillStyle = '#fb7185';
       g.font = `600 176px ${DISP}`;
       g.fillText(`${(dead.p * 100).toFixed(0)}%`, 56, 410);
       g.fillStyle = '#f3f5f8';
       g.font = `500 32px ${DISP}`;
-      wrapText(g, `of the ${count(dead.n)} pools most like this one at ${shortAge(p.age_hours)} old ` +
+      wrapText(g, `of the ${count(dead.n)} pools most like this one at ${fmtAge(p.age_hours)} old ` +
         'were dead 24 hours later.', 64, 470, W - 128, 40);
       g.fillStyle = '#9ba1aa';
       g.font = `400 20px ${TEXT}`;
-      g.fillText(`95% CI ${pct(dead.ci95[0])}–${pct(dead.ci95[1])} · N = ${count(dead.n)} · ` +
-        `as of ${utcTime(p.as_of || card.generated_at)}`, 64, 556);
+      g.fillText(`95% CI ${pct(dead.ci95[0])}–${pct(dead.ci95[1])} · N = ${count(dead.n)} lookalikes, ` +
+        'same launchpad, same age', 64, 556);
     } else {
-      const s = card.score || {};
-      const n = dead.n || 0;
       const line = s.reason === 'no_candles_by_age'
-        ? 'No complete hourly candle yet: the first honest read is at one hour old.'
+        ? 'No complete candle yet: the first honest read comes once its first 15-minute bucket closes.'
         : s.reason
-          ? 'No labelled lookalikes are observable at this age yet, so no odds are published.'
-          : `Only ${count(n)} lookalikes have a 24-hour outcome at this age: below 300, no odds are published.`;
+          ? 'No labelled lookalikes are observable at this age, so no odds are published.'
+          : `Only ${count(dead.n)} lookalikes have a 24-hour outcome at this age: below 300, no odds are published.`;
       g.fillStyle = '#9ba1aa';
       g.font = `500 30px ${DISP}`;
       wrapText(g, line, 64, 400, W - 128, 40);
     }
 
-    g.fillStyle = '#797f88';
+    g.fillStyle = '#858b94';
     g.font = `400 18px ${TEXT}`;
     g.fillText('Base Rate · SIERA Labs · dead = no trade in 24h, or price ≤ 10% of its peak', 64, 598);
     return c;
@@ -625,7 +727,8 @@
     const card = state.card;
     if (!card) return;
     const p = card.pool;
-    const name = `baserate-${(p.symbol || 'pool').replace(/[^a-z0-9]/gi, '') || 'pool'}-${Math.round(p.age_hours)}h.png`;
+    const sym = (p.symbol || 'pool').replace(/[^a-z0-9]/gi, '').slice(0, 24) || 'pool';
+    const name = `baserate-${sym}-${Math.round(p.age_hours)}h.png`;
     shareImage(card).toBlob(async (blob) => {
       if (!blob) return;
       const file = new File([blob], name, { type: 'image/png' });
@@ -647,6 +750,26 @@
       a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     }, 'image/png');
+  }
+
+  async function copyCurl() {
+    const text = $('#apicode').textContent;
+    if (!text) return;
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch (_) {
+      /* no clipboard API (plain http): select the text and use the legacy copy */
+      const range = document.createRange();
+      range.selectNodeContents($('#apicode'));
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    }
+    $('#apicopy').textContent = ok ? 'Copied' : 'Selected: copy it';
+    setTimeout(() => { $('#apicopy').textContent = 'Copy curl'; }, 1600);
   }
 
   /* ---------- wiring ---------- */
@@ -673,20 +796,20 @@
     $('#apibtn').textContent = pop.hidden ? 'Show the API' : 'Hide the API';
   });
 
-  $('#apicopy').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText($('#apicode').textContent);
-      $('#apicopy').textContent = 'Copied';
-      setTimeout(() => { $('#apicopy').textContent = 'Copy curl'; }, 1400);
-    } catch (_) { /* clipboard blocked: the text is selectable anyway */ }
-  });
+  $('#apicopy').addEventListener('click', copyCurl);
 
-  /* keep a live card honest: re-read it once a minute while visible */
+  /* keep a card honest: re-read it once a minute while visible, unless it
+     is the offline cohort snapshot */
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
-    if (!state.card || state.card.pool.data !== 'live') return;
+    if (!state.card || state.card.pool.data === 'cohort_snapshot') return;
     load(state.address, { silent: true });
   }, 60000);
+
+  /* the chips and the live count follow the server's 15-minute refresh */
+  setInterval(() => {
+    if (document.visibilityState === 'visible') refreshFeatured();
+  }, 5 * 60000);
 
   let resizeT = null;
   let lastWidth = window.innerWidth;
@@ -700,31 +823,27 @@
   });
 
   async function boot() {
+    setActions(null);
     const wanted = new URLSearchParams(location.search).get('pool');
-    let items = [];
-    let reachable = false;
-    try {
-      const [status, data] = await getJSON('/api/featured');
-      reachable = status === 200;
-      items = (data && data.items) || [];
-    } catch (_) { /* handled below */ }
-    renderChips(items);
-    const live = items.filter((it) => it.pool.data === 'live').length;
-    $('#pulse').classList.toggle('on', live > 0);
-    $('#status').textContent = live ? `${live} live pools`
-      : items.length ? 'cohort snapshot' : reachable ? 'no live pools' : 'offline';
-
-    if (wanted) { load(wanted); return; }
-    if (items.length) {
-      render(items[0]);
-      history.replaceState(null, '', `?pool=${items[0].pool.address}`);
+    if (wanted) {
+      /* a shared link opens its pool at once; the chips load alongside */
+      refreshFeatured();
+      load(wanted);
       return;
     }
-    if (reachable) {
-      fail('No live card right now.', 'The featured set could not be scored. Paste a pool address above, or reload in a minute.');
-    } else {
-      fail('The API is not answering.', 'Start the server with python3 web/server.py, then reload.');
+    const [items, reachable] = await refreshFeatured();
+    if (state.seq > 0) return;                 /* the visitor already opened a pool */
+    if (items.length) {
+      const first = items[0];
+      render(first);
+      history.replaceState(null, '', `?pool=${first.pool.address}`);
+      /* the featured copy can be minutes old: re-read it now */
+      if (first.pool.data !== 'cohort_snapshot') load(first.pool.address, { silent: true });
+      return;
     }
+    fail(reachable ? 'No live card right now.' : 'The API is not answering.',
+      reachable ? 'The featured set could not be scored. Paste a pool address above, or reload in a minute.'
+        : 'Reload the page in a minute.');
   }
 
   boot();

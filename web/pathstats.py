@@ -7,14 +7,15 @@ engine uses (features.complete_by), over the launchpad's whole
 survivorship-free cohort - NOT the 500 nearest. The card labels them as
 the full cohort so the numbers are never confused.
 
-  life       share of all labelled pools still trading at each age from
-             birth. Robust (every pool counts) and the launchpad's real
-             base rate: most pools print one candle and stop.
-  price      median price path, as a multiple of the first print, over
-             the pools that printed a trade in each hour.
-  exit_check of the pools still trading at the query pool's age, the
-             share still trading exit_h hours later, and how far the
-             printed prices of the entry set fell.
+  life       share of the labelled pools still trading past each age
+             from birth. Robust (every pool counts) and the launchpad's
+             real base rate: most pools print one candle and stop.
+  price      median price path, as a multiple of the first-trade price
+             (the base of the engine's price multiple), over the pools
+             that printed a trade in each hour.
+  exit_check of the pools that traded in the hour before the query
+             pool's age, the share that traded again in the next exit_h
+             hours, and how far the printed prices of the entry set fell.
 
 Why price is not the headline: a dead pool keeps its last print forever,
 so an unconditional "median exit value" is a 1.0 line that reads as
@@ -22,8 +23,11 @@ risk-free. Death here is quiet, not a crash - the pool stops trading and
 there is no counterparty - so the card reports the trading state and,
 separately, how far the prints that did move fell.
 
-No look-ahead: hour h uses only candles complete by h, and a pool's path
-is censored where its candle pull ended. Never guessed.
+No look-ahead: hour h uses only candles complete by h. Every statistic
+looks a fixed number of hours ahead and uses only pools observed that
+far, so a pool's numbers never depend on how long its candle pull ran,
+and a pool censored before a horizon is left out, never counted as
+stopped.
 
 A trade is a bucket with volume. The cohort mixes hourly pulls (a bucket
 only for hours that traded) and 15-minute pulls that also list every
@@ -39,29 +43,38 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
 import features  # noqa: E402
 
 HOUR = 3600
+LIFE_LOOK_AHEAD_H = 24      # "still trading past h" looks this far past the last h shown
+MIN_EXIT_ENTRIES = 20
+MIN_PATH_SAMPLES = 30
+EMPTY = (None, None, None)
 
 
 def hourly_series(candles, birth_ts, obs_age_s, max_h=168, bucket=None):
-    """[(close, end_offset_s)] for each age hour 0..H.
+    """[(close, end_offset_s, first_open)] for each age hour 0..H.
 
     Index h holds the last traded candle (volume > 0) complete by
-    birth + h*HOUR: its close and the offset at which that candle ended
-    relative to birth, or (None, None) before the pool's first trade.
-    H = min(obs_age_hours, max_h). bucket defaults to the candle list's
-    own bucket length (hourly or 15-minute).
+    birth + h*HOUR: its close, the offset at which it ended relative to
+    birth, and the open of the pool's first traded candle (the base of
+    the engine's price multiple); (None, None, None) before the first
+    trade. H = min(obs_age_hours, max_h). bucket defaults to the candle
+    list's own bucket length (hourly or 15-minute).
     """
     if bucket is None:
         bucket = features.bucket_sec(candles)
     H = min(int(obs_age_s // HOUR), max_h)
-    out = [(None, None)] * (H + 1)
-    i, last, n = 0, (None, None), len(candles)
+    out = [EMPTY] * (H + 1)
+    i, n = 0, len(candles)
+    close = end = first_open = None
     for h in range(H + 1):
-        end = birth_ts + h * HOUR
-        while i < n and candles[i][0] + bucket <= end:
-            if candles[i][5] > 0:
-                last = (candles[i][4], candles[i][0] + bucket - birth_ts)
+        edge = birth_ts + h * HOUR
+        while i < n and candles[i][0] + bucket <= edge:
+            c = candles[i]
+            if c[5] > 0:
+                if first_open is None and c[1] > 0:
+                    first_open = c[1]
+                close, end = c[4], c[0] + bucket - birth_ts
             i += 1
-        out[h] = last
+        out[h] = (close, end, first_open)
     return out
 
 
@@ -69,14 +82,6 @@ def population(engine, launchpad, max_h=168):
     """Hour-indexed series for every cohort pool of one launchpad."""
     return [hourly_series(p["candles"], p["birth"], p["obs_age"], max_h)
             for p in engine.by_dex.get(launchpad, [])]
-
-
-def _last_end(series):
-    """Offset (s) at which the pool's last complete traded candle ended."""
-    for close, end in reversed(series):
-        if close is not None and end is not None:
-            return end
-    return None
 
 
 def _quantile(sorted_vals, q):
@@ -99,24 +104,24 @@ def traded_in_hour(series, h):
     trade in the hour ending at age h."""
     if h < 1 or h >= len(series):
         return False
-    _close, end = series[h]
+    end = series[h][1]
     return end is not None and end > (h - 1) * HOUR
 
 
-def cohort_life(pop, horizon=48):
-    """Share of labelled pools still trading by each age, from birth.
+def cohort_life(pop, horizon=48, look_ahead=LIFE_LOOK_AHEAD_H):
+    """Share of labelled pools still trading past each age, from birth.
 
-    A pool counts as trading at age h if it printed a traded candle ending
-    at or after h hours - it had a live market then. Only pools observed
-    for the whole horizon count, so a pool whose candle pull ended early
-    is never scored as stopped. Monotone by construction, and the same
-    rule the exit check uses, so the two never disagree.
+    A pool counts as trading past age h if it printed a trade ending at
+    or after h hours, looking no further than horizon + look_ahead hours.
+    Only pools observed that far count, so the curve never depends on how
+    long a pool's candle pull ran. Monotone by construction.
     """
-    obs = [s for s in pop if len(s) - 1 >= horizon]
+    cap = horizon + look_ahead
+    obs = [s for s in pop if len(s) - 1 >= cap]
     if not obs:
         return {"n_pools": 0, "points": []}
     n = len(obs)
-    ends = [e for e in (_last_end(s) for s in obs) if e is not None]
+    ends = [s[cap][1] for s in obs if s[cap][1] is not None]
     if not ends:
         return {"n_pools": n, "points": []}
     hmax = min(horizon, int(max(ends) // HOUR))
@@ -129,55 +134,48 @@ def cohort_life(pop, horizon=48):
 
 
 def exit_check(pop, age_h, exit_h=24):
-    """Trading state exit_h hours after age A, for pools alive at A.
+    """Trading state over the exit_h hours after age A.
 
-    Entry set: every pool that printed a trade in the hour ending at A
-    and whose candles reach A + exit_h (a censored pool is left out, not
-    counted as stopped). In this market most deaths are quiet, not
-    crashes: a pool that stops trading keeps its last print, so a median
-    price over the entry set is a tautology. What means something is the
-    trading state - who was still printing trades, and how far the prints
-    that did move fell.
+    Entry set: every pool that printed a trade in the hour ending at
+    hour a = floor(A) and whose candles reach a + exit_h (a censored pool
+    is left out, not counted as stopped). For each, whether it traded
+    again in (a, a + exit_h] - the complement of the engine's "quiet"
+    death - and where its last print by a + exit_h sat against the entry
+    price. In this market most deaths are quiet, not crashes: a pool that
+    stops trading keeps its last print, so a median price over the entry
+    set is a tautology; the trading state is what means something.
     """
     a = int(age_h)
+    base = {"age_hours": age_h, "entry_hour": a, "n_entry": 0, "exit": None}
     if a < 1:
-        return {"age_hours": age_h, "n_entry": 0, "exit": None}
+        return base
     vals, trading = [], 0
-    n_entry = 0
     for series in pop:
         if a + exit_h >= len(series) or not traded_in_hour(series, a):
             continue
         entry = series[a][0]
         if entry is None or entry <= 0:
             continue
-        n_entry += 1
-        end_last = _last_end(series)
-        if end_last is not None and end_last >= (a + exit_h) * HOUR:
+        later_close, later_end, _ = series[a + exit_h]
+        if later_end is not None and later_end > a * HOUR:
             trading += 1
-        h = a + exit_h
-        if h >= len(series) or series[h][0] is None:
-            continue
-        v = series[h][0] / entry
-        if v <= 0:
-            continue
-        vals.append(v)
-    if n_entry < 20:
-        return {"age_hours": age_h, "n_entry": n_entry, "exit": None}
-    return {
-        "age_hours": age_h,
-        "n_entry": n_entry,
-        "exit": {
-            "horizon_h": exit_h,
-            "n_trading": trading,
-            "n_below_10pct": sum(1 for v in vals if v <= 0.1),
-            "n_below_50pct": sum(1 for v in vals if v <= 0.5),
-            "share_trading": round(trading / n_entry, 4),
-            "share_below_10pct": round(sum(1 for v in vals if v <= 0.1)
-                                       / n_entry, 3),
-            "share_below_50pct": round(sum(1 for v in vals if v <= 0.5)
-                                       / n_entry, 3),
-        },
+        vals.append(later_close / entry)
+    n_entry = len(vals)
+    base["n_entry"] = n_entry
+    if n_entry < MIN_EXIT_ENTRIES:
+        return base
+    below10 = sum(1 for v in vals if v <= 0.1)
+    below50 = sum(1 for v in vals if v <= 0.5)
+    base["exit"] = {
+        "horizon_h": exit_h,
+        "n_trading": trading,
+        "n_below_10pct": below10,
+        "n_below_50pct": below50,
+        "share_trading": round(trading / n_entry, 4),
+        "share_below_10pct": round(below10 / n_entry, 3),
+        "share_below_50pct": round(below50 / n_entry, 3),
     }
+    return base
 
 
 def median_price_path(pop, horizon=48):
@@ -185,29 +183,28 @@ def median_price_path(pop, horizon=48):
 
     A pool contributes at age h only if it printed a trade in the hour
     ending at h - a live tape, not a frozen last print - valued as a
-    multiple of the pool's first close. That gate is what keeps the
-    median from collapsing to 1.0 on the many pools that died in their
-    first hour and never printed again. The sample still thins with age:
-    the life curve beside the chart shows how fast. IQR band; h uses only
-    candles complete by h.
+    multiple of its first-trade price (the open of its first traded
+    candle, the same base as the engine's price multiple). The trade gate
+    is what keeps the median from collapsing to 1.0 on the many pools
+    that died in their first hour and never printed again. The sample
+    thins with age (the life curve shows how fast); the path stops where
+    fewer than 30 pools traded. IQR band; h uses only candles complete
+    by h.
     """
     if not pop:
         return {"n_pools": 0, "points": []}
     samples = [[] for _ in range(horizon + 1)]
     for series in pop:
-        first = next((c for c, _e in series if c is not None and c > 0), None)
-        if first is None:
-            continue
         for h in range(1, min(horizon, len(series) - 1) + 1):
+            close, _end, first_open = series[h]
             if not traded_in_hour(series, h):
                 continue
-            close = series[h][0]
-            if close is not None and close > 0:
-                samples[h].append(close / first)
+            if close is not None and close > 0 and first_open:
+                samples[h].append(close / first_open)
     points = []
     for h in range(1, horizon + 1):
         v = sorted(samples[h])
-        if len(v) < 30:
+        if len(v) < MIN_PATH_SAMPLES:
             break
         points.append({
             "h": h,
@@ -217,3 +214,12 @@ def median_price_path(pop, horizon=48):
             "n": len(v),
         })
     return {"n_pools": len(pop), "points": points}
+
+
+def query_traded_in_hour(candles, birth_ts, age_s):
+    """Did the query pool itself print a trade in the hour ending at
+    floor(age)? The exit check only compares like with like."""
+    a = int(age_s // HOUR)
+    if a < 1:
+        return False
+    return traded_in_hour(hourly_series(candles, birth_ts, age_s), a)
