@@ -18,6 +18,7 @@ python3 web/server.py --port 3000
 | `--cache-dir` | `web/cache` | on-disk CoinGecko cache (one JSON file per pool) |
 | `--key-file` | `/root/long-tail/coingecko-api-key` | CoinGecko key; without a readable key there are no live reads and the card serves the cohort snapshot |
 | `--max-calls-per-day` | `5000` | CoinGecko calls this server may make per UTC day; past it every card falls back to cached data |
+| `--trust-proxy` | off | behind one reverse proxy: rate-limit by the last `X-Forwarded-For` address instead of the socket peer |
 | `--no-warm` | off | serve at once and build the featured set in the background |
 
 Startup loads the engine (about 0.6 s for 6,225 labelled pools), binds the
@@ -79,7 +80,9 @@ Definitions shared with the engine (`docs/lookalike-v1.md`):
    so the card scores a pool the way the pre-registered forward test does.
    If the refresh fails, the last good copy is used and the card says
    `data: "cached"`; a cohort pool with no live candles (or an empty live
-   list) uses its stored pull (`data: "cohort_snapshot"`).
+   list) uses its stored pull (`data: "cohort_snapshot"`). An empty list
+   never replaces a copy that had trades, and rows that are not six finite
+   numbers are dropped. Each upstream read times out after 8 seconds.
 3. **Age.** The pool is scored at the age its candles cover (`as_of`), never
    later: an old copy knows nothing about the time since, and a bucket that
    was still open when it was read must not pass for a complete one.
@@ -102,7 +105,7 @@ formats the numbers the API returns.
 | what | lifetime | cost |
 |---|---|---|
 | candles, per pool | 120 s on disk | at most 1 call per pool per 2 minutes; a failed read is retried after 60 s, never per request |
-| pool data, per pool | 120 s on disk | the same (0 for featured pools) |
+| pool data, per pool | 120 s on disk | the same (0 for the cards of a featured rebuild, which primes it) |
 | "CoinGecko has no usable pool here" (HTTP 404, or a document without a creation time) | 10 minutes on disk | 0 for repeats |
 | card, per pool and age minute | 60 s in memory (relabelled `cached` once its candles pass 2 minutes) | 0 |
 | featured set: 6 live pump.fun pools aged 3-14 h, the busiest by live 24h volume among the 40 with the most volume at first sighting | rebuilt every 15 minutes | 1 `pools/multi` call + 1 candle call per candidate tried: about 7 a rebuild, some 700 a day in the background |
@@ -115,16 +118,20 @@ whatever clients send:
   card falls back) instead of queued;
 - at most `--max-calls-per-day` calls (5,000) per UTC day per server
   process;
-- each client address may build 10 cards a minute and 300 a day that cost
-  calls (HTTP 429 `rate_limited` beyond; cached cards are free), within 60
-  `/api/*` requests a minute.
+- each client address is charged once per card build that actually makes
+  a call, right before the call goes out (cached builds are free, and a
+  call the server's own limiter skips is refunded): 10 such builds a
+  minute (HTTP 429 `rate_limited`), and 300 distinct pools a UTC day
+  (HTTP 429 `daily_limit`; pools already opened that day keep loading),
+  within 60 `/api/*` requests a minute.
 
 `fresh=1` (the Rescore button) rebuilds the card at the pool's current age
-but never bypasses the 120-second CoinGecko cache. Behind a reverse proxy
-every client shares the proxy's address and therefore one bucket; a
-public deployment belongs behind one anyway, since the standard-library
-server only times out idle reads (10 s), not slow clients. Cache files
-untouched for a day are deleted at each featured refresh.
+but never bypasses the 120-second CoinGecko cache. A public deployment
+belongs behind a reverse proxy, since the standard-library server only
+times out idle reads (10 s), not slow clients; run it with
+`--trust-proxy` there, or every visitor shares the proxy's address and
+therefore one allowance. Cache files untouched for a day are deleted at
+each featured refresh.
 
 ## API
 
@@ -230,7 +237,8 @@ true when a rebuild was missed (the set is older than 30 minutes).
 | 405 | `method_not_allowed` | any method but GET or HEAD (with `Allow: GET, HEAD`) |
 | 409 | `no_birth` | the pool's creation time is unknown |
 | 409 | `history_truncated` | `age` is given and CoinGecko's latest 1,000 candles start after the pool's birth |
-| 429 | `rate_limited` | more than 60 API requests a minute, or more than 10 paid card builds a minute (300 a day), from one address (`Retry-After: 60`) |
+| 429 | `rate_limited` | more than 60 API requests a minute, or more than 10 paid card builds a minute, from one address (`Retry-After: 60`) |
+| 429 | `daily_limit` | one address opened 300 distinct pools today (`Retry-After` = seconds to 00:00 UTC) |
 | 500 | `internal` | an unexpected failure (logged with its trace) |
 | 503 | `pool_unavailable` | not in the registry, and CoinGecko did not answer for it (`Retry-After: 60`) |
 | 503 | `candles_unavailable` | no candles from CoinGecko and the pool is not in the cohort (`Retry-After: 60`) |
@@ -245,14 +253,18 @@ tokens (background `#141416`, text `#f3f5f8`, mint `#5eead4`, lavender
 Checked in headless Chrome at 320 px, 390 px and 1,440 px wide: no
 horizontal overflow, no text under 11 px.
 
-A card re-reads itself once a minute while the tab is visible, and at
-once when the tab comes back (unless it is the offline cohort snapshot).
-A failed background refresh keeps the card on screen (after 5 minutes of
-failures it is labelled "last read" and its age stops ticking), and a
-refresh never overwrites a pool the visitor opened meanwhile. Requests
-give up after 20 seconds. The chips follow the featured set every 5
-minutes and stay as they are when a refresh fails. Buttons without
-something to act on are disabled. HTML, JS and CSS are served
+A card re-reads itself every 5 minutes while the tab is visible (its
+odds can only move when a 15-minute bucket closes), and at once when the
+tab comes back after longer than that (unless it is the offline cohort
+snapshot). A failed background refresh keeps the card on screen (after
+10 minutes of failures it is labelled "last read" and shows the age it
+was scored at), and a refresh never overwrites a pool the visitor opened
+meanwhile. Requests give up after 30 seconds; an answer whose body cannot
+be read counts as no answer. The chips follow the featured set every 5
+minutes, stay as they are when a refresh fails, and an offline snapshot
+chip opens its card at the age it was scored at. Screen readers hear the
+headline once per pool and per change, from a dedicated live region.
+Buttons without something to act on are disabled. HTML, JS and CSS are served
 `Cache-Control: no-cache`, so a deploy reaches returning visitors; fonts
 are immutable.
 
@@ -270,8 +282,12 @@ stale and cohort fallbacks, pools outside the registry, odds hidden below
 300, featured relabelling and ranking, caching, every error code and its
 headers, static-root escapes, rate limiting, cache headers); the CoinGecko
 layer itself (the 404 memory, `fresh=1` never refetching inside the TTL,
-the burst, fail-fast, daily and per-client limits, failure back-off, one
-shared call for concurrent reads, malformed rows, refused redirects, cache
-pruning); and the
-path statistics (15-minute buckets, empty intervals, censoring,
-pull-length independence, the 20- and 30-pool floors). No network.
+the burst, fail-fast, daily and per-client limits, charging only calls
+that go out, failure back-off, one shared call per pool without blocking
+other pools, malformed and empty candle lists, refused redirects checked
+against a real redirecting server, cache pruning); the path statistics
+(15-minute buckets, empty intervals, censoring, pull-length independence,
+the 20- and 30-pool floors); and, where Playwright and Chrome are
+installed, the card itself in headless Chrome at 320, 390 and 1,440 px
+(renders, no horizontal overflow, no text under 11 px, no page errors).
+No network.

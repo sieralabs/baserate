@@ -36,7 +36,7 @@ sys.path.insert(0, HERE)
 import features          # noqa: E402
 import lookalike         # noqa: E402
 import pathstats         # noqa: E402
-from live import ADDRESS_RE, LivePools   # noqa: E402
+from live import ADDRESS_RE, LivePools, SpendRefused   # noqa: E402
 
 HOUR = 3600
 ISO = "%Y-%m-%dT%H:%M:%SZ"
@@ -60,38 +60,99 @@ def parse_iso(s):
 
 
 class ClientBudget:
-    """Per-client allowance of card builds that cost CoinGecko calls: a
-    token bucket per minute plus a count per UTC day, so no single client
-    can spend the server's daily budget."""
+    """Per-client allowance for card builds that cost CoinGecko calls: a
+    token bucket of paid builds per minute, and a cap on the distinct
+    pools per UTC day (re-reading a pool already opened today is never
+    refused for the day), so no single client can spend the server's
+    daily budget. allow() returns True, "minute" or "day"."""
 
-    MAX_KEYS = 10000
+    MAX_KEYS = 50000
 
-    def __init__(self, per_min=10, per_day=300):
+    def __init__(self, per_min=10, pools_per_day=300):
         self.rate = per_min / 60.0
         self.cap = float(per_min)
-        self.per_day = per_day
+        self.pools_per_day = pools_per_day
         self._lock = threading.Lock()
         self._state = {}
         self._day = None
 
-    def allow(self, key):
+    def allow(self, key, address):
         now = time.monotonic()
-        day = time.strftime("%Y-%m-%d", time.gmtime())
         with self._lock:
+            day = time.strftime("%Y-%m-%d", time.gmtime())
             if day != self._day or len(self._state) > self.MAX_KEYS:
                 self._day, self._state = day, {}
-            tokens, at, used = self._state.get(key, (self.cap, now, 0))
+            tokens, at, pools = self._state.get(key, (self.cap, now, set()))
             tokens = min(self.cap, tokens + (now - at) * self.rate)
-            if tokens < 1 or used >= self.per_day:
-                self._state[key] = (tokens, now, used)
-                return False
-            self._state[key] = (tokens - 1, now, used + 1)
+            new_pool = address not in pools
+            if new_pool and len(pools) >= self.pools_per_day:
+                self._state[key] = (tokens, now, pools)
+                return "day"
+            if tokens < 1:
+                self._state[key] = (tokens, now, pools)
+                return "minute"
+            if new_pool:
+                pools.add(address)
+            self._state[key] = (tokens - 1, now, pools)
             return True
 
+    def refund(self, key):
+        """Give back one paid build that made no call."""
+        with self._lock:
+            st = self._state.get(key)
+            if st:
+                self._state[key] = (min(self.cap, st[0] + 1), st[1], st[2])
 
-SPEND_REFUSED = ({"ok": False, "error": "rate_limited",
-                  "detail": "too many new pools from this connection; "
-                            "try again in a minute"}, 429)
+
+class _Meter:
+    """Charges one card build to its client at its first paid call (the
+    live layer calls before_call just before a call goes out), and gives
+    the charge back when the server's own limiter then skips the call."""
+
+    def __init__(self, budget, client, address):
+        self.budget, self.client, self.address = budget, client, address
+        self.charged = False
+        self.sent = False
+
+    def before_call(self):
+        if self.client is None or self.charged:
+            return
+        verdict = self.budget.allow(self.client, self.address)
+        if verdict is not True:
+            raise SpendRefused(verdict)
+        self.charged = True
+
+    def call_skipped(self):
+        if self.charged and not self.sent:
+            self.budget.refund(self.client)
+            self.charged = False
+
+    def call_sent(self):
+        self.sent = True
+
+
+def _seconds_to_utc_midnight():
+    return int(86400 - time.time() % 86400) + 1
+
+
+def _refusal(why):
+    if why == "day":
+        return {"ok": False, "error": "daily_limit",
+                "detail": "this connection has opened its allowance of new "
+                          "pools for today; it resets at 00:00 UTC",
+                "retry_after_s": _seconds_to_utc_midnight()}, 429
+    return {"ok": False, "error": "rate_limited",
+            "detail": "too many new pools from this connection; try again "
+                      "in a minute", "retry_after_s": 60}, 429
+
+
+def _public(res):
+    """The engine result as the API shows it: a hidden odd (N < 300)
+    carries no successes, since p would be successes / n."""
+    for odd in (res.get("odds") or {}).values():
+        if odd.get("odds_display_hidden"):
+            odd.pop("successes", None)
+    return res
 
 
 def symbol_of(name):
@@ -226,28 +287,28 @@ class CardService:
             relabel["market_source"] = "cached"
         return dict(payload, pool=dict(pool, **relabel)) if relabel else payload
 
-    def _may_spend(self, client, address, in_registry):
-        """Charge the client's allowance when this card would cost a call."""
-        if client is None or self.live.is_cached(address, in_registry):
-            return True
-        return self.budget.allow(client)
-
     # ---- card ----------------------------------------------------------
     def card(self, address, age_hours=None, fresh=False, client=None):
         """Build the card payload. Returns (payload, http_status).
 
-        client (the caller's address) is charged when the card costs
-        CoinGecko calls; None (the featured set) is never charged."""
+        client (the caller's address) is charged once per build, right
+        before its first CoinGecko call; cached builds are free and None
+        (the featured set) is never charged."""
         address = (address or "").strip()
         if not ADDRESS_RE.match(address):
             return {"ok": False, "error": "bad_address",
                     "detail": "a Solana pool address is 32-44 base58 chars"}, 400
+        try:
+            return self._card(address, age_hours, fresh,
+                              _Meter(self.budget, client, address))
+        except SpendRefused as refused:
+            return _refusal(refused.args[0])
+
+    def _card(self, address, age_hours, fresh, meter):
         reg = self.registry_row(address)
         live_meta, live_at = None, None
         if reg is None:
-            if not self._may_spend(client, address, False):
-                return SPEND_REFUSED
-            live_meta, live_at = self.live.pool(address)
+            live_meta, live_at = self.live.pool(address, meter)
             if live_meta is None and self.live.pool_missing(address):
                 return {"ok": False, "error": "unknown_pool",
                         "detail": "not in the local registry and CoinGecko "
@@ -275,12 +336,10 @@ class CardService:
                 return self._as_served(hit[1], now), 200
 
         if reg is not None:
-            if not self._may_spend(client, address, True):
-                return SPEND_REFUSED
-            live_meta, live_at = self.live.pool(address)
+            live_meta, live_at = self.live.pool(address, meter)
         cohort_pool = next((p for p in self.engine().pools
                             if p["address"] == address), None)
-        raw, candles_at = self.live.candles(address)
+        raw, candles_at = self.live.candles(address, meter)
         if not raw and cohort_pool is not None:
             raw = None              # no live trades read: the stored pull knows more
         if raw is not None:
@@ -311,11 +370,8 @@ class CardService:
         # time must not pass for a complete one later.
         age_s = min(age_s, max(0.0, data_at - birth))
 
-        res = self.engine().score(launchpad, age_s, candles, birth,
-                                  query_address=address)
-        for odd in (res.get("odds") or {}).values():
-            if odd.get("odds_display_hidden"):
-                odd.pop("successes", None)      # p would be successes / n
+        res = _public(self.engine().score(launchpad, age_s, candles, birth,
+                                          query_address=address))
         path = (None if "reason" in res
                 else self._path(launchpad, age_s, candles, birth))
 
@@ -409,9 +465,9 @@ class CardService:
                 continue
             if p["obs_age"] < age_s:
                 continue
-            res = self.engine().score(p["dex"], age_s, p["candles"],
-                                      p["birth"],
-                                      query_address=p["address"])
+            res = _public(self.engine().score(p["dex"], age_s, p["candles"],
+                                              p["birth"],
+                                              query_address=p["address"]))
             if "reason" in res:
                 continue
             items.append({

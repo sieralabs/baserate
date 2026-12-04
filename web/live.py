@@ -7,9 +7,9 @@ per TTL, and a failed refresh serves the last good copy instead of an
 error. Every read returns its fetch time with the data, so the caller
 can say how old a fallback copy is. A pool CoinGecko does not know (404,
 or a document without a creation time) is remembered for MISSING_TTL, a
-failed read is not retried for RETRY_S, and concurrent reads of one pool
-share a single call. The featured set primes the pool-info cache from
-one pools/multi call.
+failed answer is not retried for RETRY_S, and concurrent reads of one
+pool share a single call (other pools never wait for it). The featured
+set primes the pool-info cache from one pools/multi call.
 
 Candles come from the same endpoint and parameters as the forward
 logger (15-minute buckets, empty intervals included), so a card scores
@@ -19,7 +19,9 @@ Spend is bounded no matter what clients send: outbound calls come from a
 token bucket (bursts of BURST, 120 a minute on average); a call that
 would wait longer than MAX_WAIT_S is skipped instead of queued, and at
 most per_day calls are made per UTC day. A skipped call behaves like a
-failed one: the caller falls back.
+failed one for the card (it falls back), but is not held against the
+pool: nothing was asked. A caller can pass a meter, which is charged
+right before a call actually goes out and may refuse it (SpendRefused).
 
 The API key is read from a file, never logged, echoed or written
 anywhere, and never sent to a redirect target (redirects are refused).
@@ -27,8 +29,10 @@ Without a readable key file there are no live reads: every call returns
 nothing and the card falls back to what the registry holds.
 """
 
+import contextlib
 import http.client
 import json
+import math
 import os
 import re
 import sys
@@ -45,11 +49,16 @@ OHLCV = "/pools/%s/ohlcv/minute?" + urllib.parse.urlencode(
 ADDRESS_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 NET_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError,
               ValueError)
+UPSTREAM_TIMEOUT_S = 8      # two reads per card stay inside the page's 30 s
 MAX_WAIT_S = 2.0
 BURST = 10
 MISSING_TTL = 600
 RETRY_S = 60
-STRIPES = 64
+NOT_ASKED = -1              # _get status: no call went out
+
+
+class SpendRefused(Exception):
+    """A meter refused to pay for a call; args[0] says why."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -113,6 +122,16 @@ def _num(v):
         return None
 
 
+def _row_ok(r):
+    """[ts, o, h, l, c, v] with six finite numbers."""
+    if not isinstance(r, (list, tuple)) or len(r) < 6:
+        return False
+    try:
+        return all(math.isfinite(float(v)) for v in r[:6])
+    except (TypeError, ValueError):
+        return False
+
+
 def _rows(doc):
     """OHLCV rows from a CoinGecko document with malformed rows dropped;
     None when the document carries no usable list (no list at all, or a
@@ -123,7 +142,7 @@ def _rows(doc):
         return None
     if not isinstance(raw, list):
         return None
-    rows = [r for r in raw if isinstance(r, (list, tuple)) and len(r) >= 6]
+    rows = [r for r in raw if _row_ok(r)]
     if raw and not rows:
         return None
     return rows
@@ -140,7 +159,8 @@ class LivePools:
         self._key = None
         self._lock = threading.Lock()
         self._store_lock = threading.Lock()
-        self._stripes = [threading.Lock() for _ in range(STRIPES)]
+        self._flights = {}
+        self._flights_lock = threading.Lock()
 
     def _api_key(self):
         """The CoinGecko key, or None while the key file is unreadable."""
@@ -160,25 +180,50 @@ class LivePools:
     def _fetch(self, url, key):
         req = urllib.request.Request(url, headers=self._headers(key))
         try:
-            with _OPENER.open(req, timeout=20) as r:
+            with _OPENER.open(req, timeout=UPSTREAM_TIMEOUT_S) as r:
                 return json.loads(r.read().decode()), r.status
         except urllib.error.HTTPError as e:
             return None, e.code
         except NET_ERRORS:
             return None, 0
 
-    def _get(self, path):
-        """(document, HTTP status); status 0 when no answer was had
-        (no key, budget spent, network error)."""
+    def _get(self, path, meter=None):
+        """(document, HTTP status). Status 0 = asked, no answer (network
+        error); NOT_ASKED = no call went out (no key, budget, refused).
+        The meter is charged just before a call goes out and refunded when
+        the limiter then skips it; it may raise SpendRefused."""
         key = self._api_key()
-        if not key or not self.limiter.acquire():
-            return None, 0
+        if not key:
+            return None, NOT_ASKED
+        if meter is not None:
+            meter.before_call()
+        if not self.limiter.acquire():
+            if meter is not None:
+                meter.call_skipped()
+            return None, NOT_ASKED
+        if meter is not None:
+            meter.call_sent()
         return self._fetch(BASE + path, key)
 
+    @contextlib.contextmanager
     def _flight(self, address, kind):
-        """One lock per (pool, kind) stripe: concurrent reads of one pool
-        wait for the first and then find it cached."""
-        return self._stripes[hash((address, kind)) % STRIPES]
+        """One lock per (pool, kind): concurrent reads of one pool wait for
+        the first and then find it cached; other pools never wait."""
+        k = (address, kind)
+        with self._flights_lock:
+            lock, users = self._flights.get(k, (None, 0))
+            lock = lock or threading.Lock()
+            self._flights[k] = (lock, users + 1)
+        try:
+            with lock:
+                yield
+        finally:
+            with self._flights_lock:
+                lock, users = self._flights[k]
+                if users <= 1:
+                    del self._flights[k]
+                else:
+                    self._flights[k] = (lock, users - 1)
 
     # ---- on-disk cache: one JSON file per address -----------------------
     def _cache_path(self, address):
@@ -224,9 +269,8 @@ class LivePools:
                 continue
         return gone
 
-    # ---- what a read would cost -----------------------------------------
+    # ---- when a read would not call ---------------------------------------
     def _pool_settled(self, entry, now):
-        """No pool-info call would be made now."""
         return bool(
             (entry.get("pool") and now - entry.get("pool_at", 0) < self.ttl)
             or (not entry.get("pool")
@@ -234,28 +278,29 @@ class LivePools:
             or now - entry.get("pool_failed_at", 0) < RETRY_S)
 
     def _candles_settled(self, entry, now):
-        """No OHLCV call would be made now."""
         return bool(
             (entry.get("candles") is not None
              and now - entry.get("candles_at", 0) < self.ttl)
             or now - entry.get("candles_failed_at", 0) < RETRY_S)
 
-    def is_cached(self, address, in_registry=True):
-        """True when building this pool's card now would cost no call.
-        A registry pool always reads candles; a pool outside it stops at
-        "unknown" when CoinGecko said so."""
-        entry = self._load(address)
-        now = time.time()
-        missing = (not entry.get("pool")
-                   and now - entry.get("missing_at", 0) < MISSING_TTL)
-        if not self._pool_settled(entry, now):
-            return False
-        return (missing and not in_registry) or self._candles_settled(entry, now)
+    @staticmethod
+    def _last_pool(entry):
+        if entry.get("pool") and entry.get("pool_at"):
+            return entry["pool"], entry["pool_at"]
+        return None, None
+
+    @staticmethod
+    def _last_candles(entry):
+        if entry.get("candles") is not None and entry.get("candles_at"):
+            return entry["candles"], entry["candles_at"]
+        return None, None
 
     # ---- reads ----------------------------------------------------------
     @staticmethod
     def _parse_pool(doc):
-        """Pool metadata from a JSON:API pool document, or None."""
+        """Pool metadata from a JSON:API pool document, or None. The name
+        is kept as CoinGecko sends it (HTML-escaped); the card unescapes
+        it once."""
         data = doc.get("data") if isinstance(doc, dict) else None
         if not isinstance(data, dict):
             return None
@@ -280,35 +325,33 @@ class LivePools:
                                 else None),
         }
 
-    @staticmethod
-    def _last_pool(entry):
-        if entry.get("pool") and entry.get("pool_at"):
-            return entry["pool"], entry["pool_at"]
-        return None, None
-
-    def pool(self, address):
+    def pool(self, address, meter=None):
         """(metadata, fetched_at) from CoinGecko, cached for the TTL.
 
         A failed refresh returns the last good copy with its original
         fetch time; (None, None) when there is none, either because
         CoinGecko does not know the pool (see pool_missing) or because it
         could not be asked."""
+        entry = self._load(address)
+        now = time.time()
+        if self._pool_settled(entry, now):
+            return self._last_pool(entry)
         with self._flight(address, "pool"):
             entry = self._load(address)
             now = time.time()
             if self._pool_settled(entry, now):
-                if entry.get("pool") and now - entry.get("pool_at", 0) < self.ttl:
-                    return entry["pool"], entry["pool_at"]
                 return self._last_pool(entry)
-            doc, status = self._get(f"/pools/{address}")
+            doc, status = self._get(f"/pools/{address}", meter)
+            if status == NOT_ASKED:
+                return self._last_pool(entry)
             pool = self._parse_pool(doc)
             now = time.time()
             if pool:
                 self._update(address, pool=pool, pool_at=now)
                 return pool, now
-            if status == 404 or (status == 200 and not entry.get("pool")):
-                # unknown, or a document without a creation time: either
-                # way not a pool we can score, and asking again won't help
+            if status in (200, 404) and not entry.get("pool"):
+                # unknown, or a document without a creation time: not a
+                # pool the card can score, and asking again won't help
                 self._update(address, missing_at=now)
             else:
                 self._update(address, pool_failed_at=now)
@@ -320,26 +363,31 @@ class LivePools:
         return (not entry.get("pool")
                 and time.time() - entry.get("missing_at", 0) < MISSING_TTL)
 
-    def candles(self, address):
+    def candles(self, address, meter=None):
         """(raw OHLCV rows [[ts,o,h,l,c,v],...], fetched_at), cached for
         the TTL. A failed refresh returns the last good copy with its
-        original fetch time; (None, None) when there is none."""
+        original fetch time; (None, None) when there is none. An empty
+        list never replaces a copy that had trades: a pool that traded
+        cannot lose its candles, so that answer is a glitch."""
+        entry = self._load(address)
+        now = time.time()
+        if self._candles_settled(entry, now):
+            return self._last_candles(entry)
         with self._flight(address, "candles"):
             entry = self._load(address)
-            last = ((entry["candles"], entry["candles_at"])
-                    if entry.get("candles") is not None
-                    and entry.get("candles_at") else (None, None))
             now = time.time()
             if self._candles_settled(entry, now):
-                return last
-            doc, _status = self._get(OHLCV % address)
+                return self._last_candles(entry)
+            doc, status = self._get(OHLCV % address, meter)
+            if status == NOT_ASKED:
+                return self._last_candles(entry)
             rows = _rows(doc)
             now = time.time()
-            if rows is not None:
+            if rows is not None and (rows or not entry.get("candles")):
                 self._update(address, candles=rows, candles_at=now)
                 return rows, now
             self._update(address, candles_failed_at=now)
-            return last
+            return self._last_candles(entry)
 
     def multi_meta(self, addresses):
         """Up to 50 pools in one credit via capture.cgapi.pools_multi.

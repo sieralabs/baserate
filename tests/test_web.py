@@ -40,7 +40,8 @@ import pathstats                                   # noqa: E402
 import server                                      # noqa: E402
 import service                                     # noqa: E402
 from builder import SCHEMA as COHORT_SCHEMA        # noqa: E402
-from live import ADDRESS_RE, LivePools             # noqa: E402
+import live                                        # noqa: E402
+from live import ADDRESS_RE, LivePools, SpendRefused  # noqa: E402
 from registry import SCHEMA as REGISTRY_SCHEMA     # noqa: E402
 
 HOUR = 3600
@@ -163,21 +164,26 @@ class FakeLive:
         self.unreachable = set()
         self.costly = set()
 
-    def pool(self, address):
+    def _pay(self, address, meter):
+        # a "costly" pool makes a call: the meter is charged as LivePools does
+        if address in self.costly and meter is not None:
+            meter.before_call()
+            meter.call_sent()
+
+    def pool(self, address, meter=None):
         if address in self.boom:
             raise RuntimeError("synthetic live-layer failure")
+        self._pay(address, meter)
         return self.meta.get(address, (None, None))
 
-    def candles(self, address):
+    def candles(self, address, meter=None):
         if address in self.boom:
             raise RuntimeError("synthetic live-layer failure")
+        self._pay(address, meter)
         return self.rows.get(address, (None, None))
 
     def multi_meta(self, addresses):
         return {}
-
-    def is_cached(self, address, in_registry=True):
-        return address not in self.costly
 
     def pool_missing(self, address):
         # CoinGecko "answers 404" for anything the stub does not know,
@@ -487,23 +493,51 @@ class TestAPI(unittest.TestCase):
             self.svc._featured = saved
 
     def test_client_budget_bounds_paid_cards(self):
-        a = addr("Live", 0)
+        a, new = addr("Live", 0), NEW_POOL
         saved = self.svc.budget
-        self.fake.costly.add(a)
+        self.fake.costly.update({a, new})
         try:
-            self.svc.budget = service.ClientBudget(per_min=1, per_day=10)
+            self.svc.budget = service.ClientBudget(per_min=1, pools_per_day=10)
             self.assertEqual(self.svc.card(a, fresh=True, client="1.2.3.4")[1], 200)
             payload, status = self.svc.card(a, fresh=True, client="1.2.3.4")
             self.assertEqual((status, payload["error"]), (429, "rate_limited"))
+            self.assertEqual(payload["retry_after_s"], 60)
+            # outside the registry the same rule holds (charged before the
+            # pool read, once per build)
+            self.assertEqual(self.svc.card(new, fresh=True, client="9.9.9.9")[1], 200)
+            self.assertEqual(self.svc.card(new, fresh=True, client="9.9.9.9")[1], 429)
             self.assertEqual(self.svc.card(a, fresh=True, client="5.6.7.8")[1], 200)
             self.assertEqual(self.svc.card(a, fresh=True)[1], 200)   # featured: free
-            self.fake.costly.discard(a)                  # cached reads are free
+            self.fake.costly.clear()                     # cached reads are free
             self.assertEqual(self.svc.card(a, fresh=True, client="1.2.3.4")[1], 200)
-            day = service.ClientBudget(per_min=100, per_day=2)
-            self.assertEqual([day.allow("k") for _ in range(3)], [True, True, False])
+            self.assertEqual(self.svc.card(new, fresh=True, client="9.9.9.9")[1], 200)
+            # the daily cap counts distinct pools: re-reads are never refused for the day
+            day = service.ClientBudget(per_min=100, pools_per_day=2)
+            self.assertEqual([day.allow("k", p) for p in ("p1", "p2", "p1", "p3")],
+                             [True, True, True, "day"])
+            self.fake.costly.add(a)
+            self.svc.budget = service.ClientBudget(per_min=100, pools_per_day=0)
+            payload, status = self.svc.card(a, fresh=True, client="7.7.7.7")
+            self.assertEqual((status, payload["error"]), (429, "daily_limit"))
+            self.assertGreater(payload["retry_after_s"], 0)
+            self.assertLessEqual(payload["retry_after_s"], 86401)
         finally:
-            self.fake.costly.discard(a)
+            self.fake.costly.clear()
             self.svc.budget = saved
+
+    def test_cohort_fallback_drops_successes_on_hidden_odds(self):
+        saved = self.svc.engine().by_dex["pump-fun"]
+        try:
+            # a fallback built on the rare launchpad's pools: hidden odds
+            self.svc.engine().by_dex["pump-fun"] = self.svc.engine().by_dex["testpad"]
+            items = self.svc._cohort_fallback(2)
+        finally:
+            self.svc.engine().by_dex["pump-fun"] = saved
+        self.assertTrue(items)
+        for it in items:
+            for odd in it["score"]["odds"].values():
+                if odd.get("odds_display_hidden"):
+                    self.assertNotIn("successes", odd)
 
     def test_cached_card_is_relabelled_when_it_ages(self):
         a = addr("Live", 0)
@@ -530,6 +564,7 @@ class TestAPI(unittest.TestCase):
         candles = [tuple(c) for c in hourly(birth, 10, 50.0)]
         blk = self.svc._path("pump-fun", 6 * HOUR - 1, candles, birth)["exit"]
         self.assertEqual(blk["entry_hour"], 5)
+        self.assertEqual(blk["age_hours"], 5.999)    # truncated, never 6.0
         self.assertTrue(blk["query_traded"])
         block = self.svc._pool_block(NEW_POOL, "A&amp;amp;B / SOL", "pump-fun",
                                      birth, HOUR, {}, "live", None, False,
@@ -684,6 +719,37 @@ class TestAPI(unittest.TestCase):
                 reply += chunk
         self.assertTrue(reply.startswith(b"HTTP/1.0 404"), reply[:40])
 
+    def test_daily_limit_sets_retry_after_to_midnight(self):
+        a = addr("Live", 0)
+        saved = self.svc.budget
+        self.fake.costly.add(a)
+        try:
+            self.svc.budget = service.ClientBudget(per_min=100, pools_per_day=0)
+            status, h, body = self.get(f"/api/score?address={a}&fresh=1")
+        finally:
+            self.fake.costly.discard(a)
+            self.svc.budget = saved
+        self.assertEqual((status, json.loads(body)["error"]), (429, "daily_limit"))
+        self.assertGreater(int(h["retry-after"]), 0)
+        self.assertEqual(int(h["retry-after"]), json.loads(body)["retry_after_s"])
+
+    def test_trust_proxy_limits_by_forwarded_address(self):
+        old_book, old_trust = server.Handler.book, server.Handler.trust_proxy
+        server.Handler.book = server.RateBook(1)
+        server.Handler.trust_proxy = True
+        try:
+            def get(xff):
+                con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+                con.request("GET", "/api/health", headers={"X-Forwarded-For": xff})
+                r = con.getresponse()
+                r.read()
+                con.close()
+                return r.status
+            codes = [get("10.0.0.1"), get("10.0.0.1"), get("spoof, 10.0.0.2")]
+        finally:
+            server.Handler.book, server.Handler.trust_proxy = old_book, old_trust
+        self.assertEqual(codes, [200, 429, 200])
+
     def test_rate_limit_answers_429(self):
         old = server.Handler.book
         server.Handler.book = server.RateBook(2)
@@ -712,6 +778,69 @@ class TestAPI(unittest.TestCase):
         self.assertEqual(body, b"")
 
 
+CHROME = shutil.which("google-chrome") or shutil.which("chromium")
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:                      # the browser check is optional
+    sync_playwright = None
+
+
+@unittest.skipUnless(sync_playwright and CHROME,
+                     "needs Playwright and Chrome for the browser check")
+class TestBrowser(TestAPI):
+    """The card in a real browser at phone and desktop widths, against the
+    stub-backed server: renders, no overflow, nothing under 11 px."""
+
+    LAYOUT = """() => {
+      const vw = document.documentElement.clientWidth, bad = [], tiny = [];
+      for (const el of document.querySelectorAll('body *')) {
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height || getComputedStyle(el).display === 'none') continue;
+        if (r.right > vw + 0.5 && !el.closest('.chips, pre')) bad.push(el.id || el.tagName);
+        const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+        if (own && parseFloat(getComputedStyle(el).fontSize) < 11) tiny.push(el.id || el.tagName);
+      }
+      return {bad, tiny, scroll: document.documentElement.scrollWidth - vw};
+    }"""
+
+    def test_card_renders_at_phone_and_desktop_widths(self):
+        url = f"http://127.0.0.1:{self.port}/?pool={addr('Live', 0)}"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=CHROME,
+                                         args=["--no-sandbox"])
+            try:
+                for width, height in ((320, 640), (390, 844), (1440, 900)):
+                    with self.subTest(width=width):
+                        page = browser.new_page(
+                            viewport={"width": width, "height": height})
+                        errors = []
+                        page.on("pageerror", lambda e: errors.append(str(e)))
+                        page.goto(url, wait_until="networkidle")
+                        page.wait_for_selector("#card[aria-busy='false']",
+                                               timeout=30000)
+                        self.assertEqual(errors, [])
+                        self.assertRegex(page.text_content("#big"), r"^\d+%$")
+                        self.assertIn("pools most like this one",
+                                      page.text_content("#verdict"))
+                        self.assertTrue(page.is_visible("#match"))
+                        self.assertTrue(page.is_visible("#chart svg"))
+                        self.assertFalse(page.is_disabled("#share"))
+                        page.click("#apibtn")
+                        self.assertIn("/api/score?address=",
+                                      page.text_content("#apicode"))
+                        layout = page.evaluate(self.LAYOUT)
+                        self.assertEqual(layout["scroll"], 0, layout)
+                        self.assertEqual(layout["bad"], [])
+                        self.assertEqual(layout["tiny"], [])
+                        page.close()
+            finally:
+                browser.close()
+
+
+for _name in [n for n in dir(TestAPI) if n.startswith("test_")]:
+    setattr(TestBrowser, _name, None)    # inherit the server, not the API tests
+
+
 class TestLivePools(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -721,16 +850,18 @@ class TestLivePools(unittest.TestCase):
             f.write("test-key-not-real\n")
 
     def counting_get(self, lp, answers):
-        """Replace the network: answers maps a path prefix to (doc, status)."""
+        """Replace the network under the real _get (key, meter, limiter
+        still run): answers maps a path prefix to (doc, status)."""
         calls = []
 
-        def fake_get(path):
+        def fake_fetch(url, key):
+            path = url[len(live.BASE):]
             calls.append(path)
             for prefix, answer in answers.items():
                 if path.startswith(prefix):
                     return answer
             return None, 0
-        lp._get = fake_get
+        lp._fetch = fake_fetch
         return calls
 
     def test_unknown_pool_is_remembered_not_asked_again(self):
@@ -790,6 +921,8 @@ class TestLivePools(unittest.TestCase):
         self.assertIsNone(_rows({"data": {"attributes": {"ohlcv_list": {}}}}))
         self.assertIsNone(_rows({"data": []}))
         self.assertEqual(_rows({"data": {"attributes": {"ohlcv_list": []}}}), [])
+        self.assertIsNone(_rows({"data": {"attributes": {"ohlcv_list": [
+            ["a", "b", "c", "d", "e", "f"], [1, 2, 3, 4, 5, float("nan")]]}}}))
         self.assertIsNone(LivePools._parse_pool({"data": {"attributes": []}}))
         lp = LivePools(self.key, self.tmp, ttl=60)
         then = time.time() - 600
@@ -797,6 +930,14 @@ class TestLivePools(unittest.TestCase):
         self.counting_get(lp, {"/pools/": (
             {"data": {"attributes": {"ohlcv_list": [{"t": 1}]}}}, 200)})
         self.assertEqual(lp.candles(NEW_POOL), ([good], then))
+        # an empty list never replaces a copy that had trades ...
+        lp2 = LivePools(self.key, os.path.join(self.tmp, "e"), ttl=60)
+        lp2._update(NEW_POOL, candles=[good], candles_at=then)
+        self.counting_get(lp2, {"/pools/": (
+            {"data": {"attributes": {"ohlcv_list": []}}}, 200)})
+        self.assertEqual(lp2.candles(NEW_POOL), ([good], then))
+        # ... but is the truth for a pool never read before
+        self.assertEqual(lp2.candles(OFFLINE)[0], [])
 
     def test_failed_reads_back_off_and_concurrent_reads_share_one_call(self):
         lp = LivePools(self.key, self.tmp)
@@ -812,21 +953,25 @@ class TestLivePools(unittest.TestCase):
         rows = [[1, 2, 3, 4, 5, 6]]
         seen = []
 
-        def slow_get(path):
-            seen.append(path)
-            time.sleep(0.2)
+        def slow_fetch(url, key):
+            seen.append(url)
+            time.sleep(0.3 if NEW_POOL in url else 0)
             return {"data": {"attributes": {"ohlcv_list": rows}}}, 200
-        lp2._get = slow_get
+        lp2._fetch = slow_fetch
+        lp2._update(OFFLINE, candles=rows, candles_at=time.time())
         threads = [threading.Thread(target=lp2.candles, args=(NEW_POOL,))
                    for _ in range(5)]
         for t in threads:
             t.start()
+        time.sleep(0.05)
+        t0 = time.monotonic()
+        self.assertEqual(lp2.candles(OFFLINE)[0], rows)   # another pool: no wait
+        self.assertLess(time.monotonic() - t0, 0.1)
         for t in threads:
             t.join()
         self.assertEqual(len(seen), 1)
 
-    def test_document_without_birth_is_remembered_and_redirects_refused(self):
-        import live
+    def test_document_without_birth_is_remembered(self):
         lp = LivePools(self.key, self.tmp)
         calls = self.counting_get(lp, {"/pools/": (
             {"data": {"attributes": {"name": "X"}}}, 200)})
@@ -834,8 +979,82 @@ class TestLivePools(unittest.TestCase):
         self.assertTrue(lp.pool_missing(NEW_POOL))
         lp.pool(NEW_POOL)
         self.assertEqual(len(calls), 1)
-        self.assertIsNone(live._NoRedirect().redirect_request(
-            None, None, 302, "Found", {}, "https://elsewhere.example/"))
+
+    def test_404_on_a_known_pool_backs_off_and_keeps_the_copy(self):
+        lp = LivePools(self.key, self.tmp, ttl=60)
+        then = time.time() - 600
+        meta = {"name": "X / SOL", "created_at": "2026-12-04T00:00:00Z"}
+        lp._update(NEW_POOL, pool=meta, pool_at=then)
+        calls = self.counting_get(lp, {"/pools/": (None, 404)})
+        for _ in range(4):
+            self.assertEqual(lp.pool(NEW_POOL), (meta, then))
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(lp.pool_missing(NEW_POOL))
+
+    def test_redirects_are_refused_and_never_carry_the_key(self):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        seen = []
+
+        class Hop(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("x-cg-pro-api-key")))
+                if self.path == "/start":
+                    self.send_response(302)
+                    self.send_header("Location", "/elsewhere")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                else:
+                    body = b"{}"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        hop = HTTPServer(("127.0.0.1", 0), Hop)
+        threading.Thread(target=hop.serve_forever, daemon=True).start()
+        self.addCleanup(hop.server_close)
+        self.addCleanup(hop.shutdown)
+        lp = LivePools(self.key, self.tmp)
+        doc, status = lp._fetch(f"http://127.0.0.1:{hop.server_address[1]}/start",
+                                "test-key-not-real")
+        self.assertEqual((doc, status), (None, 302))
+        self.assertEqual([p for p, _ in seen], ["/start"])   # never followed
+
+    def test_meter_is_charged_only_for_calls_that_go_out(self):
+        class Meter:
+            def __init__(self, ok=True):
+                self.ok, self.log = ok, []
+
+            def before_call(self):
+                self.log.append("charge")
+                if not self.ok:
+                    raise SpendRefused("minute")
+
+            def call_skipped(self):
+                self.log.append("refund")
+
+            def call_sent(self):
+                self.log.append("sent")
+
+        lp = LivePools(self.key, self.tmp)
+        rows = [[1, 2, 3, 4, 5, 6]]
+        self.counting_get(lp, {"/pools/": (
+            {"data": {"attributes": {"ohlcv_list": rows}}}, 200)})
+        m = Meter()
+        lp.candles(NEW_POOL, m)
+        lp.candles(NEW_POOL, m)                  # cached: no second charge
+        self.assertEqual(m.log, ["charge", "sent"])
+        m2 = Meter()
+        lp.limiter = live.RateLimiter(per_minute=1, per_day=0)   # every call skipped
+        lp.candles(OFFLINE, m2)
+        self.assertEqual(m2.log, ["charge", "refund"])
+        self.assertFalse(lp._load(OFFLINE).get("candles_failed_at"))  # not held against it
+        lp.limiter = live.RateLimiter()
+        with self.assertRaises(SpendRefused):
+            lp.candles(ANCIENT, Meter(ok=False))
 
     def test_prune_drops_only_old_cache_files(self):
         lp = LivePools(self.key, self.tmp)
@@ -870,6 +1089,9 @@ class TestLivePools(unittest.TestCase):
                            "volume_usd": {"h24": "42.5"}},
             "relationships": {"dex": {"data": {"id": "pump-fun"}}}}}
         p = LivePools._parse_pool(doc)
+        self.assertEqual(p["name"], "X / SOL")
+        doc["data"]["attributes"]["name"] = "A&amp;B / SOL"
+        self.assertEqual(LivePools._parse_pool(doc)["name"], "A&amp;B / SOL")
         self.assertEqual(p["launchpad"], "pump-fun")
         self.assertEqual(p["price_usd"], 0.5)
         self.assertEqual(p["vol_h24_usd"], 42.5)

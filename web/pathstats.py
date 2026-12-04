@@ -146,8 +146,9 @@ def exit_check(pop, age_h, exit_h=24):
     set is a tautology; the trading state is what means something.
     """
     a = int(age_h)
-    base = {"age_hours": round(age_h, 3), "entry_hour": a, "n_entry": 0,
-            "exit": None}
+    # truncated, not rounded: 5.9996 must not read 6.0 beside entry hour 5
+    base = {"age_hours": int(age_h * 1000) / 1000, "entry_hour": a,
+            "n_entry": 0, "exit": None}
     if a < 1:
         return base
     vals, trading = [], 0

@@ -9,8 +9,9 @@
   /* seq: id of the newest request allowed to paint the card; busy: a
      user-started load is in flight (the background refresh waits) */
   const state = { address: null, card: null, tick: null, seq: 0, busy: false, skew: 0,
-    silentSeq: 0, silentBusy: false, readAt: 0 };
-  const TIMEOUT_MS = 20000;
+    silentSeq: 0, silentBusy: false, readAt: 0, featured: [], said: '', featuredRetry: null };
+  const TIMEOUT_MS = 30000;                      /* the server answers within ~20 s */
+  const REREAD_MS = 5 * 60000;                   /* odds move only when a 15-minute bucket closes */
   const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -68,16 +69,20 @@
   }
 
   async function getJSON(url) {
-    /* a stalled request gives up after 20 s instead of holding the card */
+    /* a stalled request gives up after 30 s instead of holding the card;
+       an answer whose body cannot be read counts as no answer (status 0) */
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
     try {
       const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctl.signal });
       const served = Date.parse(r.headers.get('Date'));
       if (isFinite(served)) state.skew = served - Date.now();   /* the server's clock, now */
-      let body = null;
-      try { body = await r.json(); } catch (_) { body = null; }
-      return [r.status, body];
+      try {
+        const body = await r.json();
+        return body && typeof body === 'object' ? [r.status, body] : [0, null];
+      } catch (_) {
+        return [0, null];
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -155,8 +160,7 @@
     markChip(p.address);
 
     const big = $('#big');
-    /* the verdict is the live region: rewrite it only when it changes */
-    const verdict = { set innerHTML(html) { const v = $('#verdict'); if (v.innerHTML !== html) v.innerHTML = html; } };
+    const verdict = $('#verdict');
     const ci = $('#ci');
 
     if (s.reason) {
@@ -165,6 +169,7 @@
       verdict.innerHTML = reasonCopy(s.reason, card);
       ci.textContent = '';
       clearPanels();
+      announce(`${p.symbol || 'This pool'}: no odds yet.`);
       return;
     }
 
@@ -189,6 +194,10 @@
       ci.innerHTML = `<strong>95% CI ${pct(dead.ci95[0])}–${pct(dead.ci95[1])}</strong> · N = ${count(n24)} · ` +
         'dead = no trade in 24h, or price ≤ 10% of its peak';
     }
+    /* screen readers hear the headline once per pool and per change, not every re-read */
+    announce(dead.p == null
+      ? `${p.symbol || 'This pool'}: no odds below 300 lookalikes.`
+      : `${p.symbol || 'This pool'}: ${pct(dead.p)} of ${count(n24)} lookalikes dead 24 hours later.`);
 
     /* the lookalike definition, with this pool's own readings */
     drawMatch(card);
@@ -215,6 +224,12 @@
     drawLife(card);
     drawPrice(card);
     drawExit(card);
+  }
+
+  function announce(text) {
+    if (text === state.said) return;
+    state.said = text;
+    $('#announce').textContent = text;
   }
 
   function reasonCopy(reason, card) {
@@ -522,6 +537,8 @@
     history_truncated: ['That age cannot be replayed.', 'CoinGecko only returns this pool\'s latest candles, ' +
       'which start after its birth.'],
     rate_limited: ['Too many requests from this connection.', 'Wait a minute and try again.'],
+    daily_limit: ['This connection has opened its new pools for today.', 'Pools already opened today still ' +
+      'load; new ones open again at 00:00 UTC.'],
     internal: ['The card could not be built.', 'Something failed on our side. Try again in a minute.'],
   };
 
@@ -540,6 +557,7 @@
     $('#big').className = 'big is-hidden';
     $('#big').textContent = '—';
     $('#verdict').innerHTML = `<b>${esc(title)}</b> ${esc(detail || '')}`;
+    announce(title);
     $('#ci').textContent = '';
     clearPanels();
     const addr = ADDRESS_RE.test(state.address || '') ? state.address : null;
@@ -575,10 +593,11 @@
       skeleton();
     }
     const fresh = opts.fresh ? '&fresh=1' : '';
+    const age = opts.age != null ? `&age=${encodeURIComponent(opts.age)}` : '';
     let status = 0;
     let body = null;
     try {
-      [status, body] = await getJSON(`/api/score?address=${encodeURIComponent(clean)}${fresh}`);
+      [status, body] = await getJSON(`/api/score?address=${encodeURIComponent(clean)}${fresh}${age}`);
     } catch (_) {
       status = 0;
     }
@@ -590,10 +609,13 @@
           state.card.pool.address !== clean) return;
       if (status === 200 && body && body.ok) {
         render(body);
-      } else if (Date.now() - state.readAt > 5 * 60000) {
-        /* re-reads keep failing: stop presenting the card as live */
+      } else if (Date.now() - state.readAt > 2 * REREAD_MS) {
+        /* re-reads keep failing: stop presenting the card as live, and
+           show the age it was scored at, like the stamp beside it */
+        const p = state.card.pool;
         clearInterval(state.tick);
-        $('#asof').textContent = `last read · as of ${stamp(state.card.pool.as_of || state.card.generated_at)}`;
+        $('#age').textContent = fmtAge(p.age_hours);
+        $('#asof').textContent = `last read · as of ${stamp(p.as_of || state.card.generated_at)}`;
       }
       return;
     }
@@ -657,11 +679,23 @@
     const answered = status !== 0;
     /* a failed refresh keeps the chips already on screen */
     if (!reachable && $('#chips').children.length) return [items, answered];
+    if (!reachable) {
+      $('#pulse').classList.remove('on');
+      $('#status').textContent = 'live pools unavailable';
+      if (!state.featuredRetry) {              /* one retry pending at a time */
+        state.featuredRetry = setTimeout(() => {
+          state.featuredRetry = null;
+          if (!$('#chips').children.length) refreshFeatured();
+        }, 30000);
+      }
+      return [items, answered];
+    }
+    state.featured = items;
     renderChips(items);
     const live = items.filter((it) => it.pool.data !== 'cohort_snapshot').length;
     $('#pulse').classList.toggle('on', live > 0);
     $('#status').textContent = live ? plural(live, 'live pool', 'live pools')
-      : items.length ? 'cohort snapshot' : answered ? 'no live pools' : 'offline';
+      : items.length ? 'cohort snapshot' : 'no live pools';
     return [items, answered];
   }
 
@@ -816,7 +850,11 @@
 
   $('#chips').addEventListener('click', (e) => {
     const chip = e.target.closest('.chip');
-    if (chip) load(chip.dataset.addr);
+    if (!chip) return;
+    /* an offline snapshot chip opens its card at the age it was scored at */
+    const it = state.featured.find((f) => f.pool.address === chip.dataset.addr);
+    const snap = it && it.pool.data === 'cohort_snapshot';
+    load(chip.dataset.addr, snap ? { age: it.pool.age_hours } : {});
   });
 
   $('#rescore').addEventListener('click', () => {
@@ -834,19 +872,20 @@
 
   $('#apicopy').addEventListener('click', copyCurl);
 
-  /* keep a card honest: re-read it once a minute while visible, unless it
-     is the offline cohort snapshot */
+  /* keep a card honest: re-read it every 5 minutes while visible (its
+     odds can only move when a 15-minute bucket closes), unless it is the
+     offline cohort snapshot */
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (!state.card || state.card.pool.data === 'cohort_snapshot') return;
-    load(state.address, { silent: true });
+    if (Date.now() - state.readAt >= REREAD_MS - 1000) load(state.address, { silent: true });
   }, 60000);
 
   /* back on the tab after a while: re-read at once instead of waiting */
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !state.card) return;
     if (state.card.pool.data === 'cohort_snapshot') return;
-    if (Date.now() - state.readAt > 60000) load(state.address, { silent: true });
+    if (Date.now() - state.readAt > REREAD_MS) load(state.address, { silent: true });
   });
 
   /* the chips and the live count follow the server's 15-minute refresh */

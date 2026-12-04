@@ -73,6 +73,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "baserate/1.0"
     service = None
     book = None
+    trust_proxy = False
     status = None
     timeout = 10            # per read: idle sockets are dropped (front a
                             # public deployment with a buffering proxy)
@@ -99,10 +100,11 @@ class Handler(BaseHTTPRequestHandler):
                 body = buf.getvalue()
                 headers.append(("Content-Encoding", "gzip"))
         headers.append(("Content-Length", str(len(body))))
-        if status in RETRY_AFTER:
+        extra = list(extra or [])
+        if status in RETRY_AFTER and not any(k == "Retry-After"
+                                             for k, _ in extra):
             headers.append(("Retry-After", RETRY_AFTER[status]))
-        for k, v in (extra or []):
-            headers.append((k, v))
+        headers.extend(extra)
         self.status = status
         self.send_response(status)
         for k, v in headers:
@@ -110,6 +112,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+
+    def client(self):
+        """The caller's address: the socket peer, or with --trust-proxy
+        the address the proxy appended to X-Forwarded-For."""
+        if self.trust_proxy:
+            hops = (self.headers.get("X-Forwarded-For") or "").split(",")
+            if hops[-1].strip():
+                return hops[-1].strip()
+        return self.client_address[0]
 
     def _json(self, status, obj, extra=None):
         self._send(status, json.dumps(obj, separators=(",", ":"),
@@ -160,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if not path.startswith("/api/"):
                 self._static(path)
-            elif not self.book.allow(self.client_address[0]):
+            elif not self.book.allow(self.client()):
                 self._error(429, "rate_limited",
                             f"slow down: {BUCKET_PER_MIN} requests a minute")
             else:
@@ -215,9 +226,10 @@ class Handler(BaseHTTPRequestHandler):
                 fresh = ((q.get("fresh") or ["0"])[0].lower()
                          not in ("0", "false", "no"))
                 payload, status = self.service.card(
-                    address, age, fresh=fresh,
-                    client=self.client_address[0])
-                return self._json(status, payload, extra=cors)
+                    address, age, fresh=fresh, client=self.client())
+                retry = payload.get("retry_after_s")
+                return self._json(status, payload, extra=cors + (
+                    [("Retry-After", str(retry))] if retry else []))
             return self._error(404, "not_found", "unknown API route")
         except (BrokenPipeError, ConnectionResetError):
             raise
@@ -262,6 +274,9 @@ def main():
     ap.add_argument("--max-calls-per-day", type=int, default=5000,
                     help="CoinGecko calls this server may make per UTC day; "
                          "past it every card falls back to cached data")
+    ap.add_argument("--trust-proxy", action="store_true",
+                    help="behind one reverse proxy: rate-limit by the last "
+                         "X-Forwarded-For address instead of the socket peer")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -272,6 +287,7 @@ def main():
                      f"{len(service.engine().pools)} labelled pools\n")
     Handler.service = service
     Handler.book = RateBook(BUCKET_PER_MIN)
+    Handler.trust_proxy = args.trust_proxy
     # bind before the warm-up: a busy port fails fast, before any API call
     httpd = Server((args.host, args.port), Handler)
     if not args.no_warm:
