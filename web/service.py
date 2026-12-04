@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""The product card: one pool in, calibrated odds + path + provenance out.
+
+Thin glue only, no statistics of its own:
+  * odds come from the lookalike engine (engine/lookalike.py),
+  * the path comes from web/pathstats.py over the engine's cohort,
+  * live candles and market data come from web/live.py (CoinGecko,
+    cached).
+
+A card is always a live read when CoinGecko answers: candles are
+refreshed and the engine scores the pool at the age its candles cover.
+When a refresh fails the card falls back to the last good copy, or to the
+cohort's stored pull for cohort pools, scores at the age that data
+covers, and says so in pool.data and pool.as_of. Price, market cap and
+volume come from CoinGecko; when it is unreachable they fall back to the
+registry's first-sighting snapshot, flagged as such in
+pool.market_source. Nothing is invented.
+"""
+
+import calendar
+import math
+import os
+import sqlite3
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "engine"))
+sys.path.insert(0, os.path.join(ROOT, "features"))
+sys.path.insert(0, HERE)
+
+import features          # noqa: E402
+import lookalike         # noqa: E402
+import pathstats         # noqa: E402
+from live import ADDRESS_RE, LivePools   # noqa: E402
+
+HOUR = 3600
+ISO = "%Y-%m-%dT%H:%M:%SZ"
+EXIT_HORIZON = 24
+CARD_TTL = 60
+FEATURED_STALE_S = 900
+MARKET_FIELDS = ("price_usd", "mcap_usd", "fdv_usd", "vol_h24_usd")
+
+
+def iso(ts):
+    return time.strftime(ISO, time.gmtime(ts))
+
+
+def parse_iso(s):
+    try:
+        return calendar.timegm(time.strptime(s, ISO))
+    except (TypeError, ValueError):
+        return None
+
+
+def symbol_of(name):
+    """'MUSK / WBTC' -> 'MUSK'; keeps odd but real symbols intact."""
+    if not name:
+        return None
+    head = name.split(" / ")[0].strip()
+    return head or None
+
+
+class CardService:
+    def __init__(self, registry="/root/long-tail/data/registry.db",
+                 cache_dir=None, key_file="/root/long-tail/coingecko-api-key",
+                 ttl=120):
+        self.registry = registry
+        self.cache_dir = cache_dir or os.path.join(HERE, "cache")
+        os.makedirs(self.cache_dir, exist_ok=True)
+        self.live = LivePools(key_file, self.cache_dir, ttl=ttl)
+        self._engine = None
+        self._engine_lock = threading.Lock()
+        self._pop = {}
+        self._pop_lock = threading.Lock()
+        self._cache = {}
+        self._cache_lock = threading.Lock()
+        self._featured = {"at": 0, "items": []}
+        self._featured_lock = threading.Lock()
+        self._stats = None
+
+    # ---- engine + cohort ---------------------------------------------
+    def engine(self):
+        with self._engine_lock:
+            if self._engine is None:
+                self._engine = lookalike.LookalikeEngine(self.registry)
+            return self._engine
+
+    def population(self, launchpad):
+        with self._pop_lock:
+            if launchpad not in self._pop:
+                self._pop[launchpad] = pathstats.population(
+                    self.engine(), launchpad)
+            return self._pop[launchpad]
+
+    def stats(self):
+        if self._stats is None:
+            con = sqlite3.connect(f"file:{self.registry}?mode=ro", uri=True)
+            try:
+                pools = con.execute(
+                    "SELECT COUNT(*) FROM pools").fetchone()[0]
+                cohort = con.execute(
+                    "SELECT COUNT(*), SUM(unbiased) FROM pool_cohort "
+                    "WHERE candle_count > 0").fetchone()
+            finally:
+                con.close()
+            self._stats = {"registry_pools": pools,
+                           "cohort_pools": cohort[0],
+                           "cohort_unbiased": cohort[1] or 0}
+        return self._stats
+
+    def _provenance(self, launchpad):
+        by_dex = self.engine().by_dex
+        return dict(self.stats(), model="lookalike-v1",
+                    engine_doc="docs/lookalike-v1.md",
+                    launchpad_cohort=len(by_dex.get(launchpad, [])),
+                    launchpad_known=launchpad in by_dex)
+
+    def _path(self, launchpad, age_s):
+        pop = self.population(launchpad)
+        return {
+            "life": pathstats.cohort_life(pop),
+            "price": pathstats.median_price_path(pop),
+            "exit": pathstats.exit_check(pop, round(age_s / HOUR, 3),
+                                         EXIT_HORIZON),
+        }
+
+    # ---- registry ------------------------------------------------------
+    def registry_row(self, address):
+        con = sqlite3.connect(f"file:{self.registry}?mode=ro", uri=True)
+        try:
+            row = con.execute(
+                "SELECT address, name, created_at, dex, price_usd, mcap_usd,"
+                " fdv_usd, vol_h24_usd, first_seen FROM pools"
+                " WHERE address = ?", (address,)).fetchone()
+        finally:
+            con.close()
+        if not row:
+            return None
+        cols = ("address", "name", "created_at", "launchpad", "price_usd",
+                "mcap_usd", "fdv_usd", "vol_h24_usd", "first_seen")
+        return dict(zip(cols, row))
+
+    def _pool_block(self, address, name, launchpad, birth, age_s, market,
+                    market_source, market_as_of, in_cohort, data, as_of):
+        block = {
+            "address": address,
+            "name": name,
+            "symbol": symbol_of(name),
+            "launchpad": launchpad,
+            "created_at": iso(birth),
+            "age_hours": round(age_s / HOUR, 2),
+        }
+        for k in MARKET_FIELDS:
+            block[k] = (market or {}).get(k)
+        block.update({
+            "market_source": market_source,
+            "market_as_of": market_as_of,
+            "in_cohort": in_cohort,
+            "data": data,
+            "as_of": as_of,
+        })
+        return block
+
+    # ---- card ----------------------------------------------------------
+    def card(self, address, age_hours=None, fresh=False):
+        """Build the card payload. Returns (payload, http_status)."""
+        address = (address or "").strip()
+        if not ADDRESS_RE.match(address):
+            return {"ok": False, "error": "bad_address",
+                    "detail": "a Solana pool address is 32-44 base58 chars"}, 400
+        reg = self.registry_row(address)
+        live_meta, live_at = None, None
+        if reg is None:
+            live_meta, live_at = self.live.pool(address)
+            if live_meta is None:
+                return {"ok": False, "error": "unknown_pool",
+                        "detail": "not in the local registry and CoinGecko "
+                                  "does not know this pool address"}, 404
+        ident = reg or live_meta
+        launchpad = ident.get("launchpad") or "unknown"
+        birth = parse_iso(ident.get("created_at"))
+        if birth is None:
+            return {"ok": False, "error": "no_birth",
+                    "detail": "pool creation time unknown"}, 409
+        now = time.time()
+        age_s = max(0.0, now - birth)
+        if age_hours is not None and math.isfinite(age_hours):
+            age_s = min(age_s, max(0.0, age_hours) * HOUR)
+
+        key = (address, int(age_s // 60))
+        with self._cache_lock:
+            hit = self._cache.get(key)
+            if hit and hit[0] > now and not fresh:
+                return hit[1], 200
+
+        if reg is not None:
+            live_meta, live_at = self.live.pool(address)
+        cohort_pool = next((p for p in self.engine().pools
+                            if p["address"] == address), None)
+        raw, candles_at = self.live.candles(address)
+        if raw is not None:
+            candles = features.parse_candles(raw)
+            stale = now - candles_at > self.live.ttl
+            data_source = "cached" if stale else "live"
+            data_at = candles_at
+        elif cohort_pool is not None:
+            candles = cohort_pool["candles"]
+            data_source = "cohort_snapshot"
+            data_at = birth + cohort_pool["obs_age"]
+        else:
+            return {"ok": False, "error": "candles_unavailable",
+                    "detail": "CoinGecko did not return candles for this "
+                              "pool; retry in a minute"}, 503
+        # Score at the age the candles cover: a copy read earlier knows
+        # nothing about the time since, and an in-progress bucket at read
+        # time must not pass for a complete one later.
+        age_s = min(age_s, max(0.0, data_at - birth))
+
+        res = self.engine().score(launchpad, age_s, candles, birth,
+                                  query_address=address)
+        path = None if "reason" in res else self._path(launchpad, age_s)
+
+        if live_meta is not None:
+            market = live_meta
+            market_source = ("cached" if now - live_at > self.live.ttl
+                             else "live")
+            market_as_of = iso(live_at)
+        else:
+            market = reg
+            market_source = "birth_snapshot"
+            market_as_of = reg.get("first_seen")
+        name = (reg or {}).get("name") or (live_meta or {}).get("name")
+        payload = {
+            "ok": True,
+            "generated_at": iso(now),
+            "pool": self._pool_block(
+                address, name, launchpad, birth, age_s, market,
+                market_source, market_as_of, cohort_pool is not None,
+                data_source, iso(data_at)),
+            "score": res,
+            "path": path,
+            "provenance": self._provenance(launchpad),
+        }
+        with self._cache_lock:
+            if len(self._cache) > 500:
+                self._cache.clear()
+            self._cache[key] = (now + CARD_TTL, payload)
+        return payload, 200
+
+    # ---- featured pools -------------------------------------------------
+    def _candidates(self, limit=40):
+        """Registry Pump.fun pools aged 3-14h, the `limit` with the most
+        volume at first sighting (re-ranked on live volume by the caller)."""
+        cutoff_new = iso(time.time() - 14 * HOUR)
+        cutoff_old = iso(time.time() - 3 * HOUR)
+        con = sqlite3.connect(f"file:{self.registry}?mode=ro", uri=True)
+        try:
+            rows = con.execute(
+                "SELECT address FROM pools WHERE dex = 'pump-fun' "
+                "AND created_at BETWEEN ? AND ? "
+                "ORDER BY COALESCE(vol_h24_usd, 0) DESC LIMIT ?",
+                (cutoff_new, cutoff_old, limit)).fetchall()
+        finally:
+            con.close()
+        return [r[0] for r in rows]
+
+    def build_featured(self, n=6):
+        items = []
+        candidates = self._candidates()
+        # one pools/multi credit primes the market data of every card below
+        try:
+            fresh = self.live.multi_meta(candidates)
+        except Exception as e:  # cards then read pool data one by one
+            sys.stderr.write(f"featured: pools/multi failed: {e!r}\n")
+            fresh = {}
+        # busiest now first (stable: pools without live data keep their order)
+        candidates.sort(
+            key=lambda a: -((fresh.get(a) or {}).get("vol_h24_usd") or 0))
+        for address in candidates:
+            try:
+                payload, status = self.card(address)
+            except Exception as e:  # one bad pool never sinks the set
+                sys.stderr.write(f"featured: skipped {address}: {e!r}\n")
+                continue
+            if status != 200 or not payload.get("ok"):
+                continue
+            if payload["pool"]["data"] != "live":
+                continue
+            odds = payload["score"].get("odds") or {}
+            dead = odds.get("dead_next24h") or {}
+            if dead.get("p") is None:
+                continue
+            items.append(payload)
+            if len(items) >= n:
+                break
+        if not items:
+            items = self._cohort_fallback(n)
+        with self._featured_lock:
+            self._featured = {"at": time.time(), "items": items}
+        return items
+
+    def _cohort_fallback(self, n=6, age_h=6):
+        """Offline snapshot: cohort pools scored at age 6h on stored
+        candles, with the registry's first-sighting market data."""
+        items = []
+        age_s = age_h * HOUR
+        for p in self.engine().by_dex.get("pump-fun", [])[:400]:
+            meta = self.registry_row(p["address"])
+            if not meta or not meta.get("name"):
+                continue
+            if p["obs_age"] < age_s:
+                continue
+            res = self.engine().score(p["dex"], age_s, p["candles"],
+                                      p["birth"],
+                                      query_address=p["address"])
+            if "reason" in res:
+                continue
+            items.append({
+                "ok": True,
+                "generated_at": iso(time.time()),
+                "pool": self._pool_block(
+                    p["address"], meta["name"], p["dex"], p["birth"], age_s,
+                    meta, "birth_snapshot", meta.get("first_seen"), True,
+                    "cohort_snapshot", iso(p["birth"] + age_s)),
+                "score": res,
+                "path": self._path(p["dex"], age_s),
+                "provenance": self._provenance(p["dex"]),
+            })
+            if len(items) >= n:
+                break
+        return items
+
+    def featured(self):
+        with self._featured_lock:
+            stale = time.time() - self._featured["at"] > FEATURED_STALE_S
+            return list(self._featured["items"]), stale

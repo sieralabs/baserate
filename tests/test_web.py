@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+"""Tests for the web card: server start, API shape, error handling, path stats.
+
+Builds a throwaway registry (pool rows + a labelled cohort with known
+shapes), then
+  * starts the real web/server.py as a subprocess with no CoinGecko key
+    and checks it boots, answers /api/health and serves the cohort
+    snapshot from /api/featured;
+  * runs the same server in-process with a stub CoinGecko layer and
+    checks /api/featured and /api/score payloads, the fallbacks and
+    every error path;
+  * unit-tests the path statistics on hand-made candle lists.
+No network: the stub stands in for CoinGecko.
+
+Run:  python3 tests/test_web.py
+"""
+
+import calendar
+import http.client
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import types
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "web"))
+sys.path.insert(0, os.path.join(ROOT, "features"))
+sys.path.insert(0, os.path.join(ROOT, "capture"))
+import pathstats                                   # noqa: E402
+import server                                      # noqa: E402
+import service                                     # noqa: E402
+from builder import SCHEMA as COHORT_SCHEMA        # noqa: E402
+from live import ADDRESS_RE, LivePools             # noqa: E402
+from registry import SCHEMA as REGISTRY_SCHEMA     # noqa: E402
+
+HOUR = 3600
+ISO = "%Y-%m-%dT%H:%M:%SZ"
+B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+NOW = time.time()
+COHORT_BIRTH = (int(NOW) // HOUR) * HOUR - 8 * 86400   # 8 days ago, on the hour
+OBS_HOURS = 150                                       # +24h and 48h horizons observable
+N_PUMP = 340                                          # >= 300: odds are shown
+N_RARE = 25                                           # < 300: odds are hidden
+
+
+def iso(ts):
+    return time.strftime(ISO, time.gmtime(ts))
+
+
+def addr(tag, i):
+    """Deterministic, valid-looking base58 pool address (fixed-width
+    counter, so no two (tag, i) pairs collide)."""
+    s, n = "", i
+    while True:
+        s = B58[n % 58] + s
+        n //= 58
+        if not n:
+            break
+    out = (tag + s.rjust(6, "1")).ljust(40, "x")
+    assert ADDRESS_RE.match(out), out      # tags must be base58 too
+    return out
+
+
+def hourly(birth, hours, vol, p0=1e-6, drift=1.0):
+    """One traded candle per hour from the birth bucket."""
+    start = (int(birth) // HOUR) * HOUR
+    out, price = [], p0
+    for h in range(hours):
+        nxt = price * drift
+        out.append([start + h * HOUR, price, max(price, nxt) * 1.02,
+                    min(price, nxt) * 0.98, nxt, vol])
+        price = nxt
+    return out
+
+
+def cohort_shape(i):
+    """Four pool shapes with known outcomes."""
+    vol = 100.0 + 7 * i
+    kind = i % 4
+    if kind == 0:
+        return hourly(0, 100, vol, drift=1.01)     # runner: trades 100h
+    if kind == 1:
+        return hourly(0, 30, vol, drift=0.9)       # fader: 30h, sinks
+    if kind == 2:
+        return hourly(0, 2, vol)                   # flash: 2h then quiet
+    return hourly(0, 1, vol)                       # dud: one candle
+
+
+def add_pool_row(con, address, name, dex, created, price=1e-6, fdv=1000.0,
+                 vol=10.0):
+    con.execute(
+        "INSERT INTO pools(address, name, created_at, dex, fdv_usd, mcap_usd,"
+        " price_usd, vol_h24_usd, first_seen, last_seen)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (address, name, iso(created), dex, fdv, None, price, vol,
+         iso(created + 120), iso(created + 600)))
+
+
+def add_cohort_pool(con, address, dex, birth, candles, obs_hours=OBS_HOURS):
+    shifted = [[c[0] + (int(birth) // HOUR) * HOUR] + c[1:] for c in candles]
+    con.execute(
+        "INSERT INTO pool_cohort(address, dex, created_at, unbiased,"
+        " ohlcv_file, obs_end, candle_count, imported_at)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (address, dex, iso(birth), 1, "test.ndjson",
+         iso(birth + obs_hours * HOUR), len(shifted), iso(birth)))
+    con.executemany("INSERT INTO ohlcv_candles VALUES (?,?,?,?,?,?,?)",
+                    [(address, *c) for c in shifted])
+
+
+def build_registry(path):
+    con = sqlite3.connect(path)
+    con.executescript(REGISTRY_SCHEMA)
+    con.executescript(COHORT_SCHEMA)
+    for i in range(N_PUMP):
+        a = addr("Pump", i)
+        birth = COHORT_BIRTH + (i % 60) * 60
+        add_pool_row(con, a, f"TOK{i} / SOL", "pump-fun", birth)
+        add_cohort_pool(con, a, "pump-fun", birth, cohort_shape(i))
+    for i in range(N_RARE):
+        a = addr("Rare", i)
+        birth = COHORT_BIRTH + i * 60
+        add_pool_row(con, a, f"RARE{i} / SOL", "testpad", birth)
+        add_cohort_pool(con, a, "testpad", birth, cohort_shape(i))
+    for tag, hours_ago, vol in LIVE_POOLS:
+        add_pool_row(con, addr(tag, 0), f"{tag.upper()} / SOL", "pump-fun",
+                     NOW - hours_ago * HOUR, price=2e-6, fdv=2000.0, vol=vol)
+    con.commit()
+    con.close()
+
+
+# registry pools younger than the cohort (featured candidates, 3-14h old)
+LIVE_POOLS = [("Live", 6, 9000.0),      # fresh candles + fresh market data
+              ("Aged", 7, 8000.0),      # candles last read 3h ago
+              ("Bare", 8, 7000.0),      # candles, but no market data
+              ("Gone", 5, 6000.0),      # CoinGecko returns no candles
+              ("Boom", 4, 5000.0)]      # the live layer raises
+NEW_POOL = addr("New", 0)               # only CoinGecko knows this one
+
+
+class FakeLive:
+    """Stands in for web/live.LivePools: same methods, canned answers."""
+
+    ttl = 120
+
+    def __init__(self):
+        self.meta = {}
+        self.rows = {}
+        self.boom = set()
+
+    def pool(self, address):
+        if address in self.boom:
+            raise RuntimeError("synthetic live-layer failure")
+        return self.meta.get(address, (None, None))
+
+    def candles(self, address):
+        if address in self.boom:
+            raise RuntimeError("synthetic live-layer failure")
+        return self.rows.get(address, (None, None))
+
+    def multi_meta(self, addresses):
+        return {}
+
+
+def fresh_meta(address, launchpad=None, created=None):
+    return {"address": address, "name": "FRESH / SOL", "launchpad": launchpad,
+            "created_at": iso(created) if created else None,
+            "price_usd": 7.5e-6, "fdv_usd": 7500.0, "mcap_usd": None,
+            "vol_h24_usd": 123456.0}
+
+
+class TestPathStats(unittest.TestCase):
+    BIRTH = 1795755600  # on the hour (498821 * 3600)
+
+    def test_15min_buckets_inferred_and_empty_buckets_skipped(self):
+        b = self.BIRTH
+        q = 900
+        candles = [(b, 1.0, 1.0, 1.0, 1.0, 50.0),          # trade, ends +15m
+                   (b + q, 1.0, 1.0, 1.0, 1.0, 0.0),       # empty interval
+                   (b + 2 * q, 1.0, 1.0, 1.0, 1.0, 0.0),   # empty interval
+                   (b + 5 * q, 2.0, 2.0, 2.0, 2.0, 10.0)]  # trade, ends +1h30m
+        s = pathstats.hourly_series(candles, b, 10 * HOUR)
+        self.assertEqual(s[0], (None, None))
+        self.assertEqual(s[1], (1.0, q))            # not +1h: real 15m bucket
+        self.assertEqual(s[2], (2.0, 6 * q))
+        self.assertTrue(pathstats.traded_in_hour(s, 1))
+        self.assertTrue(pathstats.traded_in_hour(s, 2))
+        self.assertFalse(pathstats.traded_in_hour(s, 3))   # empty, not a trade
+
+    def test_hourly_series_reads_only_complete_candles(self):
+        b = self.BIRTH + 1800                       # born mid-hour
+        candles = hourly(b, 3, 5.0)
+        s = pathstats.hourly_series(candles, b, 6 * HOUR)
+        self.assertEqual(s[0], (None, None))
+        self.assertEqual(s[1][1], 1800)             # birth bucket ends +30m
+        self.assertEqual(s[3][1], 1800 + 2 * HOUR)
+        self.assertEqual(s[6], s[3])                # quiet: last print kept
+
+    def test_cohort_life_is_monotone_and_skips_censored_pools(self):
+        b = self.BIRTH
+        pop = [pathstats.hourly_series(hourly(b, h, 1.0), b, 60 * HOUR)
+               for h in (1, 5, 30, 50)]
+        censored = pathstats.hourly_series(hourly(b, 2, 1.0), b, 10 * HOUR)
+        life = pathstats.cohort_life(pop + [censored], horizon=48)
+        self.assertEqual(life["n_pools"], 4)        # censored pool left out
+        alive = [p["alive"] for p in life["points"]]
+        self.assertEqual(alive, sorted(alive, reverse=True))
+        at1 = life["points"][0]
+        self.assertEqual((at1["h"], at1["n_alive"], at1["alive"]), (1, 4, 1.0))
+        at10 = next(p for p in life["points"] if p["h"] == 10)
+        self.assertEqual(at10["n_alive"], 2)
+
+    def test_exit_check_needs_20_entries_and_drops_censored(self):
+        b = self.BIRTH
+        long_ = [pathstats.hourly_series(hourly(b, 40, 1.0), b, 60 * HOUR)
+                 for _ in range(15)]
+        short = [pathstats.hourly_series(hourly(b, 8, 1.0, drift=0.6), b,
+                                         60 * HOUR) for _ in range(10)]
+        censored = [pathstats.hourly_series(hourly(b, 40, 1.0), b, 20 * HOUR)
+                    for _ in range(30)]
+        ex = pathstats.exit_check(long_ + short + censored, 6, 24)
+        self.assertEqual(ex["n_entry"], 25)
+        e = ex["exit"]
+        self.assertEqual(e["n_trading"], 15)
+        self.assertEqual(e["share_trading"], 0.6)
+        self.assertEqual(e["n_below_50pct"], 10)    # last print 0.6^2 of entry
+        few = pathstats.exit_check(long_, 6, 24)
+        self.assertIsNone(few["exit"])
+        self.assertIsNone(pathstats.exit_check(long_ + short, 0.5)["exit"])
+
+    def test_median_price_path_counts_only_hours_with_trades(self):
+        b = self.BIRTH
+        movers = [pathstats.hourly_series(hourly(b, 10, 1.0, drift=1.1), b,
+                                          60 * HOUR) for _ in range(40)]
+        frozen = [pathstats.hourly_series(hourly(b, 1, 1.0), b, 60 * HOUR)
+                  for _ in range(200)]
+        path = pathstats.median_price_path(movers + frozen)
+        pts = path["points"]
+        self.assertEqual(path["n_pools"], 240)
+        self.assertEqual(pts[0]["h"], 1)
+        self.assertEqual(pts[0]["n"], 240)          # hour 1: everyone traded
+        self.assertEqual(pts[1]["n"], 40)           # frozen prints never count
+        self.assertGreater(pts[1]["p50"], 1.0)
+        self.assertEqual(pts[-1]["h"], 10)          # stops below 30 samples
+
+
+def http_get(port, path, method="GET"):
+    con = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+    con.request(method, path)
+    r = con.getresponse()
+    body = r.read()
+    headers = {k.lower(): v for k, v in r.getheaders()}
+    con.close()
+    return r.status, headers, body
+
+
+class TestServerStartup(unittest.TestCase):
+    """The real entry point: python3 web/server.py, no CoinGecko key."""
+
+    def test_server_starts_and_serves_the_cohort_snapshot(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        db = os.path.join(tmp, "registry.db")
+        build_registry(db)
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(ROOT, "web", "server.py"),
+             "--port", "0", "--registry", db,
+             "--cache-dir", os.path.join(tmp, "cache"),
+             "--key-file", os.path.join(tmp, "no-such-key")],
+            stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        self.addCleanup(proc.stderr.close)
+        self.addCleanup(proc.wait, 10)
+        self.addCleanup(proc.terminate)
+        port, log = None, []
+        deadline = time.time() + 90
+        while time.time() < deadline:
+            line = proc.stderr.readline()
+            if not line:
+                break
+            log.append(line)
+            m = re.match(r"serving http://127\.0\.0\.1:(\d+)", line)
+            if m:
+                port = int(m.group(1))
+                break
+        self.assertIsNotNone(port, "server did not start:\n" + "".join(log))
+        self.assertIn(f"{N_PUMP + N_RARE} labelled pools", "".join(log))
+
+        status, _, body = http_get(port, "/api/health")
+        self.assertEqual(status, 200)
+        health = json.loads(body)
+        self.assertTrue(health["ok"])
+        self.assertEqual(health["registry_pools"],
+                         N_PUMP + N_RARE + len(LIVE_POOLS))
+        self.assertEqual(health["cohort_unbiased"], N_PUMP + N_RARE)
+
+        status, _, body = http_get(port, "/api/featured")
+        self.assertEqual(status, 200)
+        items = json.loads(body)["items"]
+        self.assertEqual(len(items), 6)
+        for it in items:
+            # no key: no live read, so the honest offline snapshot
+            self.assertEqual(it["pool"]["data"], "cohort_snapshot")
+            self.assertEqual(it["pool"]["market_source"], "birth_snapshot")
+            self.assertEqual(it["pool"]["age_hours"], 6.0)
+            self.assertIsNotNone(it["score"]["odds"]["dead_next24h"]["p"])
+
+        status, headers, body = http_get(port, "/")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["content-type"].startswith("text/html"))
+        self.assertIn(b"Base Rate", body)
+
+
+class TestAPI(unittest.TestCase):
+    """In-process server with a stub CoinGecko layer."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
+        cls.db = os.path.join(cls.tmp, "registry.db")
+        build_registry(cls.db)
+        cls.svc = service.CardService(
+            cls.db, cache_dir=os.path.join(cls.tmp, "cache"),
+            key_file=os.path.join(cls.tmp, "no-such-key"))
+        fake = FakeLive()
+        now = time.time()
+        live, stale, bare, boom = (addr(t, 0) for t in
+                                   ("Live", "Aged", "Bare", "Boom"))
+        fake.meta[live] = (fresh_meta(live), now)
+        fake.rows[live] = (hourly(NOW - 6 * HOUR, 6, 500.0), now)
+        cls.stale_at = now - 3 * HOUR
+        fake.meta[stale] = (fresh_meta(stale), now)
+        fake.rows[stale] = (hourly(NOW - 7 * HOUR, 4, 500.0), cls.stale_at)
+        fake.rows[bare] = (hourly(NOW - 8 * HOUR, 8, 500.0), now)
+        fake.boom.add(boom)
+        fake.meta[NEW_POOL] = (fresh_meta(NEW_POOL, "pump-fun",
+                                          NOW - 6 * HOUR), now)
+        fake.rows[NEW_POOL] = (hourly(NOW - 6 * HOUR, 6, 800.0), now)
+        cls.fake = fake
+        cls.svc.live = fake
+        cls.svc.build_featured()
+
+        # keep the test output readable: no access lines, no expected traces
+        for patch in (mock.patch.object(server.Handler, "log_request_line",
+                                        lambda *a: None),
+                      mock.patch.object(server, "traceback",
+                                        types.SimpleNamespace(
+                                            print_exc=lambda: None))):
+            patch.start()
+            cls.addClassCleanup(patch.stop)
+
+        server.Handler.service = cls.svc
+        server.Handler.book = server.RateBook(100000)
+        cls.httpd = server.Server(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.httpd.server_close)
+        cls.addClassCleanup(cls.httpd.shutdown)
+
+    def get(self, path, method="GET"):
+        return http_get(self.port, path, method)
+
+    def get_json(self, path):
+        status, headers, body = self.get(path)
+        self.assertTrue(headers["content-type"].startswith("application/json"),
+                        headers["content-type"])
+        return status, json.loads(body)
+
+    def assert_card_shape(self, card):
+        self.assertTrue(card["ok"])
+        pool = card["pool"]
+        for k in ("address", "name", "symbol", "launchpad", "created_at",
+                  "age_hours", "price_usd", "fdv_usd", "vol_h24_usd",
+                  "market_source", "market_as_of", "in_cohort", "data",
+                  "as_of"):
+            self.assertIn(k, pool)
+        dead = card["score"]["odds"]["dead_next24h"]
+        self.assertGreaterEqual(dead["n"], 300)
+        lo, hi = dead["ci95"]
+        self.assertLessEqual(lo, dead["p"])
+        self.assertLessEqual(dead["p"], hi)
+        path = card["path"]
+        self.assertEqual(path["life"]["n_pools"], N_PUMP)
+        self.assertTrue(path["life"]["points"])
+        for q in path["life"]["points"]:
+            self.assertEqual(set(q), {"h", "alive", "n_alive"})
+        self.assertTrue(path["price"]["points"])
+        for q in path["price"]["points"]:
+            self.assertEqual(set(q), {"h", "p50", "p25", "p75", "n"})
+            self.assertLessEqual(q["p25"], q["p50"])
+            self.assertLessEqual(q["p50"], q["p75"])
+            self.assertGreaterEqual(q["n"], 30)
+        self.assertIn("n_entry", path["exit"])
+        prov = card["provenance"]
+        self.assertEqual(prov["launchpad_cohort"], N_PUMP)
+        self.assertEqual(prov["model"], "lookalike-v1")
+
+    # ---- /api/featured --------------------------------------------------
+    def test_featured_lists_only_live_cards_with_full_shape(self):
+        status, d = self.get_json("/api/featured")
+        self.assertEqual(status, 200)
+        self.assertTrue(d["ok"])
+        self.assertFalse(d["stale"])
+        got = [it["pool"]["address"] for it in d["items"]]
+        # stale candles, failed reads and exceptions never make the set
+        self.assertEqual(got, [addr("Live", 0), addr("Bare", 0)])
+        for it in d["items"]:
+            self.assertEqual(it["pool"]["data"], "live")
+            self.assert_card_shape(it)
+
+    def test_featured_ranks_candidates_by_live_volume(self):
+        live, bare = addr("Live", 0), addr("Bare", 0)
+        busier = {bare: {"vol_h24_usd": 9e9}, live: {"vol_h24_usd": 1.0}}
+        try:
+            with mock.patch.object(self.fake, "multi_meta",
+                                   lambda addresses: busier):
+                items = self.svc.build_featured()
+            self.assertEqual([it["pool"]["address"] for it in items],
+                             [bare, live])
+        finally:
+            self.svc.build_featured()      # leave the default set behind
+
+    # ---- /api/score -----------------------------------------------------
+    def test_score_uses_fresh_market_data_not_the_birth_snapshot(self):
+        status, d = self.get_json(f"/api/score?address={addr('Live', 0)}")
+        self.assertEqual(status, 200)
+        self.assert_card_shape(d)
+        pool = d["pool"]
+        self.assertEqual(pool["market_source"], "live")
+        self.assertEqual(pool["fdv_usd"], 7500.0)       # not the registry's 2000
+        self.assertEqual(pool["vol_h24_usd"], 123456.0)
+        self.assertEqual(pool["name"], "LIVE / SOL")    # identity from the registry
+        self.assertEqual(pool["launchpad"], "pump-fun")
+        self.assertAlmostEqual(pool["age_hours"], 6.0, delta=0.1)
+        self.assertEqual(d["score"]["odds"]["dead_7d"]["status"],
+                         "insufficient_data")          # 7-day horizon censored
+
+    def test_score_falls_back_to_the_birth_snapshot_flagged(self):
+        status, d = self.get_json(f"/api/score?address={addr('Bare', 0)}")
+        self.assertEqual(status, 200)
+        pool = d["pool"]
+        self.assertEqual(pool["market_source"], "birth_snapshot")
+        self.assertEqual(pool["fdv_usd"], 2000.0)
+        created = calendar.timegm(time.strptime(pool["created_at"], ISO))
+        self.assertEqual(pool["market_as_of"], iso(created + 120))
+
+    def test_stale_candles_score_at_the_age_they_cover(self):
+        status, d = self.get_json(f"/api/score?address={addr('Aged', 0)}")
+        self.assertEqual(status, 200)
+        pool = d["pool"]
+        self.assertEqual(pool["data"], "cached")
+        self.assertEqual(pool["as_of"], iso(self.stale_at))
+        self.assertAlmostEqual(pool["age_hours"], 4.0, delta=0.1)   # 7h old, read at 4h
+
+    def test_cohort_pool_without_live_candles_uses_its_stored_pull(self):
+        a = addr("Pump", 3)
+        status, d = self.get_json(f"/api/score?address={a}")
+        self.assertEqual(status, 200)
+        pool = d["pool"]
+        self.assertEqual(pool["data"], "cohort_snapshot")
+        self.assertTrue(pool["in_cohort"])
+        self.assertLessEqual(pool["age_hours"], OBS_HOURS)  # never past its pull
+
+    def test_pool_outside_the_registry_takes_coingeckos_launchpad(self):
+        status, d = self.get_json(f"/api/score?address={NEW_POOL}")
+        self.assertEqual(status, 200)
+        self.assertEqual(d["pool"]["launchpad"], "pump-fun")
+        self.assertFalse(d["pool"]["in_cohort"])
+        self.assertEqual(d["pool"]["market_source"], "live")
+        self.assert_card_shape(d)
+
+    def test_odds_hidden_below_300(self):
+        # 24 lookalikes on the rare launchpad have a 24h outcome at age 6h
+        status, d = self.get_json(
+            f"/api/score?address={addr('Rare', 1)}&age=6")
+        self.assertEqual(status, 200)
+        dead = d["score"]["odds"]["dead_next24h"]
+        self.assertTrue(dead["odds_display_hidden"])
+        self.assertLess(dead["n"], 300)
+        self.assertNotIn("p", dead)
+        self.assertNotIn("ci95", dead)
+
+    def test_age_parameter_scores_an_earlier_age(self):
+        status, d = self.get_json(
+            f"/api/score?address={addr('Live', 0)}&age=3")
+        self.assertEqual(status, 200)
+        self.assertEqual(d["pool"]["age_hours"], 3.0)
+        self.assertAlmostEqual(d["score"]["age_hours"], 3.0)
+
+    def test_card_is_cached_and_fresh_rebuilds_it(self):
+        # a fixed age keeps the cache key fixed (it is the age in minutes)
+        a = addr("Live", 0)
+        _, first = self.get_json(f"/api/score?address={a}&age=2")
+        _, again = self.get_json(f"/api/score?address={a}&age=2")
+        self.assertEqual(first["generated_at"], again["generated_at"])
+        time.sleep(1.1)
+        _, fresh = self.get_json(f"/api/score?address={a}&age=2&fresh=1")
+        self.assertNotEqual(first["generated_at"], fresh["generated_at"])
+
+    # ---- errors ---------------------------------------------------------
+    def test_error_responses(self):
+        cases = [
+            ("/api/score?address=not-a-pool", 400, "bad_address"),
+            ("/api/score", 400, "bad_address"),
+            (f"/api/score?address={addr('Nobody', 0)}", 404, "unknown_pool"),
+            (f"/api/score?address={addr('Gone', 0)}", 503,
+             "candles_unavailable"),
+            (f"/api/score?address={addr('Boom', 0)}", 500, "internal"),
+            (f"/api/score?address={addr('Live', 0)}&age=abc", 400, "bad_age"),
+            (f"/api/score?address={addr('Live', 0)}&age=nan", 400, "bad_age"),
+            (f"/api/score?address={addr('Live', 0)}&age=inf", 400, "bad_age"),
+            (f"/api/score?address={addr('Live', 0)}&age=-1", 400, "bad_age"),
+            ("/api/nope", 404, "not_found"),
+            ("/no-such-file.css", 404, "not_found"),
+        ]
+        for path, want_status, want_error in cases:
+            with self.subTest(path=path):
+                status, d = self.get_json(path)
+                self.assertEqual(status, want_status)
+                self.assertFalse(d["ok"])
+                self.assertEqual(d["error"], want_error)
+                self.assertTrue(d["detail"])
+        for method in ("POST", "PUT", "DELETE", "OPTIONS"):
+            with self.subTest(method=method):
+                status, _, body = self.get("/api/score", method=method)
+                self.assertEqual(status, 405)
+                self.assertEqual(json.loads(body)["error"],
+                                 "method_not_allowed")
+
+    def test_static_root_cannot_be_escaped(self):
+        for path in ("/../server.py", "/..%2fserver.py", "/fonts/../../server.py",
+                     "/%2e%2e/service.py"):
+            with self.subTest(path=path):
+                status, _, body = self.get(path)
+                self.assertIn(status, (403, 404))
+                self.assertNotIn(b"import", body)
+
+    def test_rate_limit_answers_429(self):
+        old = server.Handler.book
+        server.Handler.book = server.RateBook(2)
+        try:
+            codes = [self.get("/api/health")[0] for _ in range(3)]
+        finally:
+            server.Handler.book = old
+        self.assertEqual(codes, [200, 200, 429])
+
+    def test_static_files_and_cache_headers(self):
+        status, h, body = self.get("/")
+        self.assertEqual(status, 200)
+        self.assertEqual(h["cache-control"], "no-cache")
+        self.assertIn(b'id="card"', body)
+        for asset in ("/app.js", "/app.css", "/favicon.svg"):
+            status, h, _ = self.get(asset)
+            self.assertEqual(status, 200, asset)
+            self.assertEqual(h["cache-control"], "no-cache", asset)
+        status, h, _ = self.get("/fonts/inter.woff2")
+        self.assertEqual(status, 200)
+        self.assertEqual(h["content-type"], "font/woff2")
+        self.assertIn("immutable", h["cache-control"])
+        status, h, body = self.get("/", method="HEAD")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+
+
+class TestLivePools(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_no_key_means_no_live_reads(self):
+        lp = LivePools(os.path.join(self.tmp, "missing"), self.tmp)
+        self.assertEqual(lp.pool(NEW_POOL), (None, None))
+        self.assertEqual(lp.candles(NEW_POOL), (None, None))
+        self.assertEqual(lp.multi_meta([NEW_POOL]), {})
+
+    def test_failed_refresh_returns_last_copy_with_its_time(self):
+        lp = LivePools(os.path.join(self.tmp, "missing"), self.tmp, ttl=60)
+        then = time.time() - 600
+        lp._update(NEW_POOL, candles=[[1, 2, 3, 4, 5, 6]], candles_at=then)
+        rows, at = lp.candles(NEW_POOL)
+        self.assertEqual(rows, [[1, 2, 3, 4, 5, 6]])
+        self.assertEqual(at, then)
+
+    def test_parse_pool_reads_the_dex_from_relationships(self):
+        doc = {"data": {
+            "attributes": {"address": NEW_POOL, "name": "X / SOL",
+                           "pool_created_at": "2026-12-04T00:00:00Z",
+                           "base_token_price_usd": "0.5", "fdv_usd": "10",
+                           "market_cap_usd": None,
+                           "volume_usd": {"h24": "42.5"}},
+            "relationships": {"dex": {"data": {"id": "pump-fun"}}}}}
+        p = LivePools._parse_pool(doc)
+        self.assertEqual(p["launchpad"], "pump-fun")
+        self.assertEqual(p["price_usd"], 0.5)
+        self.assertEqual(p["vol_h24_usd"], 42.5)
+        self.assertIsNone(p["mcap_usd"])
+        self.assertIsNone(LivePools._parse_pool({"data": []}))
+        self.assertIsNone(LivePools._parse_pool(None))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

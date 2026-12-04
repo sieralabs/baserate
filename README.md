@@ -63,6 +63,17 @@ forward/
                              +7d+1h (all four odds) with candles - a
                              429-graded "not found" would be ambiguous
   memo.py                    devnet Memo sender (solders, public devnet RPC)
+web/
+  server.py                  the product card and its JSON API: stdlib HTTP
+                             server for /api/score, /api/featured,
+                             /api/health and the static card
+  service.py                 builds one card: engine odds + path stats +
+                             live CoinGecko candles and pool data
+  pathstats.py               life curve, median price path and exit check
+                             over the launchpad's labelled cohort
+  live.py                    CoinGecko reads (hourly OHLCV, pool data,
+                             pools/multi) behind a 2-minute on-disk cache
+  static/                    the card: index.html, app.js, app.css, fonts
 proofs/
   registry_proof.py          pre-register the birth registry on devnet: SHA-256
                              over address,created_at,dex of every pool born in
@@ -73,11 +84,14 @@ proofs/
                              before any held-out scoring
 tests/                       unit + cohort tests (synthetic no-look-ahead
                              checks, stored-vs-raw recomputation, engine
-                             behavior, 100 held-out cohort scores)
+                             behavior, 100 held-out cohort scores, web card
+                             server, API and path statistics)
 docs/
   v0-odds.md                 published v0 base rates (real data)
   lookalike-v1.md            engine v1: features, distance, outcomes, tests
   heldout-24h.md             24-hour held-out calibration table
+  web.md                     web card: what it shows, how a card is built,
+                             caching, API reference
 ```
 
 Data lives outside the repo: SQLite registry, OHLCV NDJSON, forward-test runs.
@@ -143,6 +157,24 @@ on the product card but still graded. Each run is graded at +25 h and
 claim is checkable by anyone with a CoinGecko key and the signatures on
 devnet. Run JSONs and grades are published under docs/forward/.
 
+## Web card
+
+```bash
+python3 web/server.py --port 3000    # then open http://127.0.0.1:3000/
+```
+
+Paste any Solana pool address, or open `?pool=<address>`. The card shows
+the share of the 500 most similar pools on the same launchpad that were
+dead 24 hours after the same age, with N and the Wilson 95% interval (no
+number below N=300); the six readings the lookalikes were matched on; the
+7-day block, locked until 300 lookalikes have a full week of candles; the
+launchpad's life curve and median price path with a "you are here"
+marker; an exit check for the next 24 hours; a share PNG; and the API call
+behind every number (`GET /api/score?address=<pool>`). Live pools are read
+from CoinGecko through a 2-minute on-disk cache, and one `pools/multi`
+call covers the featured pools, so a demo costs a handful of calls. Mobile
+first, standard library only, no build step. Reference: docs/web.md.
+
 ## Running
 
 ```bash
@@ -163,6 +195,10 @@ python3 odds/v0_odds.py --ohlcv data/ohlcv/day-2026-11-27.ndjson
 # engine + tests
 python3 engine/lookalike.py --address <pool-address> --age-hours 6
 python3 tests/test_features.py && python3 tests/test_engine.py
+python3 tests/test_web.py
+
+# web card (http://127.0.0.1:3000)
+python3 web/server.py --port 3000
 
 # held-out calibration table (needs fit + test days imported)
 python3 odds/heldout_24h.py
@@ -171,7 +207,7 @@ python3 odds/heldout_24h.py
 systemctl enable --now baserate-forward-logger.timer
 ```
 
-Dependencies: capture and odds scripts use only the Python standard library;
+Dependencies: capture, odds and the web card use only the Python standard library;
 `sweep_driver.py` needs `e2b`, `forward/` needs `solders`
 (`pip install -r requirements.txt`).
 

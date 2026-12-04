@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Base Rate web: the product card and its JSON API.
+
+    python3 web/server.py --port 3000
+
+Routes
+    GET /                     the card (static/index.html)
+    GET /fonts/*, /app.*      static assets
+    GET /api/score?address=<pool>[&age=6.5][&fresh=1]
+                              one pool's card payload (the product)
+    GET /api/featured         six live pools the card can open with
+    GET /api/health           liveness + dataset counts
+
+Stdlib only. No framework: one file of glue around web/service.py.
+See docs/web.md for the payload and the caching rules.
+"""
+
+import argparse
+import gzip
+import io
+import json
+import math
+import mimetypes
+import os
+import sys
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(HERE, "static")
+sys.path.insert(0, HERE)
+
+from service import CardService   # noqa: E402
+
+REFRESH_S = 900
+BUCKET_PER_MIN = 120
+
+
+class RateBook:
+    """Token bucket per client address."""
+
+    MAX_KEYS = 10000
+
+    def __init__(self, per_min):
+        self.rate = per_min / 60.0
+        self.cap = float(per_min)
+        self._lock = threading.Lock()
+        self._state = {}
+
+    def allow(self, key):
+        now = time.time()
+        with self._lock:
+            if len(self._state) > self.MAX_KEYS:
+                # a bucket idle for a full refill period is full again:
+                # forgetting it changes nothing
+                refill = self.cap / self.rate
+                self._state = {k: v for k, v in self._state.items()
+                               if now - v[1] < refill}
+            tokens, last = self._state.get(key, (self.cap, now))
+            tokens = min(self.cap, tokens + (now - last) * self.rate)
+            if tokens < 1.0:
+                self._state[key] = (tokens, now)
+                return False
+            self._state[key] = (tokens - 1.0, now)
+            return True
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "baserate/1.0"
+    service = None
+    book = None
+    status = None
+
+    def log_request(self, code="-", size="-"):
+        """One access line per request comes from log_request_line."""
+
+    # -- helpers ---------------------------------------------------------
+    def _send(self, status, body, ctype, cache="no-store", extra=None):
+        if isinstance(body, str):
+            body = body.encode()
+        enc = self.headers.get("Accept-Encoding", "")
+        headers = [("Content-Type", ctype),
+                   ("Cache-Control", cache),
+                   ("X-Content-Type-Options", "nosniff"),
+                   ("Referrer-Policy", "strict-origin-when-cross-origin")]
+        if len(body) > 512 and not ctype.startswith(("font/", "image/png")):
+            headers.append(("Vary", "Accept-Encoding"))
+            if "gzip" in enc:
+                buf = io.BytesIO()
+                with gzip.GzipFile(fileobj=buf, mode="wb",
+                                   compresslevel=6) as g:
+                    g.write(body)
+                body = buf.getvalue()
+                headers.append(("Content-Encoding", "gzip"))
+        headers.append(("Content-Length", str(len(body))))
+        for k, v in (extra or []):
+            headers.append((k, v))
+        self.status = status
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, status, obj, extra=None):
+        self._send(status, json.dumps(obj, separators=(",", ":"),
+                                      default=str),
+                   "application/json; charset=utf-8", extra=extra)
+
+    def _error(self, status, code, detail):
+        self._json(status, {"ok": False, "error": code, "detail": detail},
+                   extra=[("Access-Control-Allow-Origin", "*")])
+
+    # -- static files ------------------------------------------------------
+    def _static(self, path):
+        rel = path.lstrip("/") or "index.html"
+        full = os.path.realpath(os.path.join(STATIC, rel))
+        if not full.startswith(os.path.realpath(STATIC) + os.sep):
+            return self._error(403, "forbidden", "outside the static root")
+        if not os.path.isfile(full):
+            return self._error(404, "not_found", "no such asset")
+        ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if full.endswith(".html"):
+            ctype = "text/html; charset=utf-8"
+        elif full.endswith(".svg"):
+            ctype = "image/svg+xml"
+        elif full.endswith(".woff2"):
+            ctype = "font/woff2"
+        cache = ("public, max-age=31536000, immutable"
+                 if full.endswith(".woff2") else "no-cache")
+        with open(full, "rb") as f:
+            self._send(200, f.read(), ctype, cache=cache)
+
+    # -- routing -----------------------------------------------------------
+    def do_GET(self):
+        started = time.time()
+        self.status = None
+        url = urlparse(self.path)
+        path = url.path
+        try:
+            if not path.startswith("/api/"):
+                self._static(path)
+            elif not self.book.allow(self.client_address[0]):
+                self._error(429, "rate_limited",
+                            "slow down: 120 requests a minute")
+            else:
+                self._api(path, parse_qs(url.query))
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        self.log_request_line(path, self.status, started)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_POST(self):
+        started = time.time()
+        self.status = None
+        self._error(405, "method_not_allowed", "GET only")
+        self.log_request_line(urlparse(self.path).path, self.status, started)
+
+    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_POST
+
+    def log_request_line(self, path, status, started):
+        ms = (time.time() - started) * 1000
+        sys.stderr.write(f"{self.command} {path} {status} {ms:.0f}ms\n")
+
+    def _api(self, path, q):
+        cors = [("Access-Control-Allow-Origin", "*")]
+        try:
+            if path == "/api/health":
+                payload = {"ok": True, "model": "lookalike-v1",
+                           **self.service.stats()}
+                return self._json(200, payload, extra=cors)
+            if path == "/api/featured":
+                items, stale = self.service.featured()
+                return self._json(200, {"ok": True, "items": items,
+                                        "stale": stale}, extra=cors)
+            if path in ("/api/score", "/api/pool"):
+                address = (q.get("address") or [""])[0]
+                age = None
+                if q.get("age"):
+                    try:
+                        age = float(q["age"][0])
+                    except ValueError:
+                        age = math.nan
+                    if not math.isfinite(age) or age < 0:
+                        return self._error(400, "bad_age",
+                                           "age is a number of hours >= 0")
+                fresh = (q.get("fresh") or ["0"])[0] not in ("0", "false")
+                payload, status = self.service.card(address, age,
+                                                   fresh=fresh)
+                return self._json(status, payload, extra=cors)
+            return self._error(404, "not_found", "unknown API route")
+        except (BrokenPipeError, ConnectionResetError):
+            raise
+        except Exception:
+            # never a dropped connection: log the trace, answer in JSON
+            traceback.print_exc()
+            if self.status is None:
+                self._error(500, "internal",
+                            "the card could not be built; retry in a minute")
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def refresh_loop(service, first_delay):
+    delay = first_delay
+    while True:
+        time.sleep(delay)
+        delay = REFRESH_S
+        try:
+            service.build_featured()
+            sys.stderr.write("featured refreshed\n")
+        except Exception as e:  # a refresh must never kill the server
+            sys.stderr.write(f"featured refresh failed: {e}\n")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=3000,
+                    help="0 picks a free port (printed at startup)")
+    ap.add_argument("--registry", default="/root/long-tail/data/registry.db")
+    ap.add_argument("--cache-dir", default=os.path.join(HERE, "cache"))
+    ap.add_argument("--key-file", default="/root/long-tail/coingecko-api-key")
+    ap.add_argument("--no-warm", action="store_true",
+                    help="serve at once and build the featured set in the "
+                         "background instead of before serving")
+    args = ap.parse_args()
+
+    t0 = time.time()
+    service = CardService(args.registry, args.cache_dir, args.key_file)
+    service.engine()
+    sys.stderr.write(f"engine loaded in {time.time() - t0:.2f}s: "
+                     f"{len(service.engine().pools)} labelled pools\n")
+    Handler.service = service
+    Handler.book = RateBook(BUCKET_PER_MIN)
+    # bind before the warm-up: a busy port fails fast, before any API call
+    httpd = Server((args.host, args.port), Handler)
+    if not args.no_warm:
+        items = service.build_featured()
+        sys.stderr.write(f"featured: {len(items)} pools "
+                         f"in {time.time() - t0:.2f}s\n")
+    threading.Thread(target=refresh_loop,
+                     args=(service, 0 if args.no_warm else REFRESH_S),
+                     daemon=True).start()
+    sys.stderr.write(f"serving http://{args.host}:{httpd.server_address[1]}\n")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -10,3 +10,7 @@ __pycache__/
 .venv/
 venv/
 nohup.out
+# web card runtime cache (CoinGecko responses, rebuilt on demand)
+web/cache/
+# droplet-only runbooks
+RUNBOOK.md

@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Base Rate — survival odds for any Solana token</title>
+<meta name="description" content="Calibrated survival odds for any Solana token at its current age: the 500 past pools that looked most like it, and what happened next.">
+<meta name="theme-color" content="#141416">
+<meta property="og:title" content="Base Rate — survival odds for any Solana token">
+<meta property="og:description" content="Paste a pool. See what the 500 pools most like it did next.">
+<meta property="og:type" content="website">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<header class="top">
+  <a class="brand" href="/">Base Rate<span class="brand-mark" aria-hidden="true">β</span></a>
+  <div class="top-right">
+    <span class="pulse" id="pulse" aria-hidden="true"></span>
+    <span class="top-status" id="status">connecting</span>
+    <a class="top-link" href="#method">method</a>
+  </div>
+</header>
+
+<main>
+
+  <section class="lede">
+    <p class="eyebrow">Solana · pre-trade check</p>
+    <h1>Survival odds for any token,<br><em>at the age you meet it.</em></h1>
+    <p class="sub">Base Rate finds the 500 past pools that looked most like this one at the
+      same age, in the same launchpad, and reports what happened next.</p>
+  </section>
+
+  <form class="find" id="find" autocomplete="off" role="search">
+    <label class="sr-only" for="addr">Solana pool address</label>
+    <input id="addr" name="address" placeholder="Paste a pool address"
+           spellcheck="false" autocapitalize="off" autocorrect="off" inputmode="text">
+    <button type="submit">Score it</button>
+  </form>
+  <div class="chips" id="chips" aria-label="Live pools"></div>
+
+  <article class="card" id="card" aria-live="polite" aria-busy="true">
+
+    <div class="card-head">
+      <div class="id">
+        <div class="sym-row">
+          <h2 class="sym" id="sym">Loading</h2>
+          <span class="pad" id="pad">—</span>
+        </div>
+        <p class="meta" id="meta">waiting for the engine</p>
+      </div>
+      <div class="age-box">
+        <span class="age" id="age">—</span>
+        <span class="age-lab">old</span>
+      </div>
+    </div>
+
+    <div class="odds">
+      <div class="big" id="big"><span class="skeleton">00</span></div>
+      <p class="verdict" id="verdict">Reading the labelled cohort…</p>
+      <p class="ci" id="ci"></p>
+    </div>
+
+    <div class="match" id="match" hidden>
+      <p class="match-lab" id="match-lab"></p>
+      <ul class="match-list" id="match-list"></ul>
+    </div>
+
+    <div class="strip" id="strip7d" hidden></div>
+
+    <figure class="life" id="life-fig">
+      <figcaption>
+        <span class="fig-lab" id="life-lab">The launchpad's life curve</span>
+        <span class="fig-sub" id="life-sub"></span>
+      </figcaption>
+      <div class="chart-wrap" id="chart"></div>
+      <p class="readout" id="readout"></p>
+    </figure>
+
+    <figure class="life" id="price-fig">
+      <figcaption>
+        <span class="fig-lab">Median price path</span>
+        <span class="fig-sub" id="price-sub"></span>
+      </figcaption>
+      <div class="chart-wrap" id="pricechart"></div>
+      <p class="readout" id="pricereadout"></p>
+    </figure>
+
+    <section class="exit" id="exit" hidden></section>
+
+    <div class="card-actions">
+      <button class="btn" id="rescore" type="button">Rescore</button>
+      <button class="btn" id="share" type="button">Share card</button>
+      <button class="btn ghost" id="apibtn" type="button" aria-expanded="false"
+              aria-controls="apipop">Show the API</button>
+      <span class="as-of" id="asof"></span>
+    </div>
+
+    <div class="api-pop" id="apipop" hidden>
+      <p class="api-lab">One GET, no auth, same numbers as the card:</p>
+      <pre><code id="apicode"></code></pre>
+      <div class="api-row">
+        <a id="apilink" href="#" target="_blank" rel="noopener">Open the JSON</a>
+        <button class="copy" id="apicopy" type="button">Copy curl</button>
+      </div>
+    </div>
+
+  </article>
+
+  <section class="method" id="method">
+    <h2>How the number is made</h2>
+
+    <div class="m-grid">
+      <div class="m-item">
+        <h3>Lookalikes</h3>
+        <p>Pools on the same launchpad, read at exactly this pool's age from candles
+          that had closed by then, so no feature ever sees the future. Six features
+          (total volume, last-hour volume, last-six-hour volume, price multiple since
+          the first trade, drawdown from the peak, hours with trades) are
+          percentile-ranked inside that cohort, and the 500 nearest by Euclidean
+          distance are kept.</p>
+      </div>
+      <div class="m-item">
+        <h3>Dead</h3>
+        <p>A pool is dead at a check if it printed no trade in the previous 24 hours,
+          or its price sits at or below 10% of its peak so far. The same definition is
+          used for every pool in the cohort, so the rate is comparable across ages.
+          Every rate carries its <strong>Wilson 95% interval</strong>: it widens as the
+          cohort thins, and the card shows it rather than a bare number.</p>
+      </div>
+      <div class="m-item">
+        <h3>Honest gaps</h3>
+        <p>Below 300 lookalikes with an observable outcome, no number is published and
+          the card says so instead of guessing. The 7-day block stays locked until 300
+          lookalikes have a full week of candles after this age: a rate cannot be
+          computed on censored candles. The life curve, price path and exit check
+          describe the whole labelled launchpad cohort, not the 500 nearest, and say so.</p>
+      </div>
+      <div class="m-item">
+        <h3>Data</h3>
+        <p><span id="prov-pools">—</span> Solana pools recorded at birth;
+          <span id="prov-cohort">—</span> survivorship-free pools labelled with candles
+          back the engine, <span id="prov-lp">—</span> of them on
+          <span id="prov-pad">this launchpad</span>. Live cards read CoinGecko: hourly
+          candles and pool data, cached for two minutes, plus one
+          <code>pools/multi</code> call per 50 featured pools. A card is cached for one
+          minute; <em>Rescore</em> rebuilds it at the pool's current age.</p>
+      </div>
+    </div>
+
+    <p class="m-note">Odds describe the labelled past, not the future. They are a risk
+      check for size and timing, not financial advice. Prior art worth reading:
+      <a href="https://cryptopriceranks.com/new-tokens" target="_blank" rel="noopener">cryptopriceranks.com/new-tokens</a>
+      tracks new-token performance. Base Rate's difference is age-matched,
+      launchpad-matched cohorts and a dead definition stated before you look.</p>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <span>Base Rate · SIERA Labs</span>
+  <span class="foot-sep">/</span>
+  <span>CoinGecko × Superteam · Trading track</span>
+</footer>
+
+<script src="/app.js" defer></script>
+</body>
+</html>
