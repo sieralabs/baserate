@@ -50,22 +50,28 @@ def log_line(msg):
     print(time.strftime("%Y-%m-%dT%H:%M:%SZ") + " " + msg, flush=True)
 
 
+MAX_PAGES = 200  # 200 pages x 20 pools: a 5-minute window with more than
+                 # 4,000 births is flagged truncated instead of dropped
+
+
 def sweep_window(ws: int, we: int, key: str, limiter: RateLimiter,
-                 max_pages: int = 50) -> tuple[list, int, int]:
-    """Same window sweep as the one-off sweep, but rate-limited softly."""
+                 max_pages: int = MAX_PAGES) -> tuple[list, int, int, bool]:
+    """Same window sweep as the one-off sweep, but rate-limited softly.
+    Returns (records, pages, http_errors, truncated)."""
     now = time.time()
     age_max = (now - (ws - OVERLAP_SEC)) / 3600.0
     age_min = (now - (we + OVERLAP_SEC)) / 3600.0
     if age_min < 0:
         age_min = 0.0
     if age_max <= 0:
-        return [], 0, 0
+        return [], 0, 0, False
     if age_max > MAX_AGE_HOURS + 2:
-        return [], 0, 0
+        return [], 0, 0, False
 
     records = []
     seen_in_window = set()
     errors = 0
+    truncated = False
     seen_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
     pages = 0
     for page in range(1, max_pages + 1):
@@ -103,20 +109,56 @@ def sweep_window(ws: int, we: int, key: str, limiter: RateLimiter,
             break
         if len(rows) < 20:
             break
-    return records, pages, errors
+        if page == max_pages and len(rows) == 20:
+            # the window had more births than the page cap covers: the
+            # oldest ones are missing - flag it, never drop silently
+            truncated = True
+    return records, pages, errors, truncated
 
 
 def do_window(con, ws, we, key, limiter, source="daemon") -> dict:
-    recs, pages, errors = sweep_window(ws, we, key, limiter)
+    recs, pages, errors, truncated = sweep_window(ws, we, key, limiter)
     new_addrs = registry.import_records(con, recs)
+    status = "ok"
+    if errors:
+        status = f"error:{errors}"
+    if truncated:
+        status = "truncated"
     registry.log_window(con, ws, len(recs), len(new_addrs), source, pages,
-                        "ok" if not errors else f"error:{errors}")
+                        status)
     registry.log_calls(con, source, pages)
     enriched = 0
     if new_addrs:
         enriched = enrich_new(con, new_addrs, key, limiter)
     return {"window": ws, "records": len(recs), "new": len(new_addrs),
-            "pages": pages, "errors": errors, "enriched": enriched}
+            "pages": pages, "errors": errors, "enriched": enriched,
+            "truncated": truncated}
+
+
+# Births from this instant get pools/multi enrichment; earlier pools
+# (365k+) were captured without it and are not retried.
+ENRICH_SINCE = "2026-12-04T11:13:00Z"
+ENRICH_RETRY_PER_WINDOW = 100
+
+
+def enrich_retry(con, key, limiter):
+    """Re-enrich pools whose birth pools/multi call failed (transient
+    429/500): bounded to pools born after enrichment went live."""
+    addrs = [r[0] for r in con.execute(
+        "SELECT address FROM pools WHERE raw_multi IS NULL "
+        "AND first_seen >= ? ORDER BY first_seen LIMIT ?",
+        (ENRICH_SINCE, ENRICH_RETRY_PER_WINDOW))]
+    if not addrs:
+        return 0
+    applied = 0
+    for i in range(0, len(addrs), cgapi.MULTI_BATCH):
+        batch = addrs[i:i + cgapi.MULTI_BATCH]
+        attrs, code = cgapi.pools_multi("solana", batch, key, limiter,
+                                       http_get_json=http_get_json)
+        registry.log_calls(con, "daemon-multi", 1)
+        if code == 200:
+            applied += registry.enrich_launchpad(con, attrs)
+    return applied
 
 
 def main():

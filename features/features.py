@@ -49,13 +49,15 @@ Omitted on purpose (cannot be computed point-in-time from stored data):
   unique wallets, sell share, sniper share: need the trades-in-range
   endpoint per pool and per age; not pulled for the cohort. Never faked.
 
-Outcomes (from the same candles; checked only when fully observable):
-  dead at age X   no candle volume overlapping the 24 hours before age X,
-                  or the close of the last candle complete by X is at or
-                  below 10% of the maximum high to date (same definition as
-                  the published v0 odds)
-  reached Mx      max high over candles complete by age X >= M x the first
-                  candle's open
+Outcomes (from the same candles; checked only when fully observable,
+and judged only on buckets complete by the relevant instant - the
+in-progress bucket never counts, same doctrine as the features):
+  dead at age X   no candle volume in the 24 hours ending at age X
+                  (buckets complete by X only), or the close of the last
+                  candle complete by X is at or below 10% of the maximum
+                  high to date (same definition as the published v0 odds)
+  reached Mx      max high over buckets fully inside the window
+                  [from_age, until_age] >= M x the first candle's open
 
 Censoring: an outcome at age X is observable only if X <= obs_end_age
 (the pool's age when its candles were pulled). Outcome horizons that have
@@ -122,7 +124,9 @@ def features_at(candles, birth_ts, age_s):
         return None
     end = birth_ts + age_s
     bs = bucket_sec(candles)
-    first_open = comp[0][1]
+    first_open = next((c[1] for c in comp if c[1] > 0), None)
+    if first_open is None:
+        return None
     last_close = comp[-1][4]
     peak = max(c[2] for c in comp)
     # A candle overlaps the last hour when its bucket ends inside
@@ -155,7 +159,9 @@ def dead_at(candles, birth_ts, age_s):
     T = birth_ts + age_s
     lo = T - DAY
     bs = bucket_sec(candles)
-    quiet = not any(c[5] > 0 and c[0] < T and c[0] + bs > lo
+    # only buckets complete by the check count: the bucket straddling the
+    # check instant mixes volume from after the check (look-ahead)
+    quiet = not any(c[5] > 0 and c[0] + bs <= T and c[0] + bs > lo
                     for c in candles)
     if quiet:
         return True
@@ -177,8 +183,10 @@ def reached_multiple(candles, birth_ts, from_age_s, multiple, until_age_s):
     hi = birth_ts + until_age_s
     lo = birth_ts + from_age_s
     bs = bucket_sec(candles)
+    # buckets fully inside the window: a bucket straddling the start
+    # would leak pre-window price action into the outcome
     complete = [c for c in candles
-                if c[0] + bs <= hi and c[0] + bs > lo]
+                if c[0] >= lo and c[0] + bs <= hi]
     if not complete:
         return False
     first_open = next((c[1] for c in candles if c[1] > 0), None)

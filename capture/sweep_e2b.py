@@ -136,7 +136,7 @@ def extract_record(p: dict, seen_at: str) -> dict | None:
 
 
 def sweep_window(ws: int, we: int, overlap_s: int, key: str, limiter: RateLimiter,
-                 max_pages: int = 50) -> tuple[list, int, int]:
+                 max_pages: int = 200) -> tuple[list, int, int]:
     """Sweep one creation-time window [ws, we) with overlap on both sides.
 
     Age bounds are computed from the current time at first call; the effective

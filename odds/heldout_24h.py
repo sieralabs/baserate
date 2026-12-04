@@ -149,11 +149,14 @@ def main():
             "would_be_shown_on_card": all(not r["odds_display_hidden"]
                                           for r in rows),
         })
-    brier = sum((r["p"] - r["actual"]) ** 2 for r in scored) / len(scored)
-    brier_base = sum(
-        ((r["launchpad_base_rate"] or 0.0) - r["actual"]) ** 2
-        for r in scored) / len(scored)
-    skill = 1 - brier / brier_base if brier_base > 0 else None
+    if scored:
+        brier = sum((r["p"] - r["actual"]) ** 2 for r in scored) / len(scored)
+        brier_base = sum(
+            ((r["launchpad_base_rate"] or 0.0) - r["actual"]) ** 2
+            for r in scored) / len(scored)
+    else:
+        brier = brier_base = None  # no test pool could be scored
+    skill = 1 - brier / brier_base if brier and brier_base > 0 else None
 
     target_bins = [b for b in bins if b["n"] >= MIN_N]
     target_met = all(b["within_3_points"] for b in target_bins)

@@ -84,6 +84,9 @@ def send_memo(keypair: Keypair, text: str) -> str:
 def confirm(signature: str, tries: int = 20, delay: float = 3.0) -> bool:
     for _ in range(tries):
         r = rpc("getSignatureStatuses", [[signature]])
+        if "result" not in r or not r.get("result", {}).get("value"):
+            time.sleep(delay)
+            continue
         val = r["result"]["value"][0]
         if val is not None:
             if val.get("confirmationStatus") in ("confirmed", "finalized"):

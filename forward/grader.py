@@ -58,6 +58,10 @@ def to_ts(iso):
 
 def ensure_schema(con):
     con.executescript("""
+    CREATE TABLE IF NOT EXISTS runs(
+      run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+      issued_at TEXT, sha256 TEXT, signature TEXT,
+      model_version TEXT, pool_count INTEGER, json_path TEXT);
     CREATE TABLE IF NOT EXISTS grades(
       run_id INTEGER NOT NULL,
       address TEXT NOT NULL,
@@ -128,7 +132,7 @@ def _grade_pass(run, pass_name, outcomes, key, ring, registry_db,
         "SELECT address, reason, attempts FROM grade_failures WHERE run_id=?",
         (run["run_id"],))}
     todo = [p for p in preds
-            if all((p["address"], o) not in already for o in outcomes)]
+            if any((p["address"], o) not in already for o in outcomes)]
     n_graded = n_failed = 0
     grades_json = []
     lock = __import__("threading").Lock()
@@ -139,8 +143,11 @@ def _grade_pass(run, pass_name, outcomes, key, ring, registry_db,
         prev = failures.get(addr)
         if prev and prev[1] >= MAX_ATTEMPTS:
             return
-        res, err = grade_one(addr, p["created_at"], p["age_hours"] * HOUR,
-                             outcomes, key, ring)
+        try:
+            res, err = grade_one(addr, p["created_at"],
+                                 p["age_hours"] * HOUR, outcomes, key, ring)
+        except Exception as e:  # never abort the pass for one pool
+            res, err = None, f"grade_error:{str(e)[:80]}"
         with lock:
             registry.log_calls(con_reg, "forward-grader", 1)
             if err:
@@ -166,13 +173,6 @@ def _grade_pass(run, pass_name, outcomes, key, ring, registry_db,
                        VALUES(?,?,?,?,?,?)""",
                     (run["run_id"], addr, name, g["value"], g["observable"],
                      graded_at))
-            grades_json.append({
-                "address": addr, "launchpad": p.get("launchpad"),
-                "age_hours_at_issue": p.get("age_hours"),
-                "predicted": {k: p.get(k) for k in (
-                    "p_dead_next24h", "odds", "estimate_source")},
-                "graded": res,
-            })
 
     with ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(work, todo))
@@ -204,6 +204,27 @@ def _grade_pass(run, pass_name, outcomes, key, ring, registry_db,
         "summary": summary,
         "grades": grades_json,
     }
+    # grades so far for this run+pass (earlier attempts included), from
+    # the DB - the DB is the source of truth, the JSON is a view of it
+    con = sqlite3.connect(run["db"], timeout=120)
+    for p in preds:
+        graded = {}
+        for name in outcomes:
+            row = con.execute(
+                "SELECT value, observable FROM grades WHERE run_id=? "
+                "AND address=? AND outcome=?",
+                (run["run_id"], p["address"], name)).fetchone()
+            if row:
+                graded[name] = {"value": row[0], "observable": row[1]}
+        if graded:
+            grades_json.append({
+                "address": p["address"], "launchpad": p.get("launchpad"),
+                "age_hours_at_issue": p.get("age_hours"),
+                "predicted": {k: p.get(k) for k in (
+                    "p_dead_next24h", "odds", "estimate_source")},
+                "graded": graded,
+            })
+    con.close()
     os.makedirs(run["grades_dir"], exist_ok=True)
     gpath = os.path.join(run["grades_dir"],
                          f"run{run['run_id']}-{pass_name}.json")
@@ -215,18 +236,35 @@ def _grade_pass(run, pass_name, outcomes, key, ring, registry_db,
 
 
 def publish(paths, note, repo_root):
-    """Best-effort commit + push of grade artifacts to main."""
+    """Best-effort commit + push of grade artifacts to main.
+
+    Copies each grade JSON into docs/forward/grades/ inside the repo
+    first - the file written under grades_dir is outside the repo."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
 
     def git(*a):
         return subprocess.run(["git", "-C", repo_root] + list(a), env=env,
                                capture_output=True, text=True)
+    dest_dir = os.path.join(repo_root, "docs", "forward", "grades")
+    os.makedirs(dest_dir, exist_ok=True)
+    staged = False
+    for path in paths:
+        dest = os.path.join(dest_dir, os.path.basename(path))
+        if not os.path.exists(dest) or open(dest, "rb").read() != open(path, "rb").read():
+            with open(path, "rb") as src, open(dest, "wb") as out:
+                out.write(src.read())
+            staged = True
+    if not staged:
+        return True  # already published, byte-identical
     r = git("pull", "--rebase")
     if r.returncode != 0:
         print("publish: git pull --rebase failed:", r.stderr.strip()[:200])
         return False
     git("add", os.path.join("docs", "forward", "grades"))
-    git("commit", "-m", note)
+    r = git("commit", "-m", note)
+    if r.returncode != 0:
+        print("publish: git commit failed:", (r.stderr or r.stdout).strip()[:200])
+        return False
     r = git("push", "origin", "main")
     if r.returncode != 0:
         print("publish: git push failed:", r.stderr.strip()[:200])
@@ -234,8 +272,7 @@ def publish(paths, note, repo_root):
     return True
 
 
-def grade_due(db_path, registry_db, key, grades_dir=None,
-              publish_repo=None, log=print):
+def grade_due(db_path, registry_db, key, grades_dir=None, log=print):
     """Grade every run that is due. Called by the logger every 6 hours."""
     grades_dir = grades_dir or GRADES_DIR_DEFAULT
     con = sqlite3.connect(db_path, timeout=120)
@@ -302,8 +339,7 @@ def main():
     args = ap.parse_args()
     with open(args.key_file) as f:
         key = f.read().strip()
-    published = grade_due(args.db, args.registry, key, args.grades_dir,
-                          publish_repo=ROOT if args.publish else None)
+    published = grade_due(args.db, args.registry, key, args.grades_dir)
     if args.publish and published:
         for gpath, gdoc in published:
             note = (f"Forward grades: run {gdoc['run_id']} {gdoc['pass']} - "

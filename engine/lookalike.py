@@ -172,10 +172,16 @@ class LookalikeEngine:
                     "age_hours": age_h, "launchpad": launchpad}
         qvec = self._vec(fv)
         vecs = [self._vec(cfv) for _, cfv in cand]
-        # percentile ranks over the candidate population
+        # percentile ranks over the candidate population EXCLUDING the
+        # query pool (it is not a candidate of itself)
         dim = len(TRANSFORMS)
-        n = len(vecs)
-        cols = [sorted(v[j] for v in vecs) for j in range(dim)]
+        pop = [(p["address"], vecs[i]) for i, (p, _) in enumerate(cand)
+               if p["address"] != query_address]
+        n = len(pop)
+        if n == 0:
+            return {"reason": "no_candidates",
+                    "age_hours": age_h, "launchpad": launchpad}
+        cols = [sorted(v[j] for _, v in pop) for j in range(dim)]
         keep = [j for j in range(dim)
                 if n < 2 or cols[j][0] != cols[j][-1]]
         import bisect
@@ -185,16 +191,14 @@ class LookalikeEngine:
 
         pq = [pct(j, qvec[j]) for j in keep]
 
+        addr_to_pool = {p["address"]: p for p, _ in cand}
         dists = []
-        for idx, (p, _) in enumerate(cand):
-            if p["address"] == query_address:
-                continue
-            v = vecs[idx]
+        for addr, v in pop:
             s = 0.0
             for jj, j in enumerate(keep):
                 d = pct(j, v[j]) - pq[jj]
                 s += d * d
-            dists.append((math.sqrt(s), p["address"], idx))
+            dists.append((math.sqrt(s), addr, v))
 
         def neighbors_at(horizon_s: float):
             """K nearest among candidates observable at A + horizon.
@@ -204,9 +208,9 @@ class LookalikeEngine:
             outcome gets its own full K of neighbors that are never
             censored before that outcome's check time."""
             elig = [t for t in dists
-                    if cand[t[2]][0]["obs_age"] >= age_s + horizon_s]
+                    if addr_to_pool[t[1]]["obs_age"] >= age_s + horizon_s]
             elig.sort()
-            return [cand[idx][0] for _, _, idx in elig[:k]]
+            return [addr_to_pool[addr] for _, addr, _ in elig[:k]]
 
         odds = {}
         # dead horizons: neighbors observable at A + horizon

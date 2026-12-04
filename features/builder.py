@@ -88,8 +88,22 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
     be trusted beyond it, and censoring downstream is honest only if this
     value is per-pull, never per-day. Returns (pools, unbiased_pools).
     """
+    recs = []
+    bad = 0
     with open(ndjson_path) as f:
-        recs = [json.loads(line) for line in f if line.strip()]
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                if not rec.get("address") or not rec.get("created_at"):
+                    raise ValueError("missing address/created_at")
+                recs.append(rec)
+            except Exception as e:
+                bad += 1
+                print(f"skipping malformed NDJSON line: {str(e)[:80]}")
+    if bad:
+        print(f"{bad} malformed records skipped in {ndjson_path}")
     ensure_schema(con)
     ub_cutoff = to_ts(unbiased_from)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -110,7 +124,9 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
             VALUES(?,?,?,?,?,?,?,?)
             ON CONFLICT(address) DO UPDATE SET dex=excluded.dex,
               created_at=excluded.created_at, unbiased=excluded.unbiased,
-              ohlcv_file=excluded.ohlcv_file, obs_end=excluded.obs_end,
+              ohlcv_file=excluded.ohlcv_file,
+              obs_end=CASE WHEN excluded.obs_end > pool_cohort.obs_end
+                    THEN excluded.obs_end ELSE pool_cohort.obs_end END,
               candle_count=excluded.candle_count""",
             meta)
         con.executemany("""INSERT OR REPLACE INTO ohlcv_candles
@@ -229,6 +245,8 @@ def cmd_build(args):
     con = sqlite3.connect(args.registry)
     if args.rebuild_file:
         build_missing(con, rebuild_file=args.rebuild_file)
+    elif args.rebuild_pool:
+        build_missing(con, rebuild_pool=args.rebuild_pool)
     else:
         build_missing(con)
 
@@ -253,6 +271,8 @@ def main():
     p.add_argument("--rebuild-file",
                    help="rebuild every pool whose ohlcv_file is this file "
                         "(after a re-read that extended observation)")
+    p.add_argument("--rebuild-pool",
+                   help="rebuild a single pool by address")
     p.set_defaults(func=cmd_build)
 
     args = ap.parse_args()

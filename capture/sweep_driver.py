@@ -102,7 +102,7 @@ def main():
             status = prog.get("status", "running")
         else:
             # Check the process is alive.
-            code, out = sh(sbx, "pgrep -f sweep_e2b.py >/dev/null && echo running || echo dead")
+            code, out = sh(sbx, "pgrep -f 'python3 /data/sweep_e2b.py' >/dev/null && echo running || echo dead")
             if "dead" in out and status != "done":
                 status = "dead"
         code, listing = sh(sbx, f"ls {BATCH_DIR} | grep -v tmp | sort")

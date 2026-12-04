@@ -197,8 +197,9 @@ def make_handler(server: CardServer):
                 except Exception as e:
                     self._json(500, {"error": f"card_error: {str(e)[:120]}"})
                     return
-                card["cache"] = "hit" if cached else "miss"
-                self._json(200, card)
+                out = dict(card)  # never mutate the shared cached object
+                out["cache"] = "hit" if cached else "miss"
+                self._json(200, out)
                 return
             self._json(404, {"error": "not found"})
 

@@ -78,7 +78,9 @@ POOL_LAST_SEEN = "UPDATE pools SET last_seen=:seen_at WHERE address=:address"
 
 
 def connect(db_path: str) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    d = os.path.dirname(db_path)
+    if d:
+        os.makedirs(d, exist_ok=True)
     con = sqlite3.connect(db_path)
     con.executescript(SCHEMA)
     # Additive migration for pre-4-Dec databases.
@@ -189,7 +191,8 @@ def log_window(con: sqlite3.Connection, window_start: int, pools: int,
             """INSERT INTO windows(window_start, pools, new_pools, calls, status, completed_at)
                VALUES(?,?,?,?,?,?)
                ON CONFLICT(window_start) DO UPDATE SET
-                 pools=pools+excluded.pools, new_pools=new_pools+excluded.new_pools,
+                 pools=excluded.pools, new_pools=excluded.new_pools,
+                 calls=excluded.calls, status=excluded.status,
                  completed_at=excluded.completed_at""",
             (window_start, pools, new_pools, pages or 0, status,
              time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
