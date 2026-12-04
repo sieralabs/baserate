@@ -122,6 +122,45 @@ class TestEngine(unittest.TestCase):
         res = self.engine.score("testpad", 1800, q, BIRTH)
         self.assertEqual(res["reason"], "no_candles_by_age")
 
+    def test_per_horizon_neighbours_skip_censored(self):
+        """The K nearest for an outcome are taken among candidates
+        observable at A + horizon - a censored candidate must not take
+        a slot that a fully observable candidate could have filled."""
+        tmp = tempfile.mkdtemp()
+        db = os.path.join(tmp, "test.db")
+        con = sqlite3.connect(db)
+        con.executescript(SCHEMA)
+        # 6 fully observed quiet pools (obs 200h) - all dead at +24h
+        for i in range(6):
+            insert_pool(con, f"dead{i:02d}", "pad2", 4, 10.0, 200)
+        # 1 pool identical to the query but censored at hour 12:
+        # observable at the query age, NOT at the +24h check
+        insert_pool(con, "cens00", "pad2", 4, 10.0, 12)
+        con.commit()
+        con.close()
+        eng = lookalike.LookalikeEngine(db)
+        old = lookalike.ODDS_HIDDEN_BELOW_N
+        lookalike.ODDS_HIDDEN_BELOW_N = 3
+        try:
+            q = make_candles(4, 10.0)  # quiet, same shape as the cohort
+            res = eng.score("pad2", 6 * 3600, q, BIRTH, k=3)
+            o = res["odds"]["dead_next24h"]
+            # the 3 neighbours are all observable at 6h+24h: the censored
+            # pool (nearest by address tie-break) never enters, so the
+            # denominator is a full K of 3, not K minus the censored
+            self.assertEqual(o["status"], "ok")
+            self.assertEqual(o["n"], 3)
+            self.assertEqual(o["p"], 1.0)
+            # 7-day horizon: the 6 fully observed pools are past 6h+7d,
+            # the censored one is not - again a full K of observable
+            # neighbours, so the censored pool never enters a denominator
+            o7 = res["odds"]["dead_7d"]
+            self.assertEqual(o7["status"], "ok")
+            self.assertEqual(o7["n"], 3)
+            self.assertEqual(o7["p"], 1.0)
+        finally:
+            lookalike.ODDS_HIDDEN_BELOW_N = old
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

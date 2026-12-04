@@ -52,10 +52,16 @@ odds/
   heldout_24h.py             24-hour held-out calibration table (fit on births
                              of 27-28 Nov, test on 29 Nov births)
 forward/
-  logger.py                  every 6 hours: score the 50 most-traded pools aged
-                             1h..7d with the lookalike engine, write the
-                             prediction JSON, commit its SHA-256 to the
-                             Solana devnet Memo program
+  logger.py                  every 6 hours: select ~500 pools by quota
+                             (top 50 by volume, per launchpad x age band,
+                             100 random registry pools), score all four
+                             odds with the lookalike engine, grade previous
+                             runs, write the prediction JSON, commit its
+                             SHA-256 to the Solana devnet Memo program,
+                             publish the run JSON to docs/forward/
+  grader.py                  grades past runs at +25h (dead_next24h) and
+                             +7d+1h (all four odds) with candles - a
+                             429-graded "not found" would be ambiguous
   memo.py                    devnet Memo sender (solders, public devnet RPC)
 proofs/
   registry_proof.py          pre-register the birth registry on devnet: SHA-256
@@ -125,11 +131,17 @@ the Solana devnet Memo program make that checkable:
 
 ## Forward test
 
-Every 6 hours the logger scores the 50 most-traded pools aged 1 hour to 7
-days and writes the SHA-256 of the prediction JSON to the Solana devnet Memo
-program *before the outcomes exist*. Each run is later graded against the
-same candle-based definitions, so the calibration claim is checkable by
-anyone with a CoinGecko key and the signatures on devnet.
+Every 6 hours the logger scores ~500 pools selected by quota - the top 50
+by 24h volume, a fixed quota per launchpad x age band (so every launchpad
+is covered at every age, not just the high rollers), and 100 random
+registry pools as a population check - and writes the SHA-256 of the
+prediction JSON to the Solana devnet Memo program *before the outcomes
+exist*. All four odds (dead at 24h, dead at 7d, reached 2x, reached 5x)
+are pre-registered with N and a Wilson 95% interval, hidden below N=300
+on the product card but still graded. Each run is graded at +25 h and
++7 d + 1 h against the same candle-based definitions, so the calibration
+claim is checkable by anyone with a CoinGecko key and the signatures on
+devnet. Run JSONs and grades are published under docs/forward/.
 
 ## Running
 

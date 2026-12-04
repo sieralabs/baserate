@@ -39,6 +39,42 @@ def synthetic_candles(birth, hours=10, spike_at=None):
 
 
 class TestNoLookAhead(unittest.TestCase):
+    def test_bucket_sec_inference(self):
+        """15-minute grids are detected from any sub-hourly gap; sparse
+        hour-aligned lists are hourly; a single candle falls back."""
+        grid15 = features.parse_candles(
+            [[0, 1, 1, 1, 1, 5], [900, 1, 1, 1, 1, 0],
+             [1800, 1, 1, 1, 1, 3], [2700, 1, 1, 1, 1, 0],
+             [3600, 1, 1, 1, 1, 4]])
+        self.assertEqual(features.bucket_sec(grid15), 900)
+        sparse_hourly = features.parse_candles(
+            [[0, 1, 1, 1, 1, 5], [151200, 1, 1, 1, 1, 5]])
+        self.assertEqual(features.bucket_sec(sparse_hourly), 3600)
+        single = features.parse_candles([[0, 1, 1, 1, 1, 5]])
+        self.assertEqual(features.bucket_sec(single), 3600)
+
+    def test_15m_and_hourly_features_agree(self):
+        """The same trading history expressed as hourly buckets or as a
+        15-minute grid (the hour's volume split evenly, zero-volume
+        buckets included) produces the same point-in-time features."""
+        hourly = [[0, 1, 1, 1, 1, 10], [3600, 1, 1, 1, 1, 20],
+                  [7200, 1, 2, 1, 2, 30]]
+        grid = []
+        for c in hourly:
+            for q in (0, 900, 1800, 2700):
+                grid.append([c[0] + q, c[1], c[2], c[3], c[4], c[5] / 4])
+        grid.sort(key=lambda x: x[0])
+        fh = features.features_at(features.parse_candles(hourly), 0, 3 * 3600)
+        fm = features.features_at(features.parse_candles(grid), 0, 3 * 3600)
+        self.assertEqual(fh["cum_volume_usd"], fm["cum_volume_usd"])
+        self.assertEqual(fh["vol_last_1h"], fm["vol_last_1h"])
+        self.assertEqual(fh["vol_last_6h"], fm["vol_last_6h"])
+        self.assertEqual(fh["traded_hours"], fm["traded_hours"])
+        self.assertEqual(fh["price_multiple"], fm["price_multiple"])
+        self.assertEqual(
+            features.dead_at(features.parse_candles(hourly), 0, 8 * 3600),
+            features.dead_at(features.parse_candles(grid), 0, 8 * 3600))
+
     def test_features_ignore_future_candles(self):
         birth = 1795700000 - (1795700000 % 3600)
         full = synthetic_candles(birth, hours=10, spike_at=7)
