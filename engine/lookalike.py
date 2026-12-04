@@ -28,11 +28,19 @@ Distance (defined exactly, computed the same way for every query):
 Candidate population: labelled pools from the birth cohort, same
 launchpad as the query, survivorship-free stratum only (births younger
 than 7 days at capture time), with at least one candle complete by age
-A, and OBSERVABLE at age A (their candle data extends past age A - a
-pool whose candles end because the pull ended cannot be featurized
-honestly at a later age). The query pool itself is excluded.
+A, so they can be featurized honestly at the query's age. The query
+pool itself is excluded.
 
-Outcomes (each over the neighbors whose horizon is observable):
+Neighbors are selected PER OUTCOME: for each horizon the K nearest are
+taken among candidates OBSERVABLE AT A + HORIZON (their candles extend
+past the horizon - a pool observable at A but censored before the
+horizon is not counted as a neighbor and then dropped; it never enters
+that outcome's denominator). Percentile ranks for the distance are
+computed once over all candidates observable at A; filtering to a
+per-horizon subset preserves the ordering, so the subset's K nearest are
+the same pools a fresh K-search on the subset would return.
+
+Outcomes (each over its own K neighbors, all observable at the horizon):
   dead_next24h  dead at age A+24h   (quiet 24h or <=10% of peak high)
   dead_7d       dead at age A+7d
   reached_2x_7d reached 2x the first open between age A and A+7d;
@@ -41,8 +49,8 @@ Outcomes (each over the neighbors whose horizon is observable):
                 would be already known, not forecast)
   reached_5x_7d same, 5x
 
-An outcome whose horizon is not observable for enough neighbors is
-reported as "insufficient data" - never guessed.
+An outcome with no observable neighbors is reported as
+"insufficient data" - never guessed.
 """
 
 import argparse
@@ -187,13 +195,23 @@ class LookalikeEngine:
                 d = pct(j, v[j]) - pq[jj]
                 s += d * d
             dists.append((math.sqrt(s), p["address"], idx))
-        dists.sort()
-        neighbors = [cand[idx][0] for _, _, idx in dists[:k]]
+
+        def neighbors_at(horizon_s: float):
+            """K nearest among candidates observable at A + horizon.
+
+            The distance ordering is shared across horizons (percentiles
+            are computed once over all A-observable candidates), so each
+            outcome gets its own full K of neighbors that are never
+            censored before that outcome's check time."""
+            elig = [t for t in dists
+                    if cand[t[2]][0]["obs_age"] >= age_s + horizon_s]
+            elig.sort()
+            return [cand[idx][0] for _, _, idx in elig[:k]]
 
         odds = {}
-        # dead horizons
+        # dead horizons: neighbors observable at A + horizon
         for name, horizon in [("dead_next24h", DAY), ("dead_7d", 7 * DAY)]:
-            obs = [p for p in neighbors if p["obs_age"] >= age_s + horizon]
+            obs = neighbors_at(horizon)
             if not obs:
                 odds[name] = {"status": "insufficient_data", "n": 0}
                 continue
@@ -201,9 +219,10 @@ class LookalikeEngine:
                        if features.dead_at(p["candles"], p["birth"],
                                            age_s + horizon))
             odds[name] = self._rate(name, dead, len(obs))
-        # upside horizons (exclude neighbors that already reached it by A)
+        # upside horizons: neighbors observable at A + 7d, excluding
+        # those that already reached the multiple by age A
         for name, mult in [("reached_2x_7d", 2.0), ("reached_5x_7d", 5.0)]:
-            obs = [p for p in neighbors if p["obs_age"] >= age_s + 7 * DAY]
+            obs = neighbors_at(7 * DAY)
             eligible = []
             already = 0
             for p in obs:
@@ -232,7 +251,8 @@ class LookalikeEngine:
             "age_band": age_band(age_h),
             "launchpad": launchpad,
             "n_candidates": len(cand),
-            "n_neighbors": len(neighbors),
+            "n_neighbors_per_outcome": {name: o.get("n", 0)
+                                        for name, o in odds.items()},
             "k_requested": k,
             "features": fv,
             "odds": odds,

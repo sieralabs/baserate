@@ -80,12 +80,18 @@ def ensure_schema(con):
     con.executescript(SCHEMA)
 
 
-def cmd_import(args):
-    with open(args.ndjson) as f:
+def import_ndjson(con, ndjson_path: str, obs_end: str,
+                  unbiased_from: str = "2026-11-27T18:00:00Z") -> tuple[int, int]:
+    """Import one OHLCV NDJSON file (see ohlcv/pull_ohlcv.py).
+
+    obs_end is the instant THIS pull completed: candles in this file cannot
+    be trusted beyond it, and censoring downstream is honest only if this
+    value is per-pull, never per-day. Returns (pools, unbiased_pools).
+    """
+    with open(ndjson_path) as f:
         recs = [json.loads(line) for line in f if line.strip()]
-    con = sqlite3.connect(args.registry)
     ensure_schema(con)
-    ub_cutoff = to_ts(args.unbiased_from)
+    ub_cutoff = to_ts(unbiased_from)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     candles, meta = [], []
     for rec in recs:
@@ -94,10 +100,10 @@ def cmd_import(args):
         unbiased = 1 if to_ts(created) >= ub_cutoff else 0
         cl = features.parse_candles(rec["candles"])
         meta.append((addr, rec.get("dex") or "unknown", created, unbiased,
-                     os.path.basename(args.ndjson), args.obs_end,
+                     os.path.basename(ndjson_path), obs_end,
                      len(cl), now))
         for c in cl:
-            candles.append((addr,) + c)
+            candles.append((addr,) + tuple(c))
     with con:
         con.executemany("""INSERT INTO pool_cohort(address, dex, created_at,
             unbiased, ohlcv_file, obs_end, candle_count, imported_at)
@@ -112,18 +118,42 @@ def cmd_import(args):
             VALUES(?,?,?,?,?,?,?)""", candles)
     n_unb = sum(1 for m in meta if m[3])
     print(f"imported {len(meta)} pools ({n_unb} unbiased), "
-          f"{len(candles)} candles from {args.ndjson}")
+          f"{len(candles)} candles from {ndjson_path}")
+    return len(meta), n_unb
 
 
-def cmd_build(args):
-    con = sqlite3.connect(args.registry)
+def build_missing(con, rebuild_file: str | None = None,
+                  rebuild_pool: str | None = None) -> None:
+    """Compute the feature grid + outcomes for pools not built yet.
+
+    With rebuild_file, every pool whose current ohlcv_file matches is
+    rebuilt even if it already has features (used after a D+9 re-read:
+    the re-read extends observation, so previously-censored outcomes
+    become observable and must be recomputed).
+    """
     ensure_schema(con)
-    pools = con.execute("""
-        SELECT c.address, c.created_at, c.obs_end, c.candle_count
-        FROM pool_cohort c
-        LEFT JOIN pool_features f ON f.address = c.address
-        WHERE f.address IS NULL AND c.candle_count > 0
-        ORDER BY c.created_at""").fetchall()
+    if rebuild_file:
+        pools = con.execute("""
+            SELECT c.address, c.created_at, c.obs_end, c.candle_count
+            FROM pool_cohort c
+            WHERE c.ohlcv_file = ? AND c.candle_count > 0
+            ORDER BY c.created_at""", (rebuild_file,)).fetchall()
+    elif rebuild_pool:
+        pools = con.execute("""
+            SELECT c.address, c.created_at, c.obs_end, c.candle_count
+            FROM pool_cohort c
+            WHERE c.address = ? AND c.candle_count > 0""", (rebuild_pool,)).fetchall()
+    else:
+        pools = con.execute("""
+            SELECT c.address, c.created_at, c.obs_end, c.candle_count
+            FROM pool_cohort c
+            LEFT JOIN pool_features f ON f.address = c.address
+            WHERE f.address IS NULL AND c.candle_count > 0
+            ORDER BY c.created_at""").fetchall()
+    _build_pools(con, pools)
+
+
+def _build_pools(con, pools):
     print(f"building features + outcomes for {len(pools)} pools "
           f"(grid: {len(GRID_HOURS)} ages)", flush=True)
     t0 = time.time()
@@ -190,6 +220,19 @@ def cmd_build(args):
           f"elapsed={int(time.time()-t0)}s")
 
 
+def cmd_import(args):
+    con = sqlite3.connect(args.registry)
+    import_ndjson(con, args.ndjson, args.obs_end, args.unbiased_from)
+
+
+def cmd_build(args):
+    con = sqlite3.connect(args.registry)
+    if args.rebuild_file:
+        build_missing(con, rebuild_file=args.rebuild_file)
+    else:
+        build_missing(con)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -207,6 +250,9 @@ def main():
 
     p = sub.add_parser("build")
     p.add_argument("--registry", default="/root/long-tail/data/registry.db")
+    p.add_argument("--rebuild-file",
+                   help="rebuild every pool whose ohlcv_file is this file "
+                        "(after a re-read that extended observation)")
     p.set_defaults(func=cmd_build)
 
     args = ap.parse_args()
