@@ -211,16 +211,16 @@ def publish_run(run_path, repo_root, note):
     def git(*a):
         return subprocess.run(["git", "-C", repo_root] + list(a), env=env,
                                capture_output=True, text=True)
-    dest_dir = os.path.join(repo_root, "docs", "forward", "runs")
-    os.makedirs(dest_dir, exist_ok=True)
-    dest = os.path.join(dest_dir, os.path.basename(run_path))
-    with open(run_path, "rb") as src, open(dest, "wb") as out:
-        out.write(src.read())
     r = git("pull", "--rebase")
     if r.returncode != 0:
         print("publish: git pull --rebase failed:", r.stderr.strip()[:200],
               flush=True)
         return False
+    dest_dir = os.path.join(repo_root, "docs", "forward", "runs")
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, os.path.basename(run_path))
+    with open(run_path, "rb") as src, open(dest, "wb") as out:
+        out.write(src.read())
     git("add", os.path.join("docs", "forward"))
     git("commit", "-m", note)
     r = git("push", "origin", "main")

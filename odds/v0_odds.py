@@ -37,23 +37,6 @@ def alive_at(candles, birth, age_s):
     return not features.dead_at(candles, birth, age_s)
 
 
-def reached_multiple(candles, multiple, until_age_s, birth):
-    """2x by age A, judged only on candles complete by age A.
-    Caller must ensure the pool has aged past until_age_s."""
-    hi = birth + until_age_s
-    complete = [c for c in candles if c[0] + 3600 <= hi and c[0] + 3600 > birth]
-    if not complete:
-        return None
-    first_open = complete[0][1]
-    if first_open <= 0:
-        return None
-    if any(c[2] >= multiple * first_open for c in complete):
-        return True
-    # the pool has aged past hi, so an early end of the candle series means
-    # it stopped trading without reaching the multiple
-    return False
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ohlcv", required=True,

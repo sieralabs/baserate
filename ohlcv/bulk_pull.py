@@ -55,7 +55,8 @@ MIN_OBS_DAYS_FULL = 8
 def select_pools(con, args, since: str, until: str) -> list:
     """Registry pools in range, minus already-fully-read ones."""
     rows = con.execute(
-        "SELECT p.address, p.dex, p.created_at FROM pools p "
+        "SELECT p.address, p.dex, p.created_at, c.obs_end, p.created_at "
+        "FROM pools p LEFT JOIN pool_cohort c ON c.address = p.address "
         "WHERE p.created_at >= ? AND p.created_at < ? "
         "ORDER BY p.created_at, p.address",
         (since, until)).fetchall()
@@ -64,16 +65,13 @@ def select_pools(con, args, since: str, until: str) -> list:
         dexes = set(args.dexes.split(","))
     selected = []
     by_dex = {}
-    for addr, dex, created in rows:
+    for addr, dex, created, obs_end, created2 in rows:
         if dexes is not None and dex not in dexes:
             continue
-        cov = con.execute(
-            "SELECT c.obs_end, c.created_at FROM pool_cohort c "
-            "WHERE c.address = ?", (addr,)).fetchone()
-        if cov:
+        if obs_end:
             obs_days = (calendar.timegm(time.strptime(
-                            cov[0], "%Y-%m-%dT%H:%M:%SZ")) - calendar.timegm(
-                time.strptime(cov[1], "%Y-%m-%dT%H:%M:%SZ"))) / 86400.0
+                            obs_end, "%Y-%m-%dT%H:%M:%SZ")) - calendar.timegm(
+                time.strptime(created, "%Y-%m-%dT%H:%M:%SZ"))) / 86400.0
             fully_read = obs_days >= MIN_OBS_DAYS_FULL
             if args.skip_existing or fully_read:
                 continue
@@ -132,8 +130,9 @@ def main():
 
     if args.day:
         since = args.day + "T00:00:00Z"
+        # UTC day boundary: timegm, never mktime (host-local)
         until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(
-            time.mktime(time.strptime(args.day, "%Y-%m-%d")) + 86400))
+            calendar.timegm(time.strptime(args.day, "%Y-%m-%d")) + 86400))
         if not args.dexes and not args.cap_per_dex:
             args.pumpfun_sample = args.pumpfun_sample  # default 5000
     else:

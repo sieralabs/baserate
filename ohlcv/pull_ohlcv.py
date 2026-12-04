@@ -181,7 +181,8 @@ def main():
         for rec in merged.values():
             f.write(json.dumps(rec, separators=(",", ":")) + "\n")
     os.rename(tmp, path)
-    os.remove(path + ".part")
+    if os.path.exists(path + ".part"):
+        os.remove(path + ".part")
     with open(done_path, "w") as f:
         json.dump(sorted(done), f)
 

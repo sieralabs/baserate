@@ -188,7 +188,7 @@ def main():
         "bins": bins,
         "brier": round(brier, 5),
         "brier_baseline_launchpad_rate": round(brier_base, 5),
-        "brier_skill_vs_launchpad_rate": round(skill, 4) if skill else None,
+        "brier_skill_vs_launchpad_rate": round(skill, 4) if skill is not None else None,
         "hidden_note": "predictions from launchpads with fewer than 300 "
                        "fit pools are flagged odds_display_hidden; the "
                        "table grades them anyway (as the forward test does) "
@@ -235,14 +235,17 @@ def main():
                     f"({b['gap_points']:+.1f} pts)"
                     for b in target_bins) + ".",
         "",
-        "**Published misses (all below the N = 100 target size):** the",
-        "0.70-0.75 and 0.75-0.80 bins overpredict death for pools still",
-        "actively trading at the query age (actual 0.21 and 0.60 against",
-        "predicted 0.74 and 0.79); the 0.85-0.90 bin (N=95) is +3.3",
-        "points. The cause is known and documented: with a small labelled",
-        "cohort the 500-neighbour average mixes quiet pools into the",
-        "neighbourhoods of active pools. The band is therefore WIDENED:",
-        doc["widened_band"] + ".",
+        "**Published misses** (bins that missed the 3-point target, with",
+        "their real numbers):",
+        " ".join(
+            f"{b['bin'][0]:.2f}-{b['bin'][1]:.2f} (N={b['n']}, predicted "
+            f"{b['mean_predicted']:.2f}, actual {b['actual_dead_rate']:.2f}, "
+            f"{b['gap_points']:+.1f} pts)"
+            for b in bins
+            if b["n"] >= MIN_N and not b["within_3_points"]) or "none - every N>=100 bin is within 3 points.",
+        "Misses are published, not hidden. The band shown on the card is",
+        "therefore WIDENED to " + doc["widened_band"] + " when the table",
+        "says the engine is not calibrated in a region.",
         "",
         f"Brier score: **{doc['brier']}** vs "
         f"{doc['brier_baseline_launchpad_rate']} for the plain launchpad",

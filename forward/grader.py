@@ -245,6 +245,10 @@ def publish(paths, note, repo_root):
     def git(*a):
         return subprocess.run(["git", "-C", repo_root] + list(a), env=env,
                                capture_output=True, text=True)
+    r = git("pull", "--rebase")
+    if r.returncode != 0:
+        print("publish: git pull --rebase failed:", r.stderr.strip()[:200])
+        return False
     dest_dir = os.path.join(repo_root, "docs", "forward", "grades")
     os.makedirs(dest_dir, exist_ok=True)
     staged = False
@@ -256,10 +260,6 @@ def publish(paths, note, repo_root):
             staged = True
     if not staged:
         return True  # already published, byte-identical
-    r = git("pull", "--rebase")
-    if r.returncode != 0:
-        print("publish: git pull --rebase failed:", r.stderr.strip()[:200])
-        return False
     git("add", os.path.join("docs", "forward", "grades"))
     r = git("commit", "-m", note)
     if r.returncode != 0:

@@ -38,6 +38,7 @@ The daily form (--day YYYY-MM-DD, run by baserate-registry-proof.timer at
 """
 
 import argparse
+import calendar
 import gzip
 import hashlib
 import io
@@ -128,8 +129,9 @@ def main():
 
     if args.day:
         since = args.day + "T00:00:00Z"
-        until = time.strftime("%Y-%m-%d", time.gmtime(
-            time.mktime(time.strptime(args.day, "%Y-%m-%d")) + 86400)) + "T00:00:00Z"
+        # UTC day boundary: timegm, never mktime (host-local)
+        until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(
+            calendar.timegm(time.strptime(args.day, "%Y-%m-%d")) + 86400))
         name = f"registry-day-{args.day}.csv.gz"
         scope = f"day {args.day}"
     elif args.full:

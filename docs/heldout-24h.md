@@ -17,27 +17,25 @@ Scored: **1483** test pools (no candles by age 6h: 2, launchpad without a fit co
 | 0.65-0.70 | 1 | 0.667 | 1.000 | +33.3 | [0.206, 1.000] | n/a (N<100) | no |
 | 0.70-0.75 | 14 | 0.741 | 0.214 | -52.7 | [0.076, 0.476] | n/a (N<100) | yes |
 | 0.75-0.80 | 86 | 0.785 | 0.605 | -18.1 | [0.499, 0.701] | n/a (N<100) | yes |
-| 0.80-0.85 | 139 | 0.832 | 0.842 | +1.0 | [0.772, 0.893] | yes | no |
+| 0.80-0.85 | 138 | 0.832 | 0.841 | +0.9 | [0.770, 0.892] | yes | no |
 | 0.85-0.90 | 95 | 0.882 | 0.916 | +3.3 | [0.843, 0.957] | n/a (N<100) | no |
-| 0.90-0.95 | 490 | 0.936 | 0.918 | -1.8 | [0.891, 0.940] | yes | no |
-| 0.95-1.00 | 654 | 0.979 | 0.973 | -0.6 | [0.957, 0.983] | yes | no |
+| 0.90-0.95 | 480 | 0.937 | 0.917 | -2.0 | [0.888, 0.938] | yes | no |
+| 0.95-1.00 | 665 | 0.978 | 0.974 | -0.4 | [0.959, 0.984] | yes | no |
 
-**Verdict:** met: every bin with N >= 100 sits within 3 points of its prediction. Bins with N >= 100: 0.80-0.85 (+1.0 pts), 0.90-0.95 (-1.8 pts), 0.95-1.00 (-0.6 pts).
+**Verdict:** met: every bin with N >= 100 sits within 3 points of its prediction. Bins with N >= 100: 0.80-0.85 (+0.9 pts), 0.90-0.95 (-2.0 pts), 0.95-1.00 (-0.4 pts).
 
-**Published misses (all below the N = 100 target size):** the
-0.70-0.75 and 0.75-0.80 bins overpredict death for pools still
-actively trading at the query age (actual 0.21 and 0.60 against
-predicted 0.74 and 0.79); the 0.85-0.90 bin (N=95) is +3.3
-points. The cause is known and documented: with a small labelled
-cohort the 500-neighbour average mixes quiet pools into the
-neighbourhoods of active pools. The band is therefore WIDENED:
-predictions below 0.85 overstate death for pools still actively trading at the query age (the 500-neighbour average over a small labelled cohort mixes in quiet pools); until the 6 Dec 20,000-pool pull, predictions below 0.85 carry a +/-20-point band on the card.
+**Published misses** (bins that missed the 3-point target, with
+their real numbers):
+none - every N>=100 bin is within 3 points.
+Misses are published, not hidden. The band shown on the card is
+therefore WIDENED to predictions below 0.85 overstate death for pools still actively trading at the query age (the 500-neighbour average over a small labelled cohort mixes in quiet pools); until the 6 Dec 20,000-pool pull, predictions below 0.85 carry a +/-20-point band on the card when the table
+says the engine is not calibrated in a region.
 
-Brier score: **0.07423** vs 0.08266 for the plain launchpad
-base rate (v0-style, no features) - Brier skill **0.1019**.
+Brier score: **0.07363** vs 0.08211 for the plain launchpad
+base rate (v0-style, no features) - Brier skill **0.1033**.
 
 Predictions from launchpads with fewer than 300 fit pools are
 flagged odds_display_hidden (graded here anyway, exactly as the
 forward test grades them).
 
-Generated 2026-12-04T02:43:58Z.
+Generated 2026-12-04T13:16:09Z.

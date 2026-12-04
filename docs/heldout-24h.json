@@ -98,7 +98,7 @@
     0.9
    ],
    "n": 95,
-   "mean_predicted": 0.8823,
+   "mean_predicted": 0.8824,
    "actual_dead_rate": 0.9158,
    "gap_points": 3.3,
    "actual_ci95": [
@@ -196,13 +196,13 @@
     0.8,
     0.85
    ],
-   "n": 139,
-   "mean_predicted": 0.8317,
-   "actual_dead_rate": 0.8417,
-   "gap_points": 1.0,
+   "n": 138,
+   "mean_predicted": 0.8316,
+   "actual_dead_rate": 0.8406,
+   "gap_points": 0.9,
    "actual_ci95": [
-    0.772,
-    0.8931
+    0.7704,
+    0.8923
    ],
    "within_3_points": true,
    "would_be_shown_on_card": false
@@ -213,7 +213,7 @@
     0.9
    ],
    "n": 95,
-   "mean_predicted": 0.8823,
+   "mean_predicted": 0.8824,
    "actual_dead_rate": 0.9158,
    "gap_points": 3.3,
    "actual_ci95": [
@@ -228,13 +228,13 @@
     0.9,
     0.95
    ],
-   "n": 490,
-   "mean_predicted": 0.9362,
-   "actual_dead_rate": 0.9184,
-   "gap_points": -1.8,
+   "n": 480,
+   "mean_predicted": 0.937,
+   "actual_dead_rate": 0.9167,
+   "gap_points": -2.0,
    "actual_ci95": [
-    0.8907,
-    0.9395
+    0.8885,
+    0.9382
    ],
    "within_3_points": true,
    "would_be_shown_on_card": false
@@ -244,21 +244,21 @@
     0.95,
     1.0
    ],
-   "n": 654,
-   "mean_predicted": 0.9787,
-   "actual_dead_rate": 0.9725,
-   "gap_points": -0.6,
+   "n": 665,
+   "mean_predicted": 0.9784,
+   "actual_dead_rate": 0.9744,
+   "gap_points": -0.4,
    "actual_ci95": [
-    0.9569,
-    0.9825
+    0.9594,
+    0.984
    ],
    "within_3_points": true,
    "would_be_shown_on_card": false
   }
  ],
- "brier": 0.07423,
- "brier_baseline_launchpad_rate": 0.08266,
- "brier_skill_vs_launchpad_rate": 0.1019,
+ "brier": 0.07363,
+ "brier_baseline_launchpad_rate": 0.08211,
+ "brier_skill_vs_launchpad_rate": 0.1033,
  "hidden_note": "predictions from launchpads with fewer than 300 fit pools are flagged odds_display_hidden; the table grades them anyway (as the forward test does) and marks which bins would be shown on a card",
- "generated_at": "2026-12-04T02:43:58Z"
+ "generated_at": "2026-12-04T13:16:09Z"
 }
