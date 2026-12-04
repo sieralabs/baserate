@@ -110,13 +110,16 @@ def grade_one(address, created_at, age_hours_s, outcomes, key, ring):
 def _grade_pass(run, pass_name, outcomes, key, ring, registry_db,
                 workers=4, log=print):
     """Grade one run for the given outcomes. Returns (n_graded, n_failed)."""
+    con_reg = sqlite3.connect(registry_db, timeout=120,
+                              check_same_thread=False)
     with open(run["json_path"]) as f:
         doc = json.load(f)
     preds = [p for p in doc.get("predictions", [])
              if p.get("address") and p.get("age_hours") is not None
              and p.get("created_at")]
     issue_ts = to_ts(run["issued_at"])
-    con = sqlite3.connect(run["db"], timeout=120)
+    con = sqlite3.connect(run["db"], timeout=120,
+                          check_same_thread=False)
     ensure_schema(con)
     already = {(a, o) for a, o in con.execute(
         "SELECT address, outcome FROM grades WHERE run_id=?",
@@ -139,7 +142,7 @@ def _grade_pass(run, pass_name, outcomes, key, ring, registry_db,
         res, err = grade_one(addr, p["created_at"], p["age_hours"] * HOUR,
                              outcomes, key, ring)
         with lock:
-            registry.log_calls(con, "forward-grader", 1)
+            registry.log_calls(con_reg, "forward-grader", 1)
             if err:
                 n_failed += 1
                 attempts = (prev[1] + 1) if prev else 1
@@ -174,6 +177,7 @@ def _grade_pass(run, pass_name, outcomes, key, ring, registry_db,
     with ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(work, todo))
     con.commit()
+    con_reg.close()
 
     # summary against predictions (calibration-style, per outcome)
     summary = {}
