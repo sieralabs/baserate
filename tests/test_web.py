@@ -532,6 +532,22 @@ class TestAPI(unittest.TestCase):
             self.fake.costly.clear()
             self.svc.budget = saved
 
+    def test_client_budget_rolls_over_at_utc_midnight(self):
+        day = service.ClientBudget(per_min=100, pools_per_day=1, builds_per_day=1)
+        self.assertEqual(day.allow("k", "p1"), (True, True))
+        self.assertEqual(day.allow("k", "p2"), (False, "day"))
+        tomorrow = time.gmtime(time.time() + 86400)
+        with mock.patch.object(service.time, "gmtime", lambda *a: tomorrow):
+            self.assertEqual(day.allow("k", "p2"), (True, True))
+        # a refused minute does not count against the day
+        tight = service.ClientBudget(per_min=1, pools_per_day=5, builds_per_day=2)
+        self.assertEqual(tight.allow("k", "p1"), (True, True))
+        self.assertEqual(tight.allow("k", "p1"), (False, "minute"))
+        self.assertEqual(tight._state["k"][3], 1)
+        payload, _ = service._refusal("day")
+        self.assertAlmostEqual(payload["retry_after_s"],
+                               86400 - time.time() % 86400, delta=3)
+
     def test_cohort_fallback_drops_successes_on_hidden_odds(self):
         saved = self.svc.engine().by_dex["pump-fun"]
         try:

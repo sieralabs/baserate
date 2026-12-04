@@ -123,9 +123,9 @@ class Handler(BaseHTTPRequestHandler):
             # every header line, in order: a proxy may add its own line
             # after the one the client sent, and only its hop is trusted
             lines = self.headers.get_all("X-Forwarded-For") or []
-            hops = [h.strip() for line in lines for h in line.split(",")]
-            if hops and hops[-1]:
-                return hops[-1]
+            last = lines[-1].rsplit(",", 1)[-1].strip() if lines else ""
+            if last:
+                return last
         return self.client_address[0]
 
     def _json(self, status, obj, extra=None):

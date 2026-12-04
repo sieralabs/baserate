@@ -129,8 +129,9 @@ whatever clients send:
   costs up to 2 calls a time once the 2-minute cache has lapsed: about 24
   calls an hour for a tab left visible.
 
-`fresh=1` (the Rescore button) rebuilds the card at the pool's current age
-but never bypasses the 120-second CoinGecko cache. A public deployment
+`fresh=1` (the Rescore button) rebuilds the card (at the pool's current
+age, or at the age the card was opened at) but never bypasses the
+120-second CoinGecko cache. A public deployment
 belongs behind a reverse proxy, since the standard-library server only
 times out idle reads (10 s), not slow clients; run it with
 `--trust-proxy` there, or every visitor shares the proxy's address and
@@ -273,9 +274,12 @@ or an offline snapshot chip) keeps that age through re-reads, Rescore and
 the shared link, and its age box does not tick. The chips follow the
 featured set every 5 minutes and stay as they are when a refresh fails; if
 the first read fails, it is retried every 30 seconds while the tab is
-visible, and the card opens once it succeeds. Screen readers hear the
-headline once per pool and per change, and every failure, from a
-dedicated live region. Buttons without something to act on are
+visible, and the landing card opens once a read brings pools. A replayed
+card labels its market data with the time it was read ("prices as of").
+The share image and "Show the API" carry the same instant and age as the
+card. Screen readers hear the headline once per pool and per change, and
+every failure of a request the visitor made, from a dedicated live
+region. Buttons without something to act on are
 disabled. HTML, JS and CSS are served
 `Cache-Control: no-cache`, so a deploy reaches returning visitors; fonts
 are immutable.

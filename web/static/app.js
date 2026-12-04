@@ -89,7 +89,13 @@
     }
   }
 
-  const curlFor = (addr) => `curl "${location.origin}/api/score?address=${addr}"`;
+  /* the instant a card describes: birth + the age it was scored at */
+  const described = (card) => card.pool.scored_at || card.pool.as_of || card.generated_at;
+
+  /* the API call behind the card, including an earlier age when one was asked for */
+  const apiPath = (addr) => `/api/score?address=${encodeURIComponent(addr)}` +
+    (state.age != null ? `&age=${encodeURIComponent(state.age)}` : '');
+  const curlFor = (addr) => `curl "${location.origin}${apiPath(addr)}"`;
 
   /* ---------- render ---------- */
   function metaLine(card) {
@@ -102,11 +108,14 @@
     const vol = money(p.vol_h24_usd);
     if (vol) bits.push(`${vol} 24h vol`);
     if (bits.length) {
-      const lag = Date.parse(card.generated_at) - Date.parse(p.market_as_of);
+      const read = Date.parse(p.market_as_of);
+      const stale = Date.parse(card.generated_at) - read > 10 * 60 * 1000;
+      /* a card replayed at an earlier age still shows today's market data */
+      const later = read - Date.parse(described(card)) > 10 * 60 * 1000;
       if (p.market_source === 'birth_snapshot') {
         bits.push(`at birth${p.market_as_of ? ` (${stamp(p.market_as_of, true)})` : ''}`);
-      } else if (lag > 10 * 60 * 1000) {
-        bits.push(`as of ${stamp(p.market_as_of)}`);
+      } else if (stale || later) {
+        bits.push(`prices as of ${stamp(p.market_as_of)}`);
       }
     }
     bits.push(`${p.address.slice(0, 4)}…${p.address.slice(-4)}`);
@@ -120,7 +129,7 @@
     $('#apibtn').disabled = !address;
     if (address) {
       $('#apicode').textContent = curlFor(address);
-      $('#apilink').href = `/api/score?address=${encodeURIComponent(address)}`;
+      $('#apilink').href = apiPath(address);
     } else {
       $('#apipop').hidden = true;
       $('#apibtn').setAttribute('aria-expanded', 'false');
@@ -228,9 +237,6 @@
     drawPrice(card);
     drawExit(card);
   }
-
-  /* the instant a card describes: birth + the age it was scored at */
-  const described = (card) => card.pool.scored_at || card.pool.as_of || card.generated_at;
 
   function announce(text) {
     if (text === state.said) return;
@@ -709,9 +715,8 @@
     state.featured = items;
     renderChips(items);
     /* nothing opened yet (a failed boot): the recovered set opens the card */
-    if (state.bootFailed && state.seq === 0 && !state.card) {
+    if (state.bootFailed && state.seq === 0 && !state.card && openFirst(items)) {
       state.bootFailed = false;
-      openFirst(items);
     }
     const live = items.filter((it) => it.pool.data !== 'cohort_snapshot').length;
     $('#pulse').classList.toggle('on', live > 0);
@@ -782,7 +787,7 @@
     g.fillStyle = '#9ba1aa';
     g.font = `400 22px ${TEXT}`;
     g.fillText(`${fmtAge(p.age_hours)} old · ${p.address.slice(0, 4)}…${p.address.slice(-4)} · ` +
-      `as of ${stamp(p.as_of || card.generated_at, true)}`, 64, 234);
+      `as of ${stamp(described(card), true)}`, 64, 234);
 
     const dead = (s.odds || {}).dead_next24h || {};
     if (dead.p != null) {
@@ -938,7 +943,9 @@
       return true;
     }
     state.age = null;
-    render(first);
+    /* the copy was read when the server read it, not now */
+    const readAt = Date.parse(first.pool.as_of) - state.skew;
+    render(first, isFinite(readAt) ? Math.min(readAt, Date.now()) : undefined);
     history.replaceState(null, '', cardUrl(first.pool.address));
     /* the featured copy can be minutes old: re-read it now */
     load(first.pool.address, { silent: true });
