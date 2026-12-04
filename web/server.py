@@ -56,10 +56,13 @@ class RateBook:
         with self._lock:
             if len(self._state) > self.MAX_KEYS:
                 # a bucket idle for a full refill period is full again:
-                # forgetting it changes nothing
+                # forgetting it changes nothing; if every bucket is busy,
+                # start over rather than rebuild on every request
                 refill = self.cap / self.rate
                 self._state = {k: v for k, v in self._state.items()
                                if now - v[1] < refill}
+                if len(self._state) > self.MAX_KEYS // 2:
+                    self._state = {}
             tokens, last = self._state.get(key, (self.cap, now))
             tokens = min(self.cap, tokens + (now - last) * self.rate)
             if tokens < 1.0:
@@ -117,9 +120,12 @@ class Handler(BaseHTTPRequestHandler):
         """The caller's address: the socket peer, or with --trust-proxy
         the address the proxy appended to X-Forwarded-For."""
         if self.trust_proxy:
-            hops = (self.headers.get("X-Forwarded-For") or "").split(",")
-            if hops[-1].strip():
-                return hops[-1].strip()
+            # every header line, in order: a proxy may add its own line
+            # after the one the client sent, and only its hop is trusted
+            lines = self.headers.get_all("X-Forwarded-For") or []
+            hops = [h.strip() for line in lines for h in line.split(",")]
+            if hops and hops[-1]:
+                return hops[-1]
         return self.client_address[0]
 
     def _json(self, status, obj, extra=None):
@@ -276,7 +282,9 @@ def main():
                          "past it every card falls back to cached data")
     ap.add_argument("--trust-proxy", action="store_true",
                     help="behind one reverse proxy: rate-limit by the last "
-                         "X-Forwarded-For address instead of the socket peer")
+                         "X-Forwarded-For address instead of the socket "
+                         "peer (never without the proxy: clients could "
+                         "then pick their own address)")
     args = ap.parse_args()
 
     t0 = time.time()

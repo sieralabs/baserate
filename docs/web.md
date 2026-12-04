@@ -8,6 +8,7 @@ standard library only, no build step.
 python3 web/server.py --port 3000
 # open http://127.0.0.1:3000/                  (opens on a live pool)
 #      http://127.0.0.1:3000/?pool=<address>   (any pool, shareable)
+#      http://127.0.0.1:3000/?pool=<address>&age=6   (that pool as it was at 6 hours)
 ```
 
 | flag | default | meaning |
@@ -18,7 +19,7 @@ python3 web/server.py --port 3000
 | `--cache-dir` | `web/cache` | on-disk CoinGecko cache (one JSON file per pool) |
 | `--key-file` | `/root/long-tail/coingecko-api-key` | CoinGecko key; without a readable key there are no live reads and the card serves the cohort snapshot |
 | `--max-calls-per-day` | `5000` | CoinGecko calls this server may make per UTC day; past it every card falls back to cached data |
-| `--trust-proxy` | off | behind one reverse proxy: rate-limit by the last `X-Forwarded-For` address instead of the socket peer |
+| `--trust-proxy` | off | behind one reverse proxy: rate-limit by the last `X-Forwarded-For` hop (across all header lines) instead of the socket peer. Never without the proxy: clients could then pick their own address |
 | `--no-warm` | off | serve at once and build the featured set in the background |
 
 Startup loads the engine (about 0.6 s for 6,225 labelled pools), binds the
@@ -120,10 +121,13 @@ whatever clients send:
   process;
 - each client address is charged once per card build that actually makes
   a call, right before the call goes out (cached builds are free, and a
-  call the server's own limiter skips is refunded): 10 such builds a
-  minute (HTTP 429 `rate_limited`), and 300 distinct pools a UTC day
-  (HTTP 429 `daily_limit`; pools already opened that day keep loading),
-  within 60 `/api/*` requests a minute.
+  call the server's own limiter skips is refunded in full): 10 such builds
+  a minute (HTTP 429 `rate_limited`), and per UTC day 600 such builds and
+  300 distinct pools (HTTP 429 `daily_limit`), within 60 `/api/*` requests
+  a minute. One client can therefore spend at most about 1,200 of the
+  5,000 daily calls. An open card re-reads itself every 5 minutes, which
+  costs up to 2 calls a time once the 2-minute cache has lapsed: about 24
+  calls an hour for a tab left visible.
 
 `fresh=1` (the Rescore button) rebuilds the card at the pool's current age
 but never bypasses the 120-second CoinGecko cache. A public deployment
@@ -155,7 +159,8 @@ clamped to the age its candles cover.
   "price_usd": 4.3e-06, "mcap_usd": null, "fdv_usd": 4300.34,
   "vol_h24_usd": 129372.3,
   "market_source": "live", "market_as_of": "2026-12-04T14:43:16Z",
-  "in_cohort": false, "data": "live", "as_of": "2026-12-04T14:43:17Z"
+  "in_cohort": false, "data": "live", "as_of": "2026-12-04T14:43:17Z",
+  "scored_at": "2026-12-04T14:43:17Z"
  },
  "score": {
   "age_hours": 6.721, "age_band": "6h", "launchpad": "pump-fun",
@@ -204,7 +209,9 @@ clamped to the age its candles cover.
 - `pool.data`: `live` (candles read within the last 2 minutes), `cached`
   (an older copy, because CoinGecko did not answer or the copy comes from
   the featured set) or `cohort_snapshot` (the cohort's stored pull).
-  `pool.as_of` is the instant those candles cover.
+  `pool.as_of` is when those candles were read (the end of the stored pull
+  for a snapshot); `pool.scored_at` is the instant the card describes,
+  birth + `age_hours`, which the card's "as of" stamp shows.
 - `pool.market_source`: `live`, `cached` or `birth_snapshot`;
   `pool.market_as_of` is when those values were read.
 - `path.life.points[].n_alive` is the count behind `alive`.
@@ -238,7 +245,7 @@ true when a rebuild was missed (the set is older than 30 minutes).
 | 409 | `no_birth` | the pool's creation time is unknown |
 | 409 | `history_truncated` | `age` is given and CoinGecko's latest 1,000 candles start after the pool's birth |
 | 429 | `rate_limited` | more than 60 API requests a minute, or more than 10 paid card builds a minute, from one address (`Retry-After: 60`) |
-| 429 | `daily_limit` | one address opened 300 distinct pools today (`Retry-After` = seconds to 00:00 UTC) |
+| 429 | `daily_limit` | one address used today's 600 paid builds or 300 distinct pools (`Retry-After` = seconds to 00:00 UTC) |
 | 500 | `internal` | an unexpected failure (logged with its trace) |
 | 503 | `pool_unavailable` | not in the registry, and CoinGecko did not answer for it (`Retry-After: 60`) |
 | 503 | `candles_unavailable` | no candles from CoinGecko and the pool is not in the cohort (`Retry-After: 60`) |
@@ -253,18 +260,23 @@ tokens (background `#141416`, text `#f3f5f8`, mint `#5eead4`, lavender
 Checked in headless Chrome at 320 px, 390 px and 1,440 px wide: no
 horizontal overflow, no text under 11 px.
 
-A card re-reads itself every 5 minutes while the tab is visible (its
-odds can only move when a 15-minute bucket closes), and at once when the
-tab comes back after longer than that (unless it is the offline cohort
-snapshot). A failed background refresh keeps the card on screen (after
-10 minutes of failures it is labelled "last read" and shows the age it
-was scored at), and a refresh never overwrites a pool the visitor opened
-meanwhile. Requests give up after 30 seconds; an answer whose body cannot
-be read counts as no answer. The chips follow the featured set every 5
-minutes, stay as they are when a refresh fails, and an offline snapshot
-chip opens its card at the age it was scored at. Screen readers hear the
-headline once per pool and per change, from a dedicated live region.
-Buttons without something to act on are disabled. HTML, JS and CSS are served
+A card re-reads itself every 5 minutes (counted from when the previous
+read was asked) while the tab is visible, and at once when the tab comes
+back after longer than that (unless it is the offline cohort snapshot);
+after a failed re-read it tries once a minute. A failed background
+refresh keeps the card on screen: once its last good read is more than
+10 minutes old it is labelled "last read" and shows the age it was scored
+at. A refresh never overwrites a pool the visitor opened meanwhile.
+Requests give up after 30 seconds; an answer whose body cannot be read
+counts as no answer. A card opened at an earlier age (`&age=` in its URL,
+or an offline snapshot chip) keeps that age through re-reads, Rescore and
+the shared link, and its age box does not tick. The chips follow the
+featured set every 5 minutes and stay as they are when a refresh fails; if
+the first read fails, it is retried every 30 seconds while the tab is
+visible, and the card opens once it succeeds. Screen readers hear the
+headline once per pool and per change, and every failure, from a
+dedicated live region. Buttons without something to act on are
+disabled. HTML, JS and CSS are served
 `Cache-Control: no-cache`, so a deploy reaches returning visitors; fonts
 are immutable.
 

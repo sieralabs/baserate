@@ -81,7 +81,7 @@ button { font: inherit; color: inherit; }
 .brand {
   display: inline-flex; align-items: center; gap: 8px;
   font-family: var(--disp); font-weight: 700; font-size: 17px;
-  letter-spacing: -0.01em; text-decoration: none;
+  letter-spacing: -0.01em; text-decoration: none; white-space: nowrap;
 }
 .brand-mark {
   display: inline-grid; place-items: center;
@@ -89,7 +89,7 @@ button { font: inherit; color: inherit; }
   background: var(--mint); color: #0c1216;
   font-family: var(--serif); font-size: 15px; font-weight: 400;
 }
-.top-right { display: flex; align-items: center; gap: 9px; font-size: 12.5px; }
+.top-right { display: flex; align-items: center; gap: 9px; font-size: 12.5px; min-width: 0; }
 .pulse {
   width: 7px; height: 7px; border-radius: 50%;
   background: var(--gold); box-shadow: 0 0 0 0 rgba(227, 184, 102, 0.5);
@@ -100,7 +100,10 @@ button { font: inherit; color: inherit; }
   70% { box-shadow: 0 0 0 9px rgba(94, 234, 212, 0); }
   100% { box-shadow: 0 0 0 0 rgba(94, 234, 212, 0); }
 }
-.top-status { color: var(--muted); font-variant-numeric: tabular-nums; }
+.top-status {
+  color: var(--muted); font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .top-link {
   color: var(--muted); text-decoration: none; margin-left: 6px;
   border-bottom: 1px solid var(--line);

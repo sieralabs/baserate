@@ -511,12 +511,19 @@ class TestAPI(unittest.TestCase):
             self.fake.costly.clear()                     # cached reads are free
             self.assertEqual(self.svc.card(a, fresh=True, client="1.2.3.4")[1], 200)
             self.assertEqual(self.svc.card(new, fresh=True, client="9.9.9.9")[1], 200)
-            # the daily cap counts distinct pools: re-reads are never refused for the day
-            day = service.ClientBudget(per_min=100, pools_per_day=2)
+            # per day: distinct pools, and paid builds of any pool
+            day = service.ClientBudget(per_min=100, pools_per_day=2,
+                                       builds_per_day=4)
             self.assertEqual([day.allow("k", p) for p in ("p1", "p2", "p1", "p3")],
-                             [True, True, True, "day"])
+                             [(True, True), (True, True), (True, False),
+                              (False, "day")])
+            self.assertEqual([day.allow("k", "p1") for _ in range(2)],
+                             [(True, False), (False, "day")])   # 4 builds
             self.fake.costly.add(a)
             self.svc.budget = service.ClientBudget(per_min=100, pools_per_day=0)
+            payload, status = self.svc.card(a, fresh=True, client="7.7.7.7")
+            self.assertEqual(payload["error"], "daily_limit")
+            self.svc.budget = service.ClientBudget(per_min=100, builds_per_day=0)
             payload, status = self.svc.card(a, fresh=True, client="7.7.7.7")
             self.assertEqual((status, payload["error"]), (429, "daily_limit"))
             self.assertGreater(payload["retry_after_s"], 0)
@@ -614,6 +621,10 @@ class TestAPI(unittest.TestCase):
         self.assertEqual(pool["data"], "cached")
         self.assertEqual(pool["as_of"], iso(self.stale_at))
         self.assertAlmostEqual(pool["age_hours"], 4.0, delta=0.1)   # 7h old, read at 4h
+        self.assertEqual(pool["scored_at"], pool["as_of"])
+        status, d = self.get_json(f"/api/score?address={addr('Live', 0)}&age=2")
+        created = calendar.timegm(time.strptime(d["pool"]["created_at"], ISO))
+        self.assertEqual(d["pool"]["scored_at"], iso(created + 2 * HOUR))
 
     def test_cohort_pool_without_live_candles_uses_its_stored_pull(self):
         a = addr("Pump", 3)
@@ -732,6 +743,20 @@ class TestAPI(unittest.TestCase):
         self.assertEqual((status, json.loads(body)["error"]), (429, "daily_limit"))
         self.assertGreater(int(h["retry-after"]), 0)
         self.assertEqual(int(h["retry-after"]), json.loads(body)["retry_after_s"])
+        con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.fake.costly.add(a)
+        saved = self.svc.budget
+        try:
+            self.svc.budget = service.ClientBudget(per_min=100, pools_per_day=0)
+            con.request("GET", f"/api/score?address={a}&fresh=1")
+            r = con.getresponse()
+            r.read()
+        finally:
+            self.fake.costly.discard(a)
+            self.svc.budget = saved
+            con.close()
+        self.assertEqual(len([v for k, v in r.getheaders()
+                              if k.lower() == "retry-after"]), 1)
 
     def test_trust_proxy_limits_by_forwarded_address(self):
         old_book, old_trust = server.Handler.book, server.Handler.trust_proxy
@@ -746,9 +771,23 @@ class TestAPI(unittest.TestCase):
                 con.close()
                 return r.status
             codes = [get("10.0.0.1"), get("10.0.0.1"), get("spoof, 10.0.0.2")]
+
+            def raw(lines):
+                with socket.create_connection(("127.0.0.1", self.port),
+                                              timeout=30) as sk:
+                    sk.sendall(b"GET /api/health HTTP/1.0\r\n" + b"".join(
+                        b"X-Forwarded-For: " + v + b"\r\n" for v in lines)
+                        + b"\r\n")
+                    reply = b""
+                    while chunk := sk.recv(65536):
+                        reply += chunk
+                return int(reply.split()[1])
+            # the client's own line first, the proxy's appended line last:
+            # a fresh spoofed value every time must not buy a fresh bucket
+            codes += [raw([b"rand-1", b"10.0.0.3"]), raw([b"rand-2", b"10.0.0.3"])]
         finally:
             server.Handler.book, server.Handler.trust_proxy = old_book, old_trust
-        self.assertEqual(codes, [200, 429, 200])
+        self.assertEqual(codes, [200, 429, 200, 200, 429])
 
     def test_rate_limit_answers_429(self):
         old = server.Handler.book
@@ -922,7 +961,9 @@ class TestLivePools(unittest.TestCase):
         self.assertIsNone(_rows({"data": []}))
         self.assertEqual(_rows({"data": {"attributes": {"ohlcv_list": []}}}), [])
         self.assertIsNone(_rows({"data": {"attributes": {"ohlcv_list": [
-            ["a", "b", "c", "d", "e", "f"], [1, 2, 3, 4, 5, float("nan")]]}}}))
+            ["a", "b", "c", "d", "e", "f"], [1, 2, 3, 4, 5, float("nan")],
+            [1, 2, 3, 4, 5, 10 ** 400]]}}}))
+        self.assertIsNone(live._num(10 ** 400))
         self.assertIsNone(LivePools._parse_pool({"data": {"attributes": []}}))
         lp = LivePools(self.key, self.tmp, ttl=60)
         then = time.time() - 600
@@ -958,18 +999,27 @@ class TestLivePools(unittest.TestCase):
             time.sleep(0.3 if NEW_POOL in url else 0)
             return {"data": {"attributes": {"ohlcv_list": rows}}}, 200
         lp2._fetch = slow_fetch
-        lp2._update(OFFLINE, candles=rows, candles_at=time.time())
         threads = [threading.Thread(target=lp2.candles, args=(NEW_POOL,))
                    for _ in range(5)]
         for t in threads:
             t.start()
         time.sleep(0.05)
         t0 = time.monotonic()
-        self.assertEqual(lp2.candles(OFFLINE)[0], rows)   # another pool: no wait
-        self.assertLess(time.monotonic() - t0, 0.1)
+        self.assertEqual(lp2.candles(OFFLINE)[0], rows)   # uncached, own call
+        self.assertLess(time.monotonic() - t0, 0.2)       # not behind the slow one
         for t in threads:
             t.join()
-        self.assertEqual(len(seen), 1)
+        self.assertEqual(len([u for u in seen if NEW_POOL in u]), 1)
+        self.assertEqual(lp2._flights, {})                # lock table drains
+
+        lp3 = LivePools(self.key, os.path.join(self.tmp, "c"))
+
+        def broken_fetch(url, key):
+            raise RuntimeError("boom")
+        lp3._fetch = broken_fetch
+        with self.assertRaises(RuntimeError):
+            lp3.candles(NEW_POOL)
+        self.assertEqual(lp3._flights, {})                # even after an exception
 
     def test_document_without_birth_is_remembered(self):
         lp = LivePools(self.key, self.tmp)
@@ -1052,9 +1102,32 @@ class TestLivePools(unittest.TestCase):
         lp.candles(OFFLINE, m2)
         self.assertEqual(m2.log, ["charge", "refund"])
         self.assertFalse(lp._load(OFFLINE).get("candles_failed_at"))  # not held against it
+        m3 = Meter()
+        lp.pool(OFFLINE, m3)                     # pool(): same rule
+        self.assertEqual(m3.log, ["charge", "refund"])
+        self.assertFalse(lp._load(OFFLINE).get("pool_failed_at"))
         lp.limiter = live.RateLimiter()
         with self.assertRaises(SpendRefused):
             lp.candles(ANCIENT, Meter(ok=False))
+
+    def test_skipped_call_refunds_the_client_in_full(self):
+        budget = service.ClientBudget(per_min=1, pools_per_day=1,
+                                      builds_per_day=1)
+        lp = LivePools(self.key, self.tmp)
+        lp.limiter = live.RateLimiter(per_minute=1, per_day=0)   # all skipped
+        meter = service._Meter(budget, "1.2.3.4", NEW_POOL)
+        lp.candles(NEW_POOL, meter)
+        self.assertFalse(meter.charged)
+        # token, build and pool slot all came back: the next pool is allowed
+        self.assertEqual(budget.allow("1.2.3.4", OFFLINE), (True, True))
+        lp.limiter = live.RateLimiter()
+        calls = self.counting_get(lp, {"/pools/": (
+            {"data": {"attributes": {"ohlcv_list": [[1, 2, 3, 4, 5, 6]]}}}, 200)})
+        sent = service._Meter(service.ClientBudget(per_min=5), "5.6.7.8", ANCIENT)
+        lp.candles(ANCIENT, sent)
+        sent.call_skipped()                      # a call went out: no refund
+        self.assertTrue(sent.charged)
+        self.assertEqual(len(calls), 1)
 
     def test_prune_drops_only_old_cache_files(self):
         lp = LivePools(self.key, self.tmp)

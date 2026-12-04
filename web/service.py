@@ -61,17 +61,19 @@ def parse_iso(s):
 
 class ClientBudget:
     """Per-client allowance for card builds that cost CoinGecko calls: a
-    token bucket of paid builds per minute, and a cap on the distinct
-    pools per UTC day (re-reading a pool already opened today is never
-    refused for the day), so no single client can spend the server's
-    daily budget. allow() returns True, "minute" or "day"."""
+    token bucket of paid builds per minute, and per UTC day at most
+    pools_per_day distinct pools and builds_per_day paid builds, so no
+    single client can spend the server's daily budget. A build the
+    server's limiter then skips is refunded in full, pool slot included.
+    allow() returns (True, new_pool) or (False, "minute" | "day")."""
 
-    MAX_KEYS = 50000
+    MAX_KEYS = 20000
 
-    def __init__(self, per_min=10, pools_per_day=300):
+    def __init__(self, per_min=10, pools_per_day=300, builds_per_day=600):
         self.rate = per_min / 60.0
         self.cap = float(per_min)
         self.pools_per_day = pools_per_day
+        self.builds_per_day = builds_per_day
         self._lock = threading.Lock()
         self._state = {}
         self._day = None
@@ -82,26 +84,33 @@ class ClientBudget:
             day = time.strftime("%Y-%m-%d", time.gmtime())
             if day != self._day or len(self._state) > self.MAX_KEYS:
                 self._day, self._state = day, {}
-            tokens, at, pools = self._state.get(key, (self.cap, now, set()))
+            tokens, at, pools, builds = self._state.get(
+                key, (self.cap, now, set(), 0))
             tokens = min(self.cap, tokens + (now - at) * self.rate)
             new_pool = address not in pools
-            if new_pool and len(pools) >= self.pools_per_day:
-                self._state[key] = (tokens, now, pools)
-                return "day"
+            if (builds >= self.builds_per_day
+                    or (new_pool and len(pools) >= self.pools_per_day)):
+                self._state[key] = (tokens, now, pools, builds)
+                return False, "day"
             if tokens < 1:
-                self._state[key] = (tokens, now, pools)
-                return "minute"
+                self._state[key] = (tokens, now, pools, builds)
+                return False, "minute"
             if new_pool:
                 pools.add(address)
-            self._state[key] = (tokens - 1, now, pools)
-            return True
+            self._state[key] = (tokens - 1, now, pools, builds + 1)
+            return True, new_pool
 
-    def refund(self, key):
+    def refund(self, key, address, new_pool):
         """Give back one paid build that made no call."""
         with self._lock:
             st = self._state.get(key)
-            if st:
-                self._state[key] = (min(self.cap, st[0] + 1), st[1], st[2])
+            if not st:
+                return
+            tokens, at, pools, builds = st
+            if new_pool:
+                pools.discard(address)
+            self._state[key] = (min(self.cap, tokens + 1), at, pools,
+                                max(0, builds - 1))
 
 
 class _Meter:
@@ -113,18 +122,19 @@ class _Meter:
         self.budget, self.client, self.address = budget, client, address
         self.charged = False
         self.sent = False
+        self.new_pool = False
 
     def before_call(self):
         if self.client is None or self.charged:
             return
-        verdict = self.budget.allow(self.client, self.address)
-        if verdict is not True:
-            raise SpendRefused(verdict)
-        self.charged = True
+        ok, info = self.budget.allow(self.client, self.address)
+        if not ok:
+            raise SpendRefused(info)
+        self.charged, self.new_pool = True, info
 
     def call_skipped(self):
         if self.charged and not self.sent:
-            self.budget.refund(self.client)
+            self.budget.refund(self.client, self.address, self.new_pool)
             self.charged = False
 
     def call_sent(self):
@@ -138,12 +148,12 @@ def _seconds_to_utc_midnight():
 def _refusal(why):
     if why == "day":
         return {"ok": False, "error": "daily_limit",
-                "detail": "this connection has opened its allowance of new "
-                          "pools for today; it resets at 00:00 UTC",
+                "detail": "this connection has used today's allowance of "
+                          "fresh cards; it resets at 00:00 UTC",
                 "retry_after_s": _seconds_to_utc_midnight()}, 429
     return {"ok": False, "error": "rate_limited",
-            "detail": "too many new pools from this connection; try again "
-                      "in a minute", "retry_after_s": 60}, 429
+            "detail": "too many fresh cards from this connection; try "
+                      "again in a minute", "retry_after_s": 60}, 429
 
 
 def _public(res):
@@ -252,6 +262,8 @@ class CardService:
 
     def _pool_block(self, address, name, launchpad, birth, age_s, market,
                     market_source, market_as_of, in_cohort, data, as_of):
+        """as_of: when the candles were read; scored_at: the instant the
+        card describes (birth + the age it was scored at)."""
         if isinstance(name, str):
             name = html.unescape(name)      # names arrive HTML-escaped (once)
         block = {
@@ -270,6 +282,7 @@ class CardService:
             "in_cohort": in_cohort,
             "data": data,
             "as_of": as_of,
+            "scored_at": iso(birth + age_s),
         })
         return block
 
@@ -476,7 +489,7 @@ class CardService:
                 "pool": self._pool_block(
                     p["address"], meta["name"], p["dex"], p["birth"], age_s,
                     meta, "birth_snapshot", meta.get("first_seen"), True,
-                    "cohort_snapshot", iso(p["birth"] + age_s)),
+                    "cohort_snapshot", iso(p["birth"] + p["obs_age"])),
                 "score": res,
                 "path": self._path(p["dex"], age_s, p["candles"],
                                    p["birth"]),

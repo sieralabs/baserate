@@ -117,9 +117,10 @@ class RateLimiter:
 
 def _num(v):
     try:
-        return float(v)
-    except (TypeError, ValueError):
+        x = float(v)
+    except (TypeError, ValueError, OverflowError):
         return None
+    return x if math.isfinite(x) else None
 
 
 def _row_ok(r):
@@ -128,7 +129,7 @@ def _row_ok(r):
         return False
     try:
         return all(math.isfinite(float(v)) for v in r[:6])
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
@@ -189,9 +190,10 @@ class LivePools:
 
     def _get(self, path, meter=None):
         """(document, HTTP status). Status 0 = asked, no answer (network
-        error); NOT_ASKED = no call went out (no key, budget, refused).
-        The meter is charged just before a call goes out and refunded when
-        the limiter then skips it; it may raise SpendRefused."""
+        error); NOT_ASKED = no call went out (no key, or the server's
+        limiter skipped it). The meter is charged just before a call goes
+        out and refunded when the limiter then skips it; a meter that
+        refuses to pay raises SpendRefused instead."""
         key = self._api_key()
         if not key:
             return None, NOT_ASKED

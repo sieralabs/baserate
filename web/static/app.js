@@ -9,9 +9,10 @@
   /* seq: id of the newest request allowed to paint the card; busy: a
      user-started load is in flight (the background refresh waits) */
   const state = { address: null, card: null, tick: null, seq: 0, busy: false, skew: 0,
-    silentSeq: 0, silentBusy: false, readAt: 0, featured: [], said: '', featuredRetry: null };
+    silentSeq: 0, silentBusy: false, readAt: 0, featured: [], said: '', featuredRetry: null,
+    featuredStale: false, bootFailed: false, age: null };                                 /* age: an earlier age the visitor asked for */
   const TIMEOUT_MS = 30000;                      /* the server answers within ~20 s */
-  const REREAD_MS = 5 * 60000;                   /* odds move only when a 15-minute bucket closes */
+  const REREAD_MS = 5 * 60000;
   const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -79,7 +80,7 @@
       if (isFinite(served)) state.skew = served - Date.now();   /* the server's clock, now */
       try {
         const body = await r.json();
-        return body && typeof body === 'object' ? [r.status, body] : [0, null];
+        return body && typeof body === 'object' && !Array.isArray(body) ? [r.status, body] : [0, null];
       } catch (_) {
         return [0, null];
       }
@@ -127,10 +128,10 @@
     }
   }
 
-  function render(card) {
+  function render(card, askedAt = Date.now()) {
     state.card = card;
     state.address = card.pool.address;
-    state.readAt = Date.now();
+    state.readAt = askedAt;                        /* re-reads count from when this one was asked */
     const p = card.pool;
     const s = card.score || {};
     const odds = s.odds || {};
@@ -143,18 +144,20 @@
     $('#meta').textContent = metaLine(card);
     $('.age-lab').hidden = false;
 
-    /* the age ticks only on a live read; any copy shows the age it was scored at */
+    /* the age ticks only on a live read at the pool's current age; any
+       copy, or an earlier age asked for, shows the age it was scored at */
     const born = Date.parse(p.created_at);
+    const ticking = p.data === 'live' && state.age == null;
     const showAge = () => {
-      const h = p.data === 'live' ? (now() - born) / 3.6e6 : p.age_hours;
+      const h = ticking ? (now() - born) / 3.6e6 : p.age_hours;
       $('#age').textContent = fmtAge(Math.max(0, h));
     };
     showAge();
     clearInterval(state.tick);
-    if (p.data === 'live') state.tick = setInterval(showAge, 1000);
+    if (ticking) state.tick = setInterval(showAge, 1000);
 
     const label = { live: 'live', cached: 'cached copy', cohort_snapshot: 'cohort snapshot' }[p.data] || p.data;
-    $('#asof').textContent = `${label} · as of ${stamp(p.as_of || card.generated_at)}`;
+    $('#asof').textContent = `${label} · as of ${stamp(described(card))}`;
     setActions(p.address);
     fillProvenance(card);
     markChip(p.address);
@@ -225,6 +228,9 @@
     drawPrice(card);
     drawExit(card);
   }
+
+  /* the instant a card describes: birth + the age it was scored at */
+  const described = (card) => card.pool.scored_at || card.pool.as_of || card.generated_at;
 
   function announce(text) {
     if (text === state.said) return;
@@ -492,10 +498,11 @@
       box.hidden = true;
       return;
     }
-    const a = blk.entry_hour;
+    const a = Number(blk.entry_hour);
     const pad = esc(card.pool.launchpad);
     const ex = blk.exit;
-    const head = `<p class="exit-lab">Exit check: the next ${ex ? ex.horizon_h : 24} hours</p>`;
+    const horizon = ex ? Number(ex.horizon_h) : 24;
+    const head = `<p class="exit-lab">Exit check: the next ${horizon} hours</p>`;
     box.hidden = false;
     if (blk.query_traded === false) {
       box.innerHTML = `${head}<p class="exit-note">This pool printed no trade between ${a - 1}h and ${a}h old. ` +
@@ -510,7 +517,7 @@
         'with a full day of candles after it (20 are needed), so no exit numbers are shown.</p>';
       return;
     }
-    const n = blk.n_entry;
+    const n = Number(blk.n_entry);
     const small = n < 100;
     const cell = (value, label) => small
       ? `<div class="exit-cell"><b>${value}</b><span>of ${n} · ${label}</span></div>`
@@ -518,12 +525,12 @@
     const share = (v) => pct(v, v > 0 && v < 0.1 ? 1 : 0);
     box.innerHTML = `${head}
   <div class="exit-grid">
-    ${cell(small ? ex.n_trading : share(ex.share_trading), 'traded again')}
-    ${cell(small ? n - ex.n_trading : share(1 - ex.share_trading), 'no trade since')}
-    ${cell(small ? ex.n_below_50pct : share(ex.share_below_50pct), 'last price under half the entry')}
+    ${cell(small ? Number(ex.n_trading) : share(ex.share_trading), 'traded again')}
+    ${cell(small ? n - Number(ex.n_trading) : share(1 - ex.share_trading), 'no trade since')}
+    ${cell(small ? Number(ex.n_below_50pct) : share(ex.share_below_50pct), 'last price under half the entry')}
   </div>
   <p class="exit-note">Of the <b>${count(n)}</b> labelled ${pad} pools that traded between ${a - 1}h and
-    ${a}h old, like this one, ${count(ex.n_trading)} traded again in the next ${ex.horizon_h} hours.
+    ${a}h old, like this one, ${count(ex.n_trading)} traded again in the next ${horizon} hours.
     A pool that stops trading keeps its last print: the price on screen is the last trade, not a bid.</p>`;
   }
 
@@ -557,14 +564,18 @@
     $('#big').className = 'big is-hidden';
     $('#big').textContent = '—';
     $('#verdict').innerHTML = `<b>${esc(title)}</b> ${esc(detail || '')}`;
+    state.said = '';                           /* a failure is always announced */
     announce(title);
     $('#ci').textContent = '';
     clearPanels();
     const addr = ADDRESS_RE.test(state.address || '') ? state.address : null;
     setActions(addr);
     markChip(null);
-    history.replaceState(null, '', addr ? `?pool=${addr}` : location.pathname);
+    history.replaceState(null, '', addr ? cardUrl(addr) : location.pathname);
   }
+
+  /* the card's own URL: the pool, and the earlier age when one was asked for */
+  const cardUrl = (addr) => `?pool=${addr}${state.age != null ? `&age=${state.age}` : ''}`;
 
   function skeleton() {
     $('#card').setAttribute('aria-busy', 'true');
@@ -578,6 +589,7 @@
       state.seq += 1;                         /* anything in flight loses the card */
       state.busy = false;
       state.address = ADDRESS_RE.test(clean) ? clean : null;
+      state.age = opts.age != null && isFinite(opts.age) && opts.age >= 0 ? Number(opts.age) : null;
     }
     if (!ADDRESS_RE.test(clean)) {
       if (!opts.silent) fail(...ERROR_COPY.bad_address);
@@ -593,7 +605,9 @@
       skeleton();
     }
     const fresh = opts.fresh ? '&fresh=1' : '';
-    const age = opts.age != null ? `&age=${encodeURIComponent(opts.age)}` : '';
+    /* re-reads and Rescore keep the age the visitor asked for */
+    const age = state.age != null ? `&age=${encodeURIComponent(state.age)}` : '';
+    const askedAt = Date.now();
     let status = 0;
     let body = null;
     try {
@@ -608,21 +622,21 @@
       if (silentSeq !== state.silentSeq || state.busy || !state.card ||
           state.card.pool.address !== clean) return;
       if (status === 200 && body && body.ok) {
-        render(body);
+        render(body, askedAt);
       } else if (Date.now() - state.readAt > 2 * REREAD_MS) {
         /* re-reads keep failing: stop presenting the card as live, and
            show the age it was scored at, like the stamp beside it */
         const p = state.card.pool;
         clearInterval(state.tick);
         $('#age').textContent = fmtAge(p.age_hours);
-        $('#asof').textContent = `last read · as of ${stamp(p.as_of || state.card.generated_at)}`;
+        $('#asof').textContent = `last read · as of ${stamp(described(state.card))}`;
       }
       return;
     }
     state.busy = false;
     if (status === 200 && body && body.ok) {
-      render(body);
-      history.replaceState(null, '', `?pool=${clean}`);
+      render(body, askedAt);
+      history.replaceState(null, '', cardUrl(clean));
       return;
     }
     if (status === 0) {
@@ -681,17 +695,24 @@
     if (!reachable && $('#chips').children.length) return [items, answered];
     if (!reachable) {
       $('#pulse').classList.remove('on');
-      $('#status').textContent = 'live pools unavailable';
+      $('#status').textContent = 'pools offline';
       if (!state.featuredRetry) {              /* one retry pending at a time */
         state.featuredRetry = setTimeout(() => {
           state.featuredRetry = null;
-          if (!$('#chips').children.length) refreshFeatured();
+          if ($('#chips').children.length) return;
+          if (document.visibilityState === 'visible') refreshFeatured();
+          else state.featuredStale = true;     /* retried when the tab comes back */
         }, 30000);
       }
       return [items, answered];
     }
     state.featured = items;
     renderChips(items);
+    /* nothing opened yet (a failed boot): the recovered set opens the card */
+    if (state.bootFailed && state.seq === 0 && !state.card) {
+      state.bootFailed = false;
+      openFirst(items);
+    }
     const live = items.filter((it) => it.pool.data !== 'cohort_snapshot').length;
     $('#pulse').classList.toggle('on', live > 0);
     $('#status').textContent = live ? plural(live, 'live pool', 'live pools')
@@ -858,7 +879,7 @@
   });
 
   $('#rescore').addEventListener('click', () => {
-    if (state.address) load(state.address, { fresh: true });
+    if (state.address) load(state.address, { fresh: true, age: state.age });
   });
 
   $('#share').addEventListener('click', share);
@@ -872,9 +893,9 @@
 
   $('#apicopy').addEventListener('click', copyCurl);
 
-  /* keep a card honest: re-read it every 5 minutes while visible (its
-     odds can only move when a 15-minute bucket closes), unless it is the
-     offline cohort snapshot */
+  /* keep a card honest: re-read it every 5 minutes while visible, unless
+     it is the offline cohort snapshot; after a failed re-read, once a
+     minute until one succeeds */
   setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (!state.card || state.card.pool.data === 'cohort_snapshot') return;
@@ -883,8 +904,12 @@
 
   /* back on the tab after a while: re-read at once instead of waiting */
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || !state.card) return;
-    if (state.card.pool.data === 'cohort_snapshot') return;
+    if (document.visibilityState !== 'visible') return;
+    if (state.featuredStale) {
+      state.featuredStale = false;
+      refreshFeatured();
+    }
+    if (!state.card || state.card.pool.data === 'cohort_snapshot') return;
     if (Date.now() - state.readAt > REREAD_MS) load(state.address, { silent: true });
   });
 
@@ -904,25 +929,38 @@
     }, 180);
   });
 
+  function openFirst(items) {
+    const first = items[0];
+    if (!first) return false;
+    if (first.pool.data === 'cohort_snapshot') {
+      /* an offline snapshot opens at the age it was scored at, like its chip */
+      load(first.pool.address, { age: first.pool.age_hours });
+      return true;
+    }
+    state.age = null;
+    render(first);
+    history.replaceState(null, '', cardUrl(first.pool.address));
+    /* the featured copy can be minutes old: re-read it now */
+    load(first.pool.address, { silent: true });
+    return true;
+  }
+
   async function boot() {
     setActions(null);
-    const wanted = new URLSearchParams(location.search).get('pool');
+    const params = new URLSearchParams(location.search);
+    const wanted = params.get('pool');
     if (wanted) {
-      /* a shared link opens its pool at once; the chips load alongside */
+      /* a shared link opens its pool (at its age, if it names one) at once;
+         the chips load alongside */
       refreshFeatured();
-      load(wanted);
+      const age = params.get('age');
+      load(wanted, age != null && age !== '' ? { age: Number(age) } : {});
       return;
     }
     const [items, answered] = await refreshFeatured();
-    if (state.seq > 0) return;                 /* the visitor already opened a pool */
-    if (items.length) {
-      const first = items[0];
-      render(first);
-      history.replaceState(null, '', `?pool=${first.pool.address}`);
-      /* the featured copy can be minutes old: re-read it now */
-      if (first.pool.data !== 'cohort_snapshot') load(first.pool.address, { silent: true });
-      return;
-    }
+    if (state.seq > 0 || state.card) return;   /* the visitor (or a recovery) opened a pool */
+    if (openFirst(items)) return;
+    state.bootFailed = true;                   /* a later featured read opens the card */
     fail(answered ? 'No live card right now.' : 'The API is not answering.',
       answered ? 'The featured set could not be loaded. Paste a pool address above, or reload in a minute.'
         : 'Reload the page in a minute.');

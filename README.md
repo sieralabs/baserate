@@ -176,8 +176,8 @@ behind every number (`GET /api/score?address=<pool>`). Live pools are read
 from CoinGecko through a 2-minute on-disk cache and one `pools/multi` call
 covers the featured pools: a demo costs a handful of calls per pool on top
 of about 700 a day for the background featured refresh, and a daily cap
-plus per-client limits bound the spend (`--trust-proxy` behind a reverse
-proxy). Mobile first, standard library only, no build step. Reference:
+plus per-client limits bound the spend (behind a reverse proxy, run it
+with `--trust-proxy`; never without one). Mobile first, standard library only, no build step. Reference:
 docs/web.md.
 
 ## Running
