@@ -65,7 +65,14 @@ trades-in-range pulls, not yet in the cohort).
 4. ties broken by pool address - fully deterministic.
 
 Candidates must be **observable at the query age** (their candle data
-extends past age A); the query pool itself is excluded.
+extends past age A); the query pool itself is excluded. Neighbours are
+selected **per outcome**: for each horizon the K nearest are taken among
+candidates observable at **A + horizon**, so a censored candidate never
+takes a neighbour slot a fully observable candidate could have filled,
+and every outcome's denominator is a full K of observable neighbours.
+(The distance ordering is shared - percentile ranks are computed once
+over all A-observable candidates - so a per-horizon subset keeps the
+same nearest pools a fresh K-search on it would return.)
 
 ## Outcomes
 
@@ -78,9 +85,10 @@ extends past age A); the query pool itself is excluded.
 
 **Censoring is honest.** An outcome is graded only on neighbours whose
 horizon is fully observable. On the 27 Nov cohort (candles pulled ~6.1
-days after birth) the three 7-day horizons are censored for every pool,
-so the engine reports "insufficient data" for them - the 6 Dec 20,000
-pool pull fills them in. Nothing is extrapolated.
+days after birth) the 7-day horizons were censored for most pools; the
+daily D+9 pull (each birth day read once at age >= 8 days, from 5 Dec)
+extends observation and fills the 7-day horizons in as it goes. Nothing
+is extrapolated.
 
 ## Cohort test (27 Nov, 100 held-out pools, age 6h)
 
