@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Build the labelled cohort in the registry DB: candles, features, outcomes.
+
+Two idempotent commands:
+
+  import  read an OHLCV NDJSON file (one line per pool, see
+          ohlcv/pull_ohlcv.py) into the registry DB: raw candles plus
+          per-pool cohort metadata (launchpad, birth, observation end).
+  build   compute the point-in-time feature grid and the birth-anchored
+          outcomes for every cohort pool not built yet.
+
+New tables (added to the birth registry, never touching Day-1 tables):
+  ohlcv_candles  raw hourly candles, one row per pool-hour
+  pool_cohort    one row per labelled pool: launchpad, birth, observation
+                 end (pull completion), survivorship stratum flag
+  pool_features  feature vector at a fixed grid of ages (hours): 1..24,
+                 then 30,36,42,48,60,72,84,96,108,120,132,144,156,168
+  pool_outcomes  birth-anchored outcomes (dead@24h/48h/7d, 2x@24h,
+                 2x/5x@7d) with an observable flag; unobservable horizons
+                 are stored as observable=0 and value=NULL - never guessed.
+
+The engine (engine/lookalike.py) recomputes features at arbitrary query
+ages from ohlcv_candles; the stored grid is what tests verify against.
+"""
+
+import argparse
+import calendar
+import json
+import os
+import sqlite3
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import features
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS ohlcv_candles(
+  pool_address TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  open REAL, high REAL, low REAL, close REAL, volume REAL,
+  PRIMARY KEY(pool_address, ts));
+CREATE TABLE IF NOT EXISTS pool_cohort(
+  address TEXT PRIMARY KEY,
+  dex TEXT, created_at TEXT NOT NULL,
+  unbiased INTEGER NOT NULL DEFAULT 0,
+  ohlcv_file TEXT, obs_end TEXT NOT NULL,
+  candle_count INTEGER, imported_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pool_features(
+  address TEXT NOT NULL,
+  age_hours REAL NOT NULL,
+  cum_volume_usd REAL, vol_last_1h REAL, vol_last_6h REAL,
+  price_multiple REAL, drawdown REAL, traded_hours INTEGER,
+  PRIMARY KEY(address, age_hours));
+CREATE TABLE IF NOT EXISTS pool_outcomes(
+  address TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  value INTEGER, observable INTEGER NOT NULL,
+  PRIMARY KEY(address, outcome));
+"""
+
+GRID_HOURS = list(range(1, 25)) + [30, 36, 42, 48, 60, 72, 84, 96,
+                                   108, 120, 132, 144, 156, 168]
+OUTCOMES = [
+    # (name, kind, age_hours)
+    ("dead_24h", "dead", 24),
+    ("dead_48h", "dead", 48),
+    ("dead_7d", "dead", 168),
+    ("reached_2x_24h", "mult", 24, 2.0),
+    ("reached_2x_7d", "mult", 168, 2.0),
+    ("reached_5x_7d", "mult", 168, 5.0),
+]
+
+
+def to_ts(iso):
+    return calendar.timegm(time.strptime(iso, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def ensure_schema(con):
+    con.executescript(SCHEMA)
+
+
+def cmd_import(args):
+    with open(args.ndjson) as f:
+        recs = [json.loads(line) for line in f if line.strip()]
+    con = sqlite3.connect(args.registry)
+    ensure_schema(con)
+    ub_cutoff = to_ts(args.unbiased_from)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    candles, meta = [], []
+    for rec in recs:
+        addr = rec["address"]
+        created = rec["created_at"]
+        unbiased = 1 if to_ts(created) >= ub_cutoff else 0
+        cl = features.parse_candles(rec["candles"])
+        meta.append((addr, rec.get("dex") or "unknown", created, unbiased,
+                     os.path.basename(args.ndjson), args.obs_end,
+                     len(cl), now))
+        for c in cl:
+            candles.append((addr,) + c)
+    with con:
+        con.executemany("""INSERT INTO pool_cohort(address, dex, created_at,
+            unbiased, ohlcv_file, obs_end, candle_count, imported_at)
+            VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(address) DO UPDATE SET dex=excluded.dex,
+              created_at=excluded.created_at, unbiased=excluded.unbiased,
+              ohlcv_file=excluded.ohlcv_file, obs_end=excluded.obs_end,
+              candle_count=excluded.candle_count""",
+            meta)
+        con.executemany("""INSERT OR REPLACE INTO ohlcv_candles
+            (pool_address, ts, open, high, low, close, volume)
+            VALUES(?,?,?,?,?,?,?)""", candles)
+    n_unb = sum(1 for m in meta if m[3])
+    print(f"imported {len(meta)} pools ({n_unb} unbiased), "
+          f"{len(candles)} candles from {args.ndjson}")
+
+
+def cmd_build(args):
+    con = sqlite3.connect(args.registry)
+    ensure_schema(con)
+    pools = con.execute("""
+        SELECT c.address, c.created_at, c.obs_end, c.candle_count
+        FROM pool_cohort c
+        LEFT JOIN pool_features f ON f.address = c.address
+        WHERE f.address IS NULL AND c.candle_count > 0
+        ORDER BY c.created_at""").fetchall()
+    print(f"building features + outcomes for {len(pools)} pools "
+          f"(grid: {len(GRID_HOURS)} ages)", flush=True)
+    t0 = time.time()
+    feat_rows, out_rows = [], []
+    for i, (addr, created, obs_end, _) in enumerate(pools):
+        birth = to_ts(created)
+        obs_age = to_ts(obs_end) - birth
+        candles = con.execute(
+            "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
+            "WHERE pool_address=? ORDER BY ts", (addr,)).fetchall()
+        for h in GRID_HOURS:
+            age_s = h * features.HOUR
+            if age_s > obs_age:
+                break
+            fv = features.features_at(candles, birth, age_s)
+            if fv is None:
+                continue
+            feat_rows.append((addr, h, fv["cum_volume_usd"], fv["vol_last_1h"],
+                              fv["vol_last_6h"], fv["price_multiple"],
+                              fv["drawdown"], fv["traded_hours"]))
+        for oc in OUTCOMES:
+            name, kind, age_h = oc[0], oc[1], oc[2]
+            age_s = age_h * features.HOUR
+            if age_s > obs_age:
+                out_rows.append((addr, name, None, 0))
+                continue
+            if kind == "dead":
+                v = features.dead_at(candles, birth, age_s)
+                out_rows.append((addr, name, 1 if v else 0, 1))
+            else:
+                mult = oc[3]
+                v = features.reached_multiple(candles, birth, 0, mult, age_s)
+                if v is None:
+                    out_rows.append((addr, name, None, 0))
+                else:
+                    out_rows.append((addr, name, 1 if v else 0, 1))
+        if (i + 1) % 500 == 0:
+            with con:
+                con.executemany("INSERT OR REPLACE INTO pool_features "
+                    "(address, age_hours, cum_volume_usd, vol_last_1h, "
+                    "vol_last_6h, price_multiple, drawdown, traded_hours) "
+                    "VALUES(?,?,?,?,?,?,?,?)", feat_rows)
+                con.executemany("INSERT OR REPLACE INTO pool_outcomes "
+                    "(address, outcome, value, observable) VALUES(?,?,?,?)",
+                    out_rows)
+            feat_rows, out_rows = [], []
+            print(f"  {i+1}/{len(pools)} elapsed={int(time.time()-t0)}s",
+                  flush=True)
+    if feat_rows or out_rows:
+        with con:
+            con.executemany("INSERT OR REPLACE INTO pool_features "
+                "(address, age_hours, cum_volume_usd, vol_last_1h, "
+                "vol_last_6h, price_multiple, drawdown, traded_hours) "
+                "VALUES(?,?,?,?,?,?,?,?)", feat_rows)
+            con.executemany("INSERT OR REPLACE INTO pool_outcomes "
+                "(address, outcome, value, observable) VALUES(?,?,?,?)",
+                out_rows)
+    n_f = con.execute("SELECT COUNT(*) FROM pool_features").fetchone()[0]
+    n_o = con.execute("SELECT COUNT(*) FROM pool_outcomes").fetchone()[0]
+    n_obs = con.execute(
+        "SELECT COUNT(*) FROM pool_outcomes WHERE observable=1").fetchone()[0]
+    print(f"BUILD-DONE pools={len(pools)} feature_rows={n_f} "
+          f"outcome_rows={n_o} observable_outcomes={n_obs} "
+          f"elapsed={int(time.time()-t0)}s")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("import")
+    p.add_argument("--ndjson", required=True)
+    p.add_argument("--registry", default="/root/long-tail/data/registry.db")
+    p.add_argument("--obs-end", required=True,
+                   help="ISO instant the OHLCV pull completed; candles "
+                        "cannot be trusted beyond it")
+    p.add_argument("--unbiased-from", default="2026-11-27T18:00:00Z",
+                   help="births at/after this instant were still younger "
+                        "than 7 days at capture time (survivorship-free)")
+    p.set_defaults(func=cmd_import)
+
+    p = sub.add_parser("build")
+    p.add_argument("--registry", default="/root/long-tail/data/registry.db")
+    p.set_defaults(func=cmd_build)
+
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
