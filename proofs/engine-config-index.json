@@ -1,0 +1,9 @@
+[
+ {
+  "config": "proofs/engine-config-v1.json",
+  "sha256": "9bb85690ae93fc09f4a0f662a9a2360da95815bf210e6565d9094855734196d1",
+  "memo": "baserate:engine:v1:9bb85690ae93fc09f4a0f662a9a2360da95815bf210e6565d9094855734196d1",
+  "signature": "3Dp6w5cX45R3vSeFCaDUFfrTQdNgjAZgLWKeiDzJ8dQ14aV2tbqrGQkzgFVoDhSHNTwkukS98xUSGnDMs4s1g6At",
+  "committed_at": "2026-12-04T11:14:49Z"
+ }
+]

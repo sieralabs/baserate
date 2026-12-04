@@ -20,12 +20,34 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import registry
+import cgapi
 from sweep_e2b import RateLimiter, extract_record, http_get_json, megafilter_url
 import calendar
 
 WINDOW_SEC = 300
 OVERLAP_SEC = 60
 MAX_AGE_HOURS = 168.0
+
+
+def enrich_new(con, new_addresses, key, limiter, network="solana"):
+    """Birth enrichment: one pools/multi call per 50 new pools. The megafilter
+    row does not carry launchpad_details / fees / lock / net buy volume; the
+    multi response does, so every birth snapshot keeps them."""
+    applied = 0
+    for i in range(0, len(new_addresses), cgapi.MULTI_BATCH):
+        batch = new_addresses[i:i + cgapi.MULTI_BATCH]
+        attrs, code = cgapi.pools_multi(network, batch, key, limiter,
+                                       http_get_json=http_get_json)
+        registry.log_calls(con, "daemon-multi", 1)
+        if code == 200:
+            applied += registry.enrich_launchpad(con, attrs)
+        else:
+            log_line(f"multi enrich failed code={code} for {len(batch)} pools")
+    return applied
+
+
+def log_line(msg):
+    print(time.strftime("%Y-%m-%dT%H:%M:%SZ") + " " + msg, flush=True)
 
 
 def sweep_window(ws: int, we: int, key: str, limiter: RateLimiter,
@@ -86,12 +108,15 @@ def sweep_window(ws: int, we: int, key: str, limiter: RateLimiter,
 
 def do_window(con, ws, we, key, limiter, source="daemon") -> dict:
     recs, pages, errors = sweep_window(ws, we, key, limiter)
-    new = registry.import_records(con, recs)
-    registry.log_window(con, ws, len(recs), new, source, pages,
+    new_addrs = registry.import_records(con, recs)
+    registry.log_window(con, ws, len(recs), len(new_addrs), source, pages,
                         "ok" if not errors else f"error:{errors}")
     registry.log_calls(con, source, pages)
-    return {"window": ws, "records": len(recs), "new": new,
-            "pages": pages, "errors": errors}
+    enriched = 0
+    if new_addrs:
+        enriched = enrich_new(con, new_addrs, key, limiter)
+    return {"window": ws, "records": len(recs), "new": len(new_addrs),
+            "pages": pages, "errors": errors, "enriched": enriched}
 
 
 def main():
@@ -143,6 +168,7 @@ def main():
         now2 = time.time()
         seen_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now2))
         extra = 0
+        recheck_new = []
         for page in (1, 2):
             params = {
                 "networks": "solana",
@@ -158,9 +184,11 @@ def main():
                 rec = extract_record(p, seen_at)
                 if rec and rec["address"]:
                     extra += 1
-                    registry.import_records(con, [rec])
+                    recheck_new.extend(registry.import_records(con, [rec]))
         if extra:
             registry.log_calls(con, "daemon-recheck", 2)
+        if recheck_new:
+            enrich_new(con, recheck_new, key, limiter)
         if args.once:
             break
 

@@ -127,6 +127,10 @@ def extract_record(p: dict, seen_at: str) -> dict | None:
         "tx_h24": (inum(h24.get("buys")) or 0) + (inum(h24.get("sells")) or 0),
         "buys_h24": inum(h24.get("buys")),
         "sells_h24": inum(h24.get("sells")),
+        # The whole attributes row (all fields: price changes, volume and
+        # transactions at every horizon, buyers/sellers/unique traders),
+        # stored verbatim so no field is thrown away at capture time.
+        "raw_megafilter": json.dumps(a, separators=(",", ":")),
         "seen_at": seen_at,
     }
 

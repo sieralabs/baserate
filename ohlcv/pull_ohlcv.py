@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
-"""Hourly OHLCV pull for a sample of registry pools (labelled cohort).
+"""OHLCV pull for registry pools (labelled cohort).
 
 Samples pools born on a given UTC day from the birth registry, pulls their
-full hourly OHLCV history from the CoinGecko Pro API (one call per pool,
-limit 1000 hourly candles), and writes one NDJSON file with one line per pool:
+full OHLCV history from the CoinGecko Pro API (one call per pool), and
+writes one NDJSON file with one line per pool:
 
   {"address": ..., "dex": ..., "created_at": ..., "candles": [[ts,o,h,l,c,v], ...]}
 
+Since 4 Dec 2026 candles are pulled from the 15-minute endpoint with
+include_empty_intervals=true: 1000 buckets x 15 minutes = 10.4 days of
+coverage at 4x the resolution of the hourly endpoint, for the same
+1 credit per call. Empty intervals inside the trading span are returned
+explicitly (a zero-volume bucket is data, not absence), so "no trade
+volume in the 24h before the check" is graded on recorded buckets rather
+than inferred from missing rows. Buckets are uniform, so downstream code
+(features/features.py) infers the bucket length from the candle list.
+
 Definitions used downstream (documented in the v0 odds script):
-  - candles are hourly, UTC, in USD; a candle exists only for hours with trades
-    (include_empty_intervals is left at its default false)
-  - a pool is "dead at the age-A check" when it had no trade volume in the
-    24 hours ending at age A, or its close at age A is at or below 10% of the
-    maximum close up to age A
+  - candles are UTC buckets in USD; a bucket exists for every interval
+    inside the pool's trading span (zero volume included), but not before
+    the first or after the last trade the API recorded
+  - a pool is "dead at the age-A check" when it had no trade volume in
+    the 24 hours ending at age A, or its close at age A is at or below
+    10% of the maximum close up to age A
 """
 
 import argparse
@@ -28,7 +38,10 @@ import urllib.request
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "capture"))
 import registry
 
-API = "https://pro-api.coingecko.com/api/v3/onchain/networks/solana/pools/%s/ohlcv/hour"
+API = ("https://pro-api.coingecko.com/api/v3/onchain/networks/solana"
+       "/pools/%s/ohlcv/minute")
+API_PARAMS = {"aggregate": 15, "limit": 1000, "currency": "usd",
+              "include_empty_intervals": "true"}
 
 
 class KeyRing:
@@ -52,8 +65,7 @@ class KeyRing:
 
 
 def fetch_ohlcv(address: str, key: str, ring: KeyRing, retries: int = 4):
-    url = API % address + "?" + urllib.parse.urlencode(
-        {"limit": 1000, "aggregate": 1, "currency": "usd"})
+    url = API % address + "?" + urllib.parse.urlencode(API_PARAMS)
     for attempt in range(retries):
         ring.wait()
         req = urllib.request.Request(url, headers={"X-Cg-Pro-Api-Key": key,

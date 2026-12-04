@@ -1,0 +1,73 @@
+{
+ "candidate_population": "labelled pools from the birth cohort, same launchpad as the query, survivorship-free stratum only (births from 2026-11-27T18:00:00Z, younger than 7 days at capture time), with at least one candle complete by the query age A; for each outcome the neighbors are the K nearest among pools observable at A + horizon (outcomes are never graded on censored neighbors)",
+ "candles": "CoinGecko onchain OHLCV, USD; since 2026-12-04 pulled from the 15-minute endpoint (aggregate=15, limit=1000, include_empty_intervals=true); the legacy labelled cohort is hourly; bucket length is inferred per candle list; only buckets complete by the query age are used (no look-ahead)",
+ "cohorts": {
+  "unbiased_from": "2026-11-27T18:00:00Z"
+ },
+ "distance": "euclidean norm over percentile vectors; ties broken by pool address (deterministic); the query pool itself is excluded",
+ "engine": "lookalike-v1",
+ "feature_age_grid_hours": [
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  10,
+  11,
+  12,
+  13,
+  14,
+  15,
+  16,
+  17,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  24,
+  30,
+  36,
+  42,
+  48,
+  60,
+  72,
+  84,
+  96,
+  108,
+  120,
+  132,
+  144,
+  156,
+  168
+ ],
+ "feature_scaling": "each transformed feature converted to its within-population percentile rank (fraction of candidates strictly below); zero-variance features dropped from the distance",
+ "features_at_query_age": {
+  "cum_volume_usd": "log1p",
+  "drawdown": "<lambda>",
+  "price_multiple": "log",
+  "traded_hours": "log1p",
+  "vol_last_1h": "log1p",
+  "vol_last_6h": "log1p"
+ },
+ "heldout_test_definition": {
+  "bins": "5-point bins of predicted probability; bins with N >= 100 should sit within 3 points of prediction",
+  "check_age_hours": 30,
+  "fit": "labelled pools born 2026-11-27 (from 18:00 UTC) and 2026-11-28",
+  "query_age_hours": 6,
+  "test": "sampled births of 2026-11-29 (out of sample)"
+ },
+ "k_nearest": 500,
+ "odds_hidden_below_n": 300,
+ "outcomes": {
+  "dead_7d": "same, at age A+7d",
+  "dead_next24h": "dead at age A+24h: no candle volume in the 24h before the check, or close at the check <= 10% of the max high to date",
+  "reached_2x_7d": "max high between A and A+7d >= 2x the first candle open; neighbors that already reached 2x by A are excluded from this outcome's denominator",
+  "reached_5x_7d": "same, 5x"
+ }
+}

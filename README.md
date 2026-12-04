@@ -25,14 +25,22 @@ capture/                     birth registry (every Solana pool, recorded at birt
                              sandbox, 5-minute creation windows, oldest first
   sweep_driver.py            drives the sandbox, pulls window batches into SQLite
   capture_daemon.py          persistent capture: every 5 minutes, sweeps the
-                             window that just closed (runs under systemd)
+                             window that just closed (runs under systemd);
+                             stores the full megafilter row (raw_megafilter)
+                             and enriches every new pool's birth snapshot
+                             from pools/multi (launchpad graduation details,
+                             fees, locked liquidity, net buy volume)
   registry.py                SQLite schema + import helpers
 ohlcv/
-  pull_ohlcv.py              hourly OHLCV for a stratified sample of registry
-                             pools (one CoinGecko call per pool, 1000 candles)
+  pull_ohlcv.py              15-minute OHLCV for registry pools (one
+                             CoinGecko call per pool, aggregate=15,
+                             limit=1000, include_empty_intervals=true:
+                             10.4 days of coverage, zero-volume buckets
+                             recorded explicitly)
 features/
-  features.py                point-in-time features and outcomes from hourly
-                             candles - no look-ahead, only complete buckets
+  features.py                point-in-time features and outcomes from candle
+                             data (15-minute or hourly) - no look-ahead, only
+                             complete buckets
   builder.py                 imports the labelled cohort into the registry DB
                              and builds the feature grid + outcome labels
 engine/
@@ -49,6 +57,14 @@ forward/
                              prediction JSON, commit its SHA-256 to the
                              Solana devnet Memo program
   memo.py                    devnet Memo sender (solders, public devnet RPC)
+proofs/
+  registry_proof.py          pre-register the birth registry on devnet: SHA-256
+                             over address,created_at,dex of every pool born in
+                             scope, one memo per proof, CSV committed so anyone
+                             can recompute the hash (daily timer at 00:15 UTC)
+  engine_proof.py            pre-register the scored engine config (K, features,
+                             distance, age grid, held-out test definition)
+                             before any held-out scoring
 tests/                       unit + cohort tests (synthetic no-look-ahead
                              checks, stored-vs-raw recomputation, engine
                              behavior, 100 held-out cohort scores)
@@ -84,6 +100,28 @@ The CoinGecko API key is read from a file and never logged or committed.
 Every published number carries its N and a Wilson 95% confidence interval.
 If a bin misses or a number is uncertain, the real number is published and
 the band widened.
+
+## Survivorship proof (on devnet, before the evidence disappears)
+
+The registry's integrity is only provable if it is hashed *before*
+CoinGecko's day-7 screener drop erases the pools that died. Two memos on
+the Solana devnet Memo program make that checkable:
+
+- **registry** — `baserate:registry:v1:<first>:<last>:<rows>:<sha256>`:
+  SHA-256 over the committed CSV (`proofs/registry/`, one line per pool
+  `address,created_at,dex`, sorted). The full survivorship-free stratum
+  (births from 27 Nov 2026 18:00 UTC) was committed on 4 Dec 2026, before
+  the first of its births turned 7 days old; every UTC day since is
+  committed at 00:15 UTC by a systemd timer. Verify with
+  `gunzip -c proofs/registry/registry-full.csv.gz | sha256sum` and match
+  it against the memo (see `proofs/registry/index.json` for signatures).
+  The CSVs are committed gzip-compressed because GitHub's push protection
+  false-positives on Solana pool addresses that collide with API-key
+  patterns (base58 addresses can start with AKTP/AKLT/...); the hash is
+  over the uncompressed bytes.
+- **engine** — `baserate:engine:v1:<sha256>`: the scored configuration
+  (K, features, transforms, distance, age grid, held-out test-day
+  definition), committed before any held-out scoring.
 
 ## Forward test
 
@@ -126,4 +164,5 @@ Dependencies: capture and odds scripts use only the Python standard library;
 (`pip install -r requirements.txt`).
 
 CoinGecko Pro API (Analyst) supplies the pool data: the pool megafilter,
-per-pool hourly OHLCV, and multi-pool snapshots.
+per-pool 15-minute OHLCV, and batched multi-pool snapshots
+(`pools/multi`, 50 addresses per call).

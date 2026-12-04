@@ -1,0 +1,18 @@
+[
+ {
+  "scope": "births since 2026-11-27T18:00:00Z",
+  "rows": 319893,
+  "birth_range": [
+   "2026-11-27T18:00:00Z",
+   "2026-12-04T11:09:40Z"
+  ],
+  "first_address": "DoT5FomYZrmD3bkW8uqezAib3occLKHzTriCPmWX3LtZ",
+  "last_address": "2gcEgwHJer2sWTntDkec3R2T4LsitehaPMY3hksFLYAX",
+  "sha256": "43d83a4a89f23b77d357b84e88e0f17bdebb11cc38665ad1a536e6bebc68f01d",
+  "memo": "baserate:registry:v1:DoT5FomYZrmD3bkW8uqezAib3occLKHzTriCPmWX3LtZ:2gcEgwHJer2sWTntDkec3R2T4LsitehaPMY3hksFLYAX:319893:43d83a4a89f23b77d357b84e88e0f17bdebb11cc38665ad1a536e6bebc68f01d",
+  "signature": "4g54uge433LkrxCwrn9DBKFVoSsxkG5LAEcCrqL5EANyRuPTQdWZa2XB5w4uzF1ieuJfFQHEaEq28MNGXSkAJZPt",
+  "committed_at": "2026-12-04T11:15:00Z",
+  "csv_format": "header 'address,created_at,dex'; one line per pool 'address,created_at,dex'; sorted by (created_at, address); LF; UTF-8; committed as deterministic gzip (mtime 0); the sha256 is over the UNCOMPRESSED bytes: gunzip -c registry-full.csv.gz | sha256sum",
+  "csv_gzip": "proofs/registry/registry-full.csv.gz"
+ }
+]
