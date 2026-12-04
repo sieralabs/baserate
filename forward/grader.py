@@ -248,6 +248,7 @@ def publish(paths, note, repo_root):
     r = git("pull", "--rebase")
     if r.returncode != 0:
         print("publish: git pull --rebase failed:", r.stderr.strip()[:200])
+        git("rebase", "--abort")  # never leave the repo mid-rebase
         return False
     dest_dir = os.path.join(repo_root, "docs", "forward", "grades")
     os.makedirs(dest_dir, exist_ok=True)

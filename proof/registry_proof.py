@@ -103,9 +103,13 @@ def publish(commit_note: str) -> bool:
     r = git("pull", "--rebase")
     if r.returncode != 0:
         print("publish: git pull --rebase failed:", r.stderr.strip()[:200])
+        git("rebase", "--abort")  # never leave the repo mid-rebase
         return False
     git("add", os.path.join("proofs", "registry"))
-    git("commit", "-m", commit_note)
+    r = git("commit", "-m", commit_note)
+    if r.returncode != 0:
+        print("publish: git commit failed:", (r.stderr or r.stdout).strip()[:200])
+        return False
     r = git("push", "origin", "main")
     if r.returncode != 0:
         print("publish: git push failed:", r.stderr.strip()[:200])

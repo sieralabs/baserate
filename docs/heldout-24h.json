@@ -260,5 +260,5 @@
  "brier_baseline_launchpad_rate": 0.08211,
  "brier_skill_vs_launchpad_rate": 0.1033,
  "hidden_note": "predictions from launchpads with fewer than 300 fit pools are flagged odds_display_hidden; the table grades them anyway (as the forward test does) and marks which bins would be shown on a card",
- "generated_at": "2026-12-04T13:16:09Z"
+ "generated_at": "2026-12-04T14:59:01Z"
 }

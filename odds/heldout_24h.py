@@ -156,7 +156,10 @@ def main():
             for r in scored) / len(scored)
     else:
         brier = brier_base = None  # no test pool could be scored
-    skill = 1 - brier / brier_base if brier and brier_base > 0 else None
+    skill = (1 - brier / brier_base
+             if brier is not None and brier_base > 0 else None)
+    brier_out = round(brier, 5) if brier is not None else None
+    brier_base_out = round(brier_base, 5) if brier_base is not None else None
 
     target_bins = [b for b in bins if b["n"] >= MIN_N]
     target_met = all(b["within_3_points"] for b in target_bins)
@@ -186,8 +189,8 @@ def main():
                         "pull, predictions below 0.85 carry a +/-20-point "
                         "band on the card",
         "bins": bins,
-        "brier": round(brier, 5),
-        "brier_baseline_launchpad_rate": round(brier_base, 5),
+        "brier": brier_out,
+        "brier_baseline_launchpad_rate": brier_base_out,
         "brier_skill_vs_launchpad_rate": round(skill, 4) if skill is not None else None,
         "hidden_note": "predictions from launchpads with fewer than 300 "
                        "fit pools are flagged odds_display_hidden; the "

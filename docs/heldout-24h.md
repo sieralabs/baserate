@@ -38,4 +38,4 @@ Predictions from launchpads with fewer than 300 fit pools are
 flagged odds_display_hidden (graded here anyway, exactly as the
 forward test grades them).
 
-Generated 2026-12-04T13:16:09Z.
+Generated 2026-12-04T14:59:01Z.
