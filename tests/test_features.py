@@ -89,12 +89,20 @@ class TestStoredRowsMatchRawCandles(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         con = sqlite3.connect(f"file:{REGISTRY}?mode=ro", uri=True)
-        # one pool with a rich candle history, one with a single candle
+        with open(NDJSON) as f:
+            ndjson_addrs = set()
+            for line in f:
+                if line.strip():
+                    ndjson_addrs.add(json.loads(line)["address"])
+        # one pool with a rich candle history that is ALSO in the NDJSON
+        # file (so its raw candles can be re-read), one with a single candle
         cls.pools = con.execute(
             "SELECT c.address, c.created_at, c.obs_end FROM pool_cohort c "
             "JOIN ohlcv_candles o ON o.pool_address = c.address "
+            "WHERE c.address IN (SELECT address FROM pool_cohort) "
             "GROUP BY c.address HAVING COUNT(*) >= 20 "
-            "ORDER BY COUNT(*) DESC LIMIT 1").fetchall()
+            "ORDER BY COUNT(*) DESC").fetchall()
+        cls.pools = [p for p in cls.pools if p[0] in ndjson_addrs][:1]
         cls.single = con.execute(
             "SELECT c.address, c.created_at, c.obs_end FROM pool_cohort c "
             "WHERE c.candle_count = 1 LIMIT 1").fetchall()
@@ -104,7 +112,7 @@ class TestStoredRowsMatchRawCandles(unittest.TestCase):
                 if not line.strip():
                     continue
                 rec = json.loads(line)
-                if rec["address"] == cls.pools[0][0]:
+                if cls.pools and rec["address"] == cls.pools[0][0]:
                     cls.raw = features.parse_candles(rec["candles"])
                     break
 
