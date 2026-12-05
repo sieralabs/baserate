@@ -228,11 +228,20 @@ class CardService:
         """Validate an ask question for HEAD without scanning the cohort."""
         try:
             ask.parse_question(question)
+            con = sqlite3.connect(f"file:{self.registry}?mode=ro", uri=True)
+            try:
+                con.execute("SELECT 1 FROM pool_cohort LIMIT 1").fetchone()
+            finally:
+                con.close()
             return {"ok": True}, 200
         except ask.UnsupportedQuestion as e:
             return {"ok": False, "error": "unsupported_question",
                     "detail": str(e),
                     "supported_patterns": "docs/ask.md"}, 400
+        except sqlite3.Error:
+            return {"ok": False, "error": "cohort_unavailable",
+                    "detail": "the cohort registry is unavailable or incomplete; "
+                              "no answer is computed"}, 503
 
     def ask(self, question):
         """Answer a cohort question, or return an API-shaped error."""

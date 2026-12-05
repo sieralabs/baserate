@@ -348,6 +348,8 @@ class TestAskParser(unittest.TestCase):
                 "what share of pools are dead at both 24 hours and 48 hours?",
                 "what share of pools are dead at 24h and 48h?",
                 "what share of pools are dead at 24h and 48 hrs?",
+                "what share of pools are dead at both 24 hours and seven days?",
+                "what are the odds for pump.fun and raydium-launchlab tokens?",
                 "what are the odds for pump.fun tokens launched today and in the last 24 hours?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and before 2026-01-01?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and 2 days ago?",

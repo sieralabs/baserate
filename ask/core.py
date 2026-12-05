@@ -184,7 +184,7 @@ def _parse_outcome(q, launchpad_span=None):
             "compound outcomes are not stored; ask for one outcome at a time")
     if death_mentioned:
         unit = r"(?:h|hrs?|hours?|d|days?|weeks?|months?)"
-        horizon = rf"\d+\s*{unit}\b(?!\s+volume\b)"
+        horizon = rf"(?:\d+\s*{unit}\b(?!\s+volume\b)|seven\s+days|a\s+week|one\s+week)"
         horizon_tokens = []
         for token in re.finditer(horizon, q):
             before = q[max(0, token.start() - 10):token.start()]
@@ -524,7 +524,8 @@ def parse_question(question, now=None):
     for alias in LAUNCHPAD_ALIASES:
         if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q):
             matched_pads.add(LAUNCHPAD_ALIASES[alias])
-    if len(matched_pads) > 1:
+    if len(matched_pads) > 1 or re.search(
+            r"\band\s+[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", q):
         raise UnsupportedQuestion(
             "launchpad filters cannot be combined; ask for one launchpad at a time")
     outcome_scan = q
