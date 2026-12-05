@@ -323,6 +323,8 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pump.fun tokens with holders above 100?",
                 "what are the odds for pump.fun tokens with holders >= 100?",
                 "what are the odds for pump.fun tokens launched today and yesterday?",
+                "what are the odds for pump.fun and pumpswap tokens?",
+                "what share of pools are dead at both 24 hours and 48 hours?",
                 "what are the odds for pump.fun tokens launched today and in the last 24 hours?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and before 2026-01-01?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and 2 days ago?",

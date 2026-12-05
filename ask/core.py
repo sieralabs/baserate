@@ -182,6 +182,14 @@ def _parse_outcome(q, launchpad_span=None):
     if death_mentioned and multiple_mentioned:
         raise UnsupportedQuestion(
             "compound outcomes are not stored; ask for one outcome at a time")
+    if death_mentioned:
+        unit = r"(?:h|hours?|d|days?|weeks?|months?)"
+        horizon = rf"\d+\s*{unit}(?!\s+volume\b)"
+        if (re.search(r"\bboth\b", q) and len(re.findall(horizon, q)) > 1) or re.search(
+                rf"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b"
+                rf".{{0,80}}{horizon}.{{0,25}}\band\b.{{0,25}}{horizon}", q):
+            raise UnsupportedQuestion(
+                "compound death horizons are not stored; ask for one outcome at a time")
     dead = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)"
         r"(?:\s+(?:pool|pools|token|tokens|coin|coins))?\s*@?\s*"
@@ -503,14 +511,21 @@ def parse_question(question, now=None):
         raise UnsupportedQuestion(
             "boolean OR constraints are not supported; ask one constraint at a time")
     launchpad, launchpad_span = _parse_launchpad(q)
+    matched_pads = set()
+    for alias in LAUNCHPAD_ALIASES:
+        if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q):
+            matched_pads.add(LAUNCHPAD_ALIASES[alias])
+    if len(matched_pads) > 1:
+        raise UnsupportedQuestion(
+            "launchpad filters cannot be combined; ask for one launchpad at a time")
     outcome_scan = q
     if launchpad_span:
         start, end = launchpad_span
         outcome_scan = q[:start] + " " * (end - start) + q[end:]
     outcome = _parse_outcome(q, launchpad_span)
     metric_filters = _parse_metric_filters(q)
-    time_filter = _parse_time_filter(q, now)
-    _reject_unsupported_time_constraint(q, time_filter)
+    time_filter = _parse_time_filter(outcome_scan, now)
+    _reject_unsupported_time_constraint(outcome_scan, time_filter)
 
     comparison = re.search(r"\b(?:which|what)\s+(?:launchpad|dex|platform)\b", q)
     compare_word = _comparison_word(q)

@@ -221,6 +221,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "stale": stale}, extra=cors)
             if path == "/api/ask":
                 question = (q.get("q") or q.get("question") or [""])[0]
+                if self.command == "HEAD":
+                    return self._json(200, {"ok": True}, extra=cors)
                 payload, status = self.service.ask(question)
                 return self._json(status, payload, extra=cors)
             if path in ("/api/score", "/api/pool"):
