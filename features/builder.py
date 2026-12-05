@@ -80,6 +80,23 @@ def ensure_schema(con):
     con.executescript(SCHEMA)
 
 
+def _candle_step(rows):
+    """Smallest positive start-time gap, or None when it cannot be inferred."""
+    best = None
+    for prev, cur in zip(rows, rows[1:]):
+        gap = cur[0] - prev[0]
+        if gap > 0 and (best is None or gap < best):
+            best = gap
+    return best
+
+
+def _covers_full_history(rows, birth_ts, raw_count):
+    """Whether a bounded API window still reaches the pool birth."""
+    if raw_count < 1000:
+        return True
+    return bool(rows) and rows[0][0] <= birth_ts
+
+
 def import_ndjson(con, ndjson_path: str, obs_end: str,
                   unbiased_from: str = "2026-11-27T18:00:00Z") -> tuple[int, int]:
     """Import one OHLCV NDJSON file (see ohlcv/pull_ohlcv.py).
@@ -105,36 +122,86 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
     if bad:
         print(f"{bad} malformed records skipped in {ndjson_path}")
     ensure_schema(con)
-    ub_cutoff = to_ts(unbiased_from)
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    candles, meta = [], []
-    for rec in recs:
-        addr = rec["address"]
-        created = rec["created_at"]
-        unbiased = 1 if to_ts(created) >= ub_cutoff else 0
-        cl = features.parse_candles(rec["candles"])
-        meta.append((addr, rec.get("dex") or "unknown", created, unbiased,
-                     os.path.basename(ndjson_path), obs_end,
-                     len(cl), now))
-        for c in cl:
-            candles.append((addr,) + tuple(c))
-    with con:
-        con.executemany("""INSERT INTO pool_cohort(address, dex, created_at,
-            unbiased, ohlcv_file, obs_end, candle_count, imported_at)
-            VALUES(?,?,?,?,?,?,?,?)
-            ON CONFLICT(address) DO UPDATE SET dex=excluded.dex,
-              created_at=excluded.created_at, unbiased=excluded.unbiased,
-              ohlcv_file=excluded.ohlcv_file,
-              obs_end=CASE WHEN excluded.obs_end > pool_cohort.obs_end
-                    THEN excluded.obs_end ELSE pool_cohort.obs_end END,
-              candle_count=excluded.candle_count""",
-            meta)
-        con.executemany("""INSERT OR REPLACE INTO ohlcv_candles
-            (pool_address, ts, open, high, low, close, volume)
-            VALUES(?,?,?,?,?,?,?)""", candles)
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        ub_cutoff = to_ts(unbiased_from)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        replace_candles, ignore_candles, meta = [], [], []
+        stale_addresses, reset_addresses, mixed_resolution_skips = [], [], 0
+        for rec in recs:
+            addr = rec["address"]
+            created = rec["created_at"]
+            unbiased = 1 if to_ts(created) >= ub_cutoff else 0
+            cl = features.parse_candles(rec["candles"])
+            prior = con.execute(
+                "SELECT created_at, obs_end, candle_count FROM pool_cohort WHERE address=?",
+                (addr,)).fetchone()
+            prior_candles = con.execute(
+                "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
+                "WHERE pool_address=? ORDER BY ts", (addr,)).fetchall()
+            incoming_rows = [tuple(c) for c in cl]
+            if prior is not None and prior[0] != created:
+                raise ValueError(f"conflicting birth timestamp for pool {addr}")
+            use_incoming = prior is None or obs_end >= prior[1]
+            prior_step = _candle_step(prior_candles)
+            incoming_step = _candle_step(incoming_rows)
+            if (prior_step is not None and incoming_step is not None and
+                    prior_step != incoming_step):
+                birth_ts = to_ts(created)
+                if use_incoming and _covers_full_history(
+                        incoming_rows, birth_ts, len(rec.get("candles") or [])):
+                    reset_addresses.append((addr,))
+                    prior_candles = []
+                else:
+                    mixed_resolution_skips += 1
+                    print(f"skipping {addr}: mixed candle intervals would corrupt labels")
+                    continue
+            merged = {row[0]: row[1:] for row in prior_candles}
+            for row in incoming_rows:
+                if use_incoming or row[0] not in merged:
+                    merged[row[0]] = row[1:]
+            merged_rows = [(ts,) + merged[ts] for ts in sorted(merged)]
+            if (prior is None or prior[2] != len(merged_rows) or
+                    (use_incoming and obs_end != prior[1]) or
+                    merged_rows != prior_candles):
+                stale_addresses.append((addr,))
+            target = replace_candles if use_incoming else ignore_candles
+            for c in incoming_rows:
+                target.append((addr,) + c)
+            meta.append((addr, rec.get("dex") or "unknown", created, unbiased,
+                         os.path.basename(ndjson_path), obs_end,
+                         len(merged_rows), now))
+        with con:
+            con.executemany("DELETE FROM pool_features WHERE address=?", stale_addresses)
+            con.executemany("DELETE FROM pool_outcomes WHERE address=?", stale_addresses)
+            con.executemany("""INSERT INTO pool_cohort(address, dex, created_at,
+                unbiased, ohlcv_file, obs_end, candle_count, imported_at)
+                VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(address) DO UPDATE SET dex=excluded.dex,
+                  created_at=excluded.created_at, unbiased=excluded.unbiased,
+                  ohlcv_file=CASE WHEN excluded.obs_end >= pool_cohort.obs_end
+                        THEN excluded.ohlcv_file ELSE pool_cohort.ohlcv_file END,
+                  obs_end=CASE WHEN excluded.obs_end > pool_cohort.obs_end
+                        THEN excluded.obs_end ELSE pool_cohort.obs_end END,
+                  candle_count=excluded.candle_count,
+                  imported_at=excluded.imported_at""",
+                meta)
+            con.executemany("DELETE FROM ohlcv_candles WHERE pool_address=?",
+                            reset_addresses)
+            con.executemany("""INSERT OR REPLACE INTO ohlcv_candles
+                (pool_address, ts, open, high, low, close, volume)
+                VALUES(?,?,?,?,?,?,?)""", replace_candles)
+            con.executemany("""INSERT OR IGNORE INTO ohlcv_candles
+                (pool_address, ts, open, high, low, close, volume)
+                VALUES(?,?,?,?,?,?,?)""", ignore_candles)
+    except Exception:
+        con.rollback()
+        raise
     n_unb = sum(1 for m in meta if m[3])
+    if mixed_resolution_skips:
+        print(f"skipped {mixed_resolution_skips} pools with mixed candle intervals")
     print(f"imported {len(meta)} pools ({n_unb} unbiased), "
-          f"{len(candles)} candles from {ndjson_path}")
+          f"{len(replace_candles) + len(ignore_candles)} candles from {ndjson_path}")
     return len(meta), n_unb
 
 
@@ -152,7 +219,10 @@ def build_missing(con, rebuild_file: str | None = None,
         pools = con.execute("""
             SELECT c.address, c.created_at, c.obs_end, c.candle_count
             FROM pool_cohort c
-            WHERE c.ohlcv_file = ? AND c.candle_count > 0
+            WHERE c.candle_count > 0 AND (
+                  c.ohlcv_file = ? OR
+                  NOT EXISTS (SELECT 1 FROM pool_features f WHERE f.address = c.address) OR
+                  NOT EXISTS (SELECT 1 FROM pool_outcomes o WHERE o.address = c.address))
             ORDER BY c.created_at""", (rebuild_file,)).fetchall()
     elif rebuild_pool:
         pools = con.execute("""

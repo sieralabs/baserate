@@ -10,7 +10,7 @@
      user-started load is in flight (the background refresh waits) */
   const state = { address: null, card: null, tick: null, seq: 0, busy: false, skew: 0,
     silentSeq: 0, silentBusy: false, readAt: 0, featured: [], said: '', featuredRetry: null,
-    featuredStale: false, bootFailed: false, age: null };                                 /* age: an earlier age the visitor asked for */
+    featuredStale: false, bootFailed: false, age: null, askSeq: 0 };                      /* age: an earlier age the visitor asked for */
   const TIMEOUT_MS = 30000;                      /* the server answers within ~20 s */
   const REREAD_MS = 5 * 60000;
   const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -868,10 +868,51 @@
     setTimeout(() => { $('#apicopy').textContent = 'Copy curl'; }, 1600);
   }
 
+  /* ---------- ask the cohort ---------- */
+  async function askCohort(question) {
+    const box = $('#askresult');
+    const out = $('#askanswer');
+    const sql = $('#asksql');
+    const button = $('#askform button');
+    const seq = ++state.askSeq;
+    box.hidden = false;
+    out.classList.remove('error');
+    out.textContent = 'Reading the labelled cohort…';
+    sql.textContent = '';
+    button.disabled = true;
+    try {
+      const [status, body] = await getJSON(`/api/ask?q=${encodeURIComponent(question)}`);
+      if (seq !== state.askSeq) return;
+      if (body && body.ok) {
+        out.textContent = body.answer;
+        const params = body.query && body.query.params ? ` params=${JSON.stringify(body.query.params)}` : '';
+        sql.textContent = `${(body.query && body.query.sql) || ''}${params}`;
+      } else {
+        out.classList.add('error');
+        out.textContent = (body && (body.detail || body.error)) ||
+          `The cohort question could not be answered (HTTP ${status || 'error'}).`;
+        sql.textContent = '';
+      }
+    } catch (_) {
+      if (seq !== state.askSeq) return;
+      out.classList.add('error');
+      out.textContent = 'The API did not answer. Try again in a minute.';
+      sql.textContent = '';
+    } finally {
+      if (seq === state.askSeq) button.disabled = false;
+    }
+  }
+
   /* ---------- wiring ---------- */
   $('#find').addEventListener('submit', (e) => {
     e.preventDefault();
     load($('#addr').value);
+  });
+
+  $('#askform').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const question = $('#askq').value.trim();
+    if (question) askCohort(question);
   });
 
   $('#chips').addEventListener('click', (e) => {

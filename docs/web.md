@@ -232,6 +232,15 @@ be built (no key, CoinGecko down) the items are cohort pools scored at
 6 hours on their stored candles (`data: "cohort_snapshot"`). `stale` is
 true when a rebuild was missed (the set is older than 30 minutes).
 
+### `GET /api/ask?q=<question>`
+
+A deterministic cohort answer to a supported plain-English question. The
+payload carries `answer`, the parsed interpretation, the grounded result
+(`n`/`lookalike_count`, successes, rate, Wilson interval, censored count),
+and the exact parameterized SQL in `query.sql` + `query.params`. Supported
+question shapes and limitations are documented in `docs/ask.md`; unsupported
+questions return `unsupported_question` rather than a guessed answer.
+
 ### `GET /api/health`
 
 `{"ok": true, "model": "lookalike-v1", "registry_pools": ..., "cohort_pools": ..., "cohort_unbiased": ...}`
@@ -242,6 +251,7 @@ true when a rebuild was missed (the set is older than 30 minutes).
 |---|---|---|
 | 400 | `bad_address` | not 32-44 base58 characters |
 | 400 | `bad_age` | `age` is not a finite number of hours >= 0 |
+| 400 | `unsupported_question` | `/api/ask` cannot ground the question in the supported cohort grammar |
 | 403 | `forbidden` | a static path outside `web/static` |
 | 404 | `unknown_pool` | not in the registry, and CoinGecko answered that it does not know the address |
 | 404 | `not_found` | unknown route or static file |
@@ -253,6 +263,7 @@ true when a rebuild was missed (the set is older than 30 minutes).
 | 500 | `internal` | an unexpected failure (logged with its trace) |
 | 503 | `pool_unavailable` | not in the registry, and CoinGecko did not answer for it (`Retry-After: 60`) |
 | 503 | `candles_unavailable` | no candles from CoinGecko and the pool is not in the cohort (`Retry-After: 60`) |
+| 503 | `cohort_unavailable` | `/api/ask` cannot read the registry cohort tables |
 
 ## Frontend
 

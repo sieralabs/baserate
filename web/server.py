@@ -8,6 +8,7 @@ Routes
     GET /fonts/*, /app.*      static assets
     GET /api/score?address=<pool>[&age=6.5][&fresh=1]
                               one pool's card payload (the product)
+    GET /api/ask?q=<question> deterministic cohort answer, with the SQL run
     GET /api/featured         six live pools the card can open with
     GET /api/health           liveness + dataset counts
     GET /actions.json         Solana Actions mapping rules
@@ -407,6 +408,13 @@ class Handler(BaseHTTPRequestHandler):
                 items, stale = self.service.featured()
                 return self._json(200, {"ok": True, "items": items,
                                         "stale": stale}, extra=cors)
+            if path == "/api/ask":
+                question = (q.get("q") or q.get("question") or [""])[0]
+                if self.command == "HEAD":
+                    payload, status = self.service.ask_head(question)
+                    return self._json(status, payload, extra=cors)
+                payload, status = self.service.ask(question)
+                return self._json(status, payload, extra=cors)
             if path in ("/api/score", "/api/pool"):
                 address = (q.get("address") or [""])[0]
                 age = None

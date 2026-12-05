@@ -42,6 +42,26 @@
   </form>
   <div class="chips" id="chips" role="group" aria-label="Live pools"></div>
 
+  <section class="ask" id="ask" aria-labelledby="ask-title">
+    <div class="ask-head">
+      <h2 id="ask-title">Ask the cohort</h2>
+      <p>Plain English in, registry numbers out. Every answer shows its N and the query it ran.</p>
+    </div>
+    <form class="ask-form" id="askform" autocomplete="off">
+      <label class="sr-only" for="askq">Ask the cohort</label>
+      <input id="askq" name="q" maxlength="500" spellcheck="false"
+             placeholder="which launchpad has the lowest dead@24h for tokens under $100k mcap?">
+      <button type="submit">Ask</button>
+    </form>
+    <div class="ask-result" id="askresult" hidden aria-live="polite">
+      <p class="ask-answer" id="askanswer"></p>
+      <details class="ask-query">
+        <summary>Query run</summary>
+        <pre><code id="asksql"></code></pre>
+      </details>
+    </div>
+  </section>
+
   <article class="card" id="card" aria-busy="true">
 
     <div class="card-head">

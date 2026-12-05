@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.join(ROOT, "engine"))
 sys.path.insert(0, os.path.join(ROOT, "features"))
 sys.path.insert(0, HERE)
 
+import ask               # noqa: E402
 import features          # noqa: E402
 import lookalike         # noqa: E402
 import pathstats         # noqa: E402
@@ -222,6 +223,44 @@ class CardService:
                            "cohort_pools": cohort[0],
                            "cohort_unbiased": cohort[1] or 0}
         return self._stats
+
+    def ask_head(self, question):
+        """Validate an ask question for HEAD without scanning the cohort."""
+        try:
+            ask.parse_question(question)
+            con = sqlite3.connect(f"file:{self.registry}?mode=ro", uri=True)
+            try:
+                con.execute("SELECT 1 FROM pool_cohort LIMIT 1").fetchone()
+            finally:
+                con.close()
+            return {"ok": True}, 200
+        except ask.UnsupportedQuestion as e:
+            return {"ok": False, "error": "unsupported_question",
+                    "detail": str(e),
+                    "supported_patterns": "docs/ask.md"}, 400
+        except sqlite3.Error:
+            return {"ok": False, "error": "cohort_unavailable",
+                    "detail": "the cohort registry is unavailable or incomplete; "
+                              "no answer is computed"}, 503
+
+    def ask(self, question):
+        """Answer a cohort question, or return an API-shaped error."""
+        try:
+            payload = ask.answer_question(self.registry, question)
+            payload["provenance"] = self.stats()
+            return payload, 200
+        except ask.UnsupportedQuestion as e:
+            return {"ok": False, "error": "unsupported_question",
+                    "detail": str(e),
+                    "supported_patterns": "docs/ask.md"}, 400
+        except sqlite3.Error:
+            return {"ok": False, "error": "cohort_unavailable",
+                    "detail": "the cohort registry is unavailable or incomplete; "
+                              "no answer is computed"}, 503
+        except ask.DataUnavailable:
+            return {"ok": False, "error": "cohort_unavailable",
+                    "detail": "the cohort registry is unavailable or incomplete; "
+                              "no answer is computed"}, 503
 
     def _provenance(self, launchpad):
         by_dex = self.engine().by_dex
