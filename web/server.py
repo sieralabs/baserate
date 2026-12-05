@@ -149,17 +149,29 @@ class Handler(BaseHTTPRequestHandler):
         self._json(status, blink.error_body(message),
                    extra=blink.ACTION_HEADERS)
 
+    def _forwarded_proto(self):
+        """Scheme added by the trusted proxy, preferring explicit headers."""
+        forwarded = (self.headers.get("Forwarded") or "").split(",", 1)[0]
+        for part in forwarded.split(";"):
+            key, _, value = part.strip().partition("=")
+            if key.lower() == "proto":
+                proto = value.strip('"').lower()
+                if proto in ("http", "https"):
+                    return proto
+        proto = (self.headers.get("X-Forwarded-Proto") or "")
+        proto = proto.rsplit(",", 1)[-1].strip().lower()
+        if proto in ("http", "https"):
+            return proto
+        if (self.headers.get("X-Forwarded-Ssl") or "").strip().lower() == "on":
+            return "https"
+        return "https"
+
     def _action_base(self):
         """External origin for absolute icon and action URLs."""
         host = (self.headers.get("Host") or "").strip()
         if not HOST_RE.match(host):
             host = f"{self.server.server_address[0]}:{self.server.server_address[1]}"
-        proto = "http"
-        if self.trust_proxy:
-            forwarded = (self.headers.get("X-Forwarded-Proto") or "").strip()
-            proto = forwarded.rsplit(",", 1)[-1].strip().lower()
-            if proto not in ("http", "https"):
-                proto = "http"
+        proto = self._forwarded_proto() if self.trust_proxy else "http"
         return f"{proto}://{host}"
 
     @staticmethod

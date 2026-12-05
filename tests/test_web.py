@@ -753,6 +753,33 @@ class TestAPI(unittest.TestCase):
         self.assertEqual((status, body), (204, b""))
         self.assertIn("POST", headers["access-control-allow-methods"])
 
+    def test_blink_links_default_to_https_behind_a_proxy(self):
+        old_trust = server.Handler.trust_proxy
+        server.Handler.trust_proxy = True
+        try:
+            cases = [
+                ({}, "https"),
+                ({"Forwarded": "for=203.0.113.1;proto=http"}, "http"),
+                ({"X-Forwarded-Proto": "http"}, "http"),
+                ({"X-Forwarded-Ssl": "on"}, "https"),
+            ]
+            for extra, scheme in cases:
+                with self.subTest(extra=extra, scheme=scheme):
+                    con = http.client.HTTPConnection("127.0.0.1", self.port,
+                                                     timeout=60)
+                    headers = {"Host": "public.example"}
+                    headers.update(extra)
+                    con.request("GET", "/api/blink", headers=headers)
+                    response = con.getresponse()
+                    payload = json.loads(response.read())
+                    con.close()
+                    self.assertEqual(response.status, 200)
+                    href = payload["links"]["actions"][0]["href"]
+                    self.assertTrue(
+                        href.startswith(f"{scheme}://public.example/"), href)
+        finally:
+            server.Handler.trust_proxy = old_trust
+
     def test_blink_metadata_accepts_a_mint_input(self):
         status, headers, body = self.get("/api/blink")
         d = json.loads(body)
