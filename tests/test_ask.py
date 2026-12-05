@@ -209,6 +209,27 @@ class TestAskParser(unittest.TestCase):
         plan = parse_question("what are the odds for pump.fun pools and tokens?", now=self.NOW)
         self.assertEqual(plan["launchpad"], "pump-fun")
 
+
+    def test_launchpad_after_launched_on_preserves_trailing_filters(self):
+        plan = parse_question(
+            "what are the odds for pools launched on pump.fun yesterday?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pump-fun")
+        self.assertEqual(plan["time"]["kind"], "date")
+        plan = parse_question(
+            "what are the odds for pools launched on raydium under 100k mcap?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "raydium")
+        self.assertEqual(plan["metric_filters"][0]["metric"], "mcap")
+
+    def test_relative_date_after_launched_on_remains_time_filter(self):
+        plan = parse_question("what are the odds for pools launched on today?", now=self.NOW)
+        self.assertIsNone(plan["launchpad"])
+        self.assertEqual(plan["time"]["kind"], "date")
+
+    def test_age_constraint_rejects_before_postlaunch_launchpad(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for 48h old pools launched on pump.fun?", now=self.NOW)
+
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
             "what are the odds for pump.fun tokens launched yesterday?",

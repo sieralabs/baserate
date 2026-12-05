@@ -307,24 +307,6 @@ def _single_launchpad_name():
 
 
 def _parse_launchpad(q):
-    post_launch = re.search(
-        r"\blaunched\s+on\s+([a-z][a-z0-9_. -]{0,40}?)\s*[?!]?$", q)
-    if post_launch:
-        raw = post_launch.group(1).strip(" .-")
-        month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
-        month_date = (
-            re.fullmatch(rf"(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?\s+\d{{4}}", raw) or
-            re.fullmatch(rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{month_names})\s+\d{{4}}", raw))
-        if month_date:
-            post_launch = None
-    if post_launch:
-        raw = post_launch.group(1).strip(" .-")
-        if raw in LAUNCHPAD_ALIASES:
-            return LAUNCHPAD_ALIASES[raw], post_launch.span(1)
-        if re.search(r"\s", raw) or _normalize_launchpad_name(raw) is None:
-            raise UnsupportedQuestion(
-                "launchpads after launched on must be complete known aliases or single-token custom names")
-        return _normalize_launchpad_name(raw), post_launch.span(1)
     if re.search(
             r"(?<![a-z0-9_-])(?:for|on)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\s+"
             r"(?:dead|death|died|mortality)\s+", q):
@@ -332,8 +314,42 @@ def _parse_launchpad(q):
     if re.search(
             r"\b\d+\s*(?:h|hrs?|hours?|d|days?)\s+old\b", q):
         raise UnsupportedQuestion("token-age constraints are not stored in the cohort tables")
-    noun = _noun_pattern()
+
     name = _single_launchpad_name()
+    post_launch = re.search(r"\blaunched\s+on\s+", q)
+    if post_launch:
+        rest_start = post_launch.end()
+        rest = q[rest_start:]
+        month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
+        starts_time = re.match(
+            rf"(?:\d|today\b|yesterday\b|(?:{month_names})\b)", rest)
+        if not starts_time:
+            for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
+                if rest.startswith(alias) and (
+                        len(rest) == len(alias) or
+                        not re.match(r"[a-z0-9_.-]", rest[len(alias):])):
+                    end_pos = rest_start + len(alias)
+                    return LAUNCHPAD_ALIASES[alias], (rest_start, end_pos)
+            custom = re.match(name, rest)
+            if custom:
+                raw = custom.group(0).strip(" .-")
+                normalized = _normalize_launchpad_name(raw)
+                if normalized is None:
+                    raise UnsupportedQuestion(
+                        "launchpads after launched on must be complete known aliases or single-token custom names")
+                following = rest[custom.end():].lstrip()
+                next_word = re.match(r"[a-z][a-z0-9_.-]*", following)
+                structural = {
+                    "yesterday", "today", "under", "below", "less", "at", "over",
+                    "above", "greater", "more", "with", "and", "launched", "born",
+                    "dead", "death", "died", "mortality", "reached", "reach",
+                }
+                if next_word and next_word.group(0) not in structural:
+                    raise UnsupportedQuestion(
+                        "launchpads after launched on must be complete known aliases or single-token custom names")
+                return normalized, (rest_start, rest_start + custom.end())
+
+    noun = _noun_pattern()
     for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
         match = re.search(
             rf"(?<![a-z0-9_.-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9_.-])", q)
@@ -378,7 +394,9 @@ def _normalize_launchpad_name(raw):
     if (not raw or re.fullmatch(r"\d+x", raw) or
             raw in {"tokens", "pools", "the", "a", "an", "all", "any", "some",
                     "solana", "meme", "memecoin", "new", "live", "dead",
-                    "death", "die", "died", "mortality", "reach", "reached", "hit"}):
+                    "death", "die", "died", "mortality", "reach", "reached", "hit",
+                    "today", "yesterday", "tomorrow", "under", "below", "above",
+                    "over", "with", "and", "or", "launched", "born"}):
         return None
     normalized = re.sub(r"[-\s_.]+", "-", raw).strip("-")
     normalized = LAUNCHPAD_ALIASES.get(normalized, normalized)
