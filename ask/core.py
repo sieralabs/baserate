@@ -252,7 +252,8 @@ def _parse_outcome(q):
 
 def _parse_launchpad(q):
     for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
-        if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?![a-z0-9-])", q):
+        if re.search(
+                rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q):
             return LAUNCHPAD_ALIASES[alias]
     m = re.search(
         r"\b(?:for|on)\s+([a-z0-9][a-z0-9_. -]{1,40}?)\s+"

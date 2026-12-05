@@ -286,6 +286,12 @@ class TestAskParser(unittest.TestCase):
         plan = parse_question("what are the odds for pump.fun-launched tokens?",
                               now=self.NOW)
         self.assertEqual(plan["launchpad"], "pump-fun")
+        plan = parse_question("what are the odds of pump.fun-launched tokens?",
+                              now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pump-fun")
+        plan = parse_question("what are the odds for pump.swap-launched tokens?",
+                              now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pumpswap")
 
     def test_custom_launchpad_in_count_question(self):
         plan = parse_question("how many testpad tokens launched yesterday?",
