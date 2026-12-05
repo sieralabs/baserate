@@ -149,6 +149,10 @@ def _multiple_horizon(q, multiple):
             rf"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+{multiple}x\s*"
             rf"(?:rate|odds|share|chance|probability)?\b", q)
     if not m:
+        m = re.search(
+            rf"\b{multiple}x\s*(?:(?:rate|odds|share|chance|probability)\s*)?"
+            rf"(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+after\s+launch\b", q)
+    if not m:
         return None
     n = int(m.group(1))
     unit = m.group(2)
@@ -397,7 +401,7 @@ def _reject_unsupported_time_constraint(q, time_filter):
     error = ("birth-time filters support yesterday, today, last N hours/days, "
              "or an exact date")
     for m in re.finditer(r"\b(?:before|after|since|until)\b", q):
-        if m.group(0) == "after" and q[m.start():].startswith("after launch"):
+        if m.group(0) == "after" and re.match(r"after\s+launch\b", q[m.start():]):
             continue
         raise UnsupportedQuestion(error)
     if re.search(r"\b(?:last|past|this|previous)\s+(?:week|month|year)\b", q):

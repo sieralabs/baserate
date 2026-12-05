@@ -237,6 +237,10 @@ class TestAskParser(unittest.TestCase):
             "what is the 2x rate within 24 hours after launch for pump.fun pools?",
             now=self.NOW)
         self.assertEqual(plan["outcome"], "reached_2x_24h")
+        plan = parse_question(
+            "what is the 2x rate 24 hours after launch for pump.fun pools?",
+            now=self.NOW)
+        self.assertEqual(plan["outcome"], "reached_2x_24h")
         self.assertIsNone(plan["time"])
 
     def test_metric_and_birth_windows_do_not_change_multiple_horizon(self):
@@ -298,6 +302,8 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pump.fun tokens launched on december 5?",
                 "what are the odds for pump.fun tokens launched on 5 december?",
                 "what are the odds for pump.fun tokens launched on 2026-12?",
+                "what are the odds for tokens launched after launchpad migration?",
+                "what is the 2x rate 48 hours after launch for pump.fun pools?",
                 "what is the 2x rate at 48h volume below $100k?",
                 "what are the odds for pump.fun tokens launched last week?",
                 "what are the odds for pump.fun tokens launched 2 days ago?",
