@@ -188,6 +188,8 @@ class TestAskParser(unittest.TestCase):
         for question in (
                 "what is the death rate at 72h for pump.fun pools?",
                 "what is the 72h death rate for pump.fun pools?",
+                "what is the death rate at 2 weeks for pump.fun pools?",
+                "what is the 5x rate by 3 weeks for pump.fun pools?",
                 "what is the 48h 2x rate for pump.fun pools?",
                 "what is the 5x by 24h rate for pump.fun pools?",
                 "what is the liquidity-lock rate for pump.fun pools?",
@@ -203,6 +205,11 @@ class TestAskParser(unittest.TestCase):
                 now=self.NOW)
             self.assertEqual(plan["outcome"], outcome)
             self.assertEqual(plan["metric_filters"], [])
+
+    def test_one_week_is_the_supported_seven_day_death_outcome(self):
+        plan = parse_question("what is the death rate at 1 week for pump.fun pools?",
+                              now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_7d")
 
     def test_mortality_is_a_death_outcome(self):
         plan = parse_question("what is the mortality rate at 48h for pump.fun pools?",

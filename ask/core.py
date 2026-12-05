@@ -143,15 +143,19 @@ def _multiple_horizon(q, multiple):
     """Explicit horizon attached to a multiple, or None when unspecified."""
     m = re.search(
         rf"\b{multiple}x\s*(?:(?:rate|odds|share|chance|probability)\s*)?(?:@|at|by|within|in)\s*"
-        rf"(?:the\s+)?(?:first\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\b(?!\s+volume\b)", q)
+        rf"(?:the\s+)?(?:first\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?|weeks?|months?)\b(?!\s+volume\b)", q)
     if not m:
         m = re.search(
-            rf"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\s+{multiple}x\s*"
+            rf"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+{multiple}x\s*"
             rf"(?:rate|odds|share|chance|probability)?\b", q)
     if not m:
         return None
     n = int(m.group(1))
     unit = m.group(2)
+    if unit.startswith("w"):
+        return n * 168
+    if unit.startswith("m"):
+        return -1
     return n * (24 if unit.startswith("d") else 1)
 
 
@@ -163,8 +167,18 @@ def _parse_outcome(q):
         dead = re.search(
             r"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\s+"
             r"(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b", q)
+    if not dead:
+        dead = re.search(
+            r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\s*@?\s*"
+            r"(?:at\s+|within\s+|by\s+|in\s+)?(?:exactly\s+)?(\d+)\s*(weeks?|months?)\b", q)
     if dead:
-        hours = int(dead.group(1)) * (24 if dead.group(2).startswith("d") else 1)
+        unit = dead.group(2)
+        if unit.startswith("w"):
+            hours = int(dead.group(1)) * 168
+        elif unit.startswith("m"):
+            hours = -1
+        else:
+            hours = int(dead.group(1)) * (24 if unit.startswith("d") else 1)
         if hours == 24:
             return "dead_24h"
         if hours == 48:
