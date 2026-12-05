@@ -1001,6 +1001,8 @@ class TestAPI(unittest.TestCase):
                 f"/api/blink?mint={mint}", {"account": NEW_POOL})
         self.assertEqual(status, 429)
         self.assertEqual(headers["retry-after"], "4321")
+        self.assertIn("retry-after",
+                      headers["access-control-expose-headers"].lower())
         self.assertEqual(d["message"], "paid build limit")
 
     def test_blink_errors_are_action_errors(self):

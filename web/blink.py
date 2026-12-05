@@ -20,7 +20,7 @@ ACTION_HEADERS = [
     ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
     ("Access-Control-Allow-Headers",
      "Content-Type, x-blockchain-ids, x-action-version"),
-    ("Access-Control-Expose-Headers", "x-blockchain-ids, x-action-version"),
+    ("Access-Control-Expose-Headers", "x-blockchain-ids, x-action-version, Retry-After"),
     ("x-blockchain-ids", CHAIN_ID),
     ("x-action-version", ACTION_VERSION),
 ]
