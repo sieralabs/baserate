@@ -812,7 +812,7 @@ def parse_question(question, now=None):
     if re.search(r"\bor\b", q):
         raise UnsupportedQuestion(
             "boolean OR constraints are not supported; ask one constraint at a time")
-    if re.search(r"\b(?:the\s+)?solana\s+(?:token|pool|coin)\b", q):
+    if re.search(r"\b(?:the\s+)?solana\s+(?:token|pool|coin)\b(?!\s+(?:tokens|pools|coins)\b)", q):
         raise UnsupportedQuestion(
             "single-asset questions are not cohort aggregations; ask about cohort tokens/pools")
     if re.search(r"\bsolana\b", q) and not re.search(

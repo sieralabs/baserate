@@ -328,6 +328,8 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["kind"], "cohort_count")
         plan = parse_question("what are the odds for solana pump.fun tokens?", now=self.NOW)
         self.assertEqual(plan["launchpad"], "pump-fun")
+        plan = parse_question("how many solana token pools launched yesterday?", now=self.NOW)
+        self.assertEqual(plan["kind"], "cohort_count")
 
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
