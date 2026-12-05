@@ -408,8 +408,16 @@ def _reject_unsupported_time_constraint(q, time_filter):
     month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
     if re.search(rf"\bin\s+(?:{month_names})\b", q):
         raise UnsupportedQuestion("month filters need an exact calendar date")
-    if re.search(rf"\bon\s+(?:{month_names})\b(?!\s+\d{{1,2}})", q):
-        raise UnsupportedQuestion("month filters need an exact calendar date")
+    if re.search(
+            rf"\bon\s+(?:{month_names})\b"
+            rf"(?!\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b)", q):
+        raise UnsupportedQuestion("month filters need an exact calendar date with a year")
+    if re.search(
+            rf"\bon\s+\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{month_names})\b"
+            rf"(?!\s+\d{{4}}\b)", q):
+        raise UnsupportedQuestion("month filters need an exact calendar date with a year")
+    if re.search(r"\bon\s+\d{4}-\d{2}\b(?!-\d{2}\b)", q):
+        raise UnsupportedQuestion("ISO birth-date filters need a full YYYY-MM-DD date")
 
 
 def _comparison_word(q):
