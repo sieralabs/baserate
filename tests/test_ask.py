@@ -219,8 +219,10 @@ class TestAskParser(unittest.TestCase):
                               now=self.NOW)
         self.assertEqual(plan["kind"], "cohort_count")
         self.assertEqual(plan["launchpad"], "testpad")
-        plan = parse_question("how many tokens launched yesterday?", now=self.NOW)
-        self.assertIsNone(plan["launchpad"])
+        for question in ("how many tokens launched yesterday?",
+                         "how many new tokens launched yesterday?"):
+            plan = parse_question(question, now=self.NOW)
+            self.assertIsNone(plan["launchpad"], question)
 
     def test_unrepresentable_constraints_fail_closed(self):
         for question in (
