@@ -38,7 +38,7 @@ def actions_json():
 
 
 def valid_address(value):
-    return bool(ADDRESS_RE.match((value or "").strip()))
+    return isinstance(value, str) and bool(ADDRESS_RE.match(value.strip()))
 
 
 def error_body(message):
@@ -176,9 +176,13 @@ def card_summary(payload):
     score = payload["score"]
     odds = score.get("odds") or {}
     token = pool.get("symbol") or pool.get("name") or "This token"
+    data_label = {"live": "live", "cached": "cached copy",
+                  "cohort_snapshot": "cohort snapshot"}.get(
+                      pool.get("data"), pool.get("data") or "unknown")
     lines = [
         f"{token} on {pool.get('launchpad') or 'unknown'}, "
-        f"{pool.get('age_hours', 0):.1f}h old",
+        f"{pool.get('age_hours', 0):.1f}h old when scored",
+        f"Data: {data_label}, scored {pool.get('scored_at') or 'unknown'}",
         odd_line("dead@24h", odds.get("dead_next24h") or {}),
         odd_line("2x by 7d", odds.get("reached_2x_7d") or {}),
         "N is the number of nearest labelled pools observable for that outcome.",

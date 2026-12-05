@@ -779,6 +779,26 @@ class TestAPI(unittest.TestCase):
                     href = payload["links"]["actions"][0]["href"]
                     self.assertTrue(
                         href.startswith(f"{scheme}://public.example/"), href)
+            def duplicate_header(name, values):
+                con = http.client.HTTPConnection("127.0.0.1", self.port,
+                                                 timeout=60)
+                con.putrequest("GET", "/api/blink", skip_host=True,
+                               skip_accept_encoding=True)
+                con.putheader("Host", "public.example")
+                for value in values:
+                    con.putheader(name, value)
+                con.endheaders()
+                response = con.getresponse()
+                payload = json.loads(response.read())
+                con.close()
+                return payload["links"]["actions"][0]["href"]
+
+            href = duplicate_header(
+                "Forwarded", ["for=203.0.113.1;proto=http",
+                              "for=10.0.0.1;proto=https"])
+            self.assertTrue(href.startswith("https://public.example/"), href)
+            href = duplicate_header("X-Forwarded-Proto", ["http", "https"])
+            self.assertTrue(href.startswith("https://public.example/"), href)
         finally:
             server.Handler.trust_proxy = old_trust
 
@@ -944,12 +964,39 @@ class TestAPI(unittest.TestCase):
         pool, count = blink.resolve_mint(db, mint)
         self.assertEqual((pool["address"], count), (base, 3))
 
+    def test_blink_action_error_contract_for_rate_limit_and_failure(self):
+        mint = addr("BmkMint", 0)
+        with mock.patch.object(server.Handler.book, "allow",
+                               return_value=False):
+            status, headers, body = self.get(f"/api/blink?mint={mint}")
+        self.assertEqual(status, 429)
+        self.assertIn("message", json.loads(body))
+        self.assertEqual(headers["x-action-version"], "2.4")
+        with mock.patch.object(self.svc, "card",
+                               side_effect=RuntimeError("boom")):
+            status, headers, body = self.get(f"/api/blink?mint={mint}")
+        self.assertEqual(status, 500)
+        self.assertIn("message", json.loads(body))
+        self.assertEqual(headers["x-action-version"], "2.4")
+
+    def test_blink_preserves_card_retry_after(self):
+        mint = addr("BmkMint", 0)
+        refusal = ({"ok": False, "detail": "paid build limit",
+                    "retry_after_s": 4321}, 429)
+        with mock.patch.object(self.svc, "card", return_value=refusal):
+            status, headers, d = self.post_json(
+                f"/api/blink?mint={mint}", {"account": NEW_POOL})
+        self.assertEqual(status, 429)
+        self.assertEqual(headers["retry-after"], "4321")
+        self.assertEqual(d["message"], "paid build limit")
+
     def test_blink_errors_are_action_errors(self):
         mint = addr("LiveMint", 0)
         bad_paths = [
             ("/api/blink?mint=not-a-mint", {"account": NEW_POOL}, 400),
             (f"/api/blink?mint={addr('Nobody', 0)}", {"account": NEW_POOL}, 404),
             (f"/api/blink?mint={mint}", {}, 400),
+            (f"/api/blink?mint={mint}", {"account": ["bad"]}, 400),
         ]
         for path, body, want in bad_paths:
             with self.subTest(path=path, body=body):
