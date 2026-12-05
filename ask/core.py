@@ -82,10 +82,10 @@ LAUNCHPAD_ALIASES = {
     "pumpfun": "pump-fun",
     "pump fun": "pump-fun",
     "pump-fun": "pump-fun",
-    "pump.swap": "pump-swap",
-    "pumpswap": "pump-swap",
-    "pump swap": "pump-swap",
-    "pump-swap": "pump-swap",
+    "pump.swap": "pumpswap",
+    "pumpswap": "pumpswap",
+    "pump swap": "pumpswap",
+    "pump-swap": "pumpswap",
     "raydium": "raydium",
     "meteora": "meteora",
     "orca": "orca",
@@ -139,33 +139,80 @@ def _normalize(question):
     return q
 
 
+def _multiple_horizon(q, multiple):
+    """Explicit horizon attached to a multiple, or None when unspecified."""
+    m = re.search(
+        rf"\b{multiple}x\s*(?:@|by|within|in)\s*"
+        rf"(?:the\s+)?(?:first\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
+    if not m:
+        return None
+    n = int(m.group(1))
+    unit = m.group(2)
+    return n * (24 if unit.startswith("d") else 1)
+
+
 def _parse_outcome(q):
     dead = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
-        r"(?:at\s+|within\s+|by\s+)?(24|48)\s*(?:h|hours?)\b", q)
+        r"(?:at\s+|within\s+|by\s+|in\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
     if dead:
-        return "dead_24h" if dead.group(1) == "24" else "dead_48h"
+        hours = int(dead.group(1)) * (24 if dead.group(2).startswith("d") else 1)
+        if hours == 24:
+            return "dead_24h"
+        if hours == 48:
+            return "dead_48h"
+        if hours == 168:
+            return "dead_7d"
+        raise UnsupportedQuestion(
+            "death outcomes are supported only at 24h, 48h, and 7d")
     if re.search(
             r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
-            r"(?:at\s+|within\s+|by\s+)?(?:7\s*(?:d|days?)|seven\s+days)\b", q):
+            r"(?:at\s+|within\s+|by\s+|in\s+)?(?:seven\s+days|a\s+week|one\s+week)\b", q):
         return "dead_7d"
-    if re.search(r"\b(?:reach(?:ed|es|ing)?|hit|make|made)\s*(?:a\s*)?5x\b|\b5x\b", q):
-        return "reached_5x_7d"
-    if re.search(r"\b(?:reach(?:ed|es|ing)?|hit|make|made)\s*(?:a\s*)?2x\b|\b2x\b", q):
-        if re.search(r"\b24\s*(?:h|hours?)\b", q):
-            return "reached_2x_24h"
-        return "reached_2x_7d"
+    if re.search(
+            r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
+            r"(?:at\s+|within\s+|by\s+|in\s+)?(?:a\s+month|one\s+month|weeks?|months?)\b", q):
+        raise UnsupportedQuestion(
+            "death outcomes are supported only at 24h, 48h, and 7d")
+
+    for multiple, supported in ((2, {24: "reached_2x_24h", 168: "reached_2x_7d"}),
+                                (5, {168: "reached_5x_7d"})):
+        if not re.search(rf"\b{multiple}x\b", q):
+            continue
+        hours = _multiple_horizon(q, multiple)
+        if hours is None:
+            return supported[168]
+        if hours in supported:
+            return supported[hours]
+        supported_text = " or ".join(
+            "24h" if h == 24 else "7d" for h in sorted(supported))
+        raise UnsupportedQuestion(
+            f"{multiple}x outcomes are supported only at {supported_text}")
+    if re.search(r"\b(?:3x|4x|10x|\d+x)\b", q):
+        raise UnsupportedQuestion("multiple outcomes are supported only for 2x and 5x")
+    if re.search(r"\bsurvival\s+(?:rate|odds|share|chance|probability)\b", q):
+        raise UnsupportedQuestion(
+            "survival rates are not a stored outcome; ask for a death outcome instead")
+    if re.search(
+            r"\b(?:liquidity[- ]lock|locked liquidity|migration|graduation|sniper|wallet|volume|price|liquidity)"
+            r"\s+(?:rate|odds|share|chance|probability)\b", q):
+        raise UnsupportedQuestion(
+            "that outcome is not in the labelled cohort tables")
     # The product's headline base-rate question is death at the 24h check.
     return "dead_24h"
 
 
 def _parse_launchpad(q):
     for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
-        if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", q):
+        if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?![a-z0-9-])", q):
             return LAUNCHPAD_ALIASES[alias]
     m = re.search(
         r"\b(?:for|on)\s+([a-z0-9][a-z0-9_. -]{1,40}?)\s+"
         r"(?:tokens|token|pools|pool|coins|coin)\b", q)
+    if not m:
+        m = re.search(
+            r"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{0,40})\s+"
+            r"(?:tokens|token|pools|pool|coins|coin)\b", q)
     if not m:
         return None
     raw = m.group(1).strip(" .-")
@@ -192,6 +239,7 @@ def _parse_metric_filters(q):
     metric_alt = "|".join(re.escape(k) for k in sorted(METRICS, key=len, reverse=True))
     number = r"(\d[\d,]*(?:\.\d+)?)\s*([kmb])?"
     found = []
+    matched_spans = []
     forward = re.compile(
         rf"\b(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
         rf"\$?\s*{number}\s*(?:usd\s*)?({metric_alt})\b")
@@ -226,8 +274,17 @@ def _parse_metric_filters(q):
                     "op_label": op_label, "value": value, "label": label}
             if item not in found:
                 found.append(item)
+            matched_spans.append(m.span())
     if len(found) > MAX_FILTERS:
         raise UnsupportedQuestion("too many numeric filters; ask a simpler question")
+    ops = (r"under|below|less than|at most|no more than|over|above|"
+           r"greater than|more than|at least")
+    candidates = re.compile(rf"\b(?:{ops})\s*\$?\s*{number}\b")
+    for m in candidates.finditer(q):
+        if not any(start < m.end() and end > m.start()
+                   for start, end in matched_spans):
+            raise UnsupportedQuestion(
+                "that numeric constraint is not one of the supported market fields")
     return found
 
 
@@ -286,6 +343,17 @@ def _parse_time_filter(q, now):
     return None
 
 
+def _comparison_word(q):
+    """The ranking word, excluding 'most/least' inside metric operators."""
+    for m in re.finditer(
+            r"\b(lowest|smallest|least|highest|largest|most|best|worst)\b", q):
+        before = q[:m.start()].rstrip()
+        if m.group(1) in ("least", "most") and before.endswith("at"):
+            continue
+        return m.group(1)
+    return None
+
+
 def parse_question(question, now=None):
     """Parse a question into a deterministic query plan.
 
@@ -299,19 +367,21 @@ def parse_question(question, now=None):
     if len(q) > 500:
         raise UnsupportedQuestion("questions are limited to 500 characters")
     now = _utcnow(now)
+    if re.search(r"\bor\b", q):
+        raise UnsupportedQuestion(
+            "boolean OR constraints are not supported; ask one constraint at a time")
     outcome = _parse_outcome(q)
     launchpad = _parse_launchpad(q)
     metric_filters = _parse_metric_filters(q)
     time_filter = _parse_time_filter(q, now)
 
     comparison = re.search(r"\b(?:which|what)\s+(?:launchpad|dex|platform)\b", q)
-    compare_word = re.search(
-        r"\b(lowest|smallest|least|highest|largest|most|best|worst)\b", q)
+    compare_word = _comparison_word(q)
     if comparison or re.search(r"\bcompare\s+(?:launchpads|dexes|platforms)\b", q):
         if not compare_word:
             raise UnsupportedQuestion(
                 "launchpad comparisons need lowest, highest, best, or worst")
-        word = compare_word.group(1)
+        word = compare_word
         if word in ("lowest", "smallest", "least"):
             direction = "asc"
         elif word in ("highest", "largest", "most"):
@@ -330,10 +400,13 @@ def parse_question(question, now=None):
             "supported questions ask for a cohort rate, a cohort count, or the "
             "lowest/highest launchpad for a supported outcome")
 
+    outcome_explicit = bool(re.search(
+        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\b|\b[25]x\b", q))
     return {
         "kind": kind,
         "question": original,
         "outcome": outcome,
+        "outcome_explicit": outcome_explicit,
         "outcome_label": OUTCOMES[outcome]["label"],
         "outcome_short": OUTCOMES[outcome]["short"],
         "direction": direction if kind == "launchpad_comparison" else None,
@@ -403,7 +476,19 @@ def execute_plan(registry_path, plan):
     try:
         con = sqlite3.connect(f"file:{registry_path}?mode=ro", uri=True)
         try:
-            if kind == "cohort_count":
+            if kind == "cohort_count" and plan.get("outcome_explicit"):
+                sql = ("SELECT COUNT(*) AS matched, "
+                       "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value IS NOT NULL "
+                       "THEN 1 ELSE 0 END), 0) AS observable, "
+                       "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value = 1 "
+                       "THEN 1 ELSE 0 END), 0) AS successes "
+                       f"{_base_from(plan['outcome'])} WHERE {where}")
+                row = con.execute(sql, [plan["outcome"]] + params).fetchone()
+                matched, observable, successes = (int(row[0] or 0), int(row[1] or 0),
+                                                  int(row[2] or 0))
+                result = _rate_result(kind, plan["outcome"], matched, observable,
+                                      successes)
+            elif kind == "cohort_count":
                 sql = (f"SELECT COUNT(*) AS matched {_base_from()} WHERE {where}")
                 row = con.execute(sql, params).fetchone()
                 matched = row[0] or 0
@@ -447,13 +532,15 @@ def execute_plan(registry_path, plan):
             con.close()
     except sqlite3.Error as e:
         raise DataUnavailable(f"the registry cohort tables could not be read: {e}")
-    if kind == "cohort_rate":
+    outcome_joined = (kind == "cohort_rate" or
+                      (kind == "cohort_count" and plan.get("outcome_explicit")))
+    if outcome_joined:
         params = [plan["outcome"]] + params
     result["query"] = {
         "sql": _one_line(sql),
         "params": params,
-        "source_tables": (["pool_cohort", "pools"] if kind == "cohort_count"
-                          else ["pool_cohort", "pool_outcomes", "pools"]),
+        "source_tables": (["pool_cohort", "pool_outcomes", "pools"] if outcome_joined
+                          else ["pool_cohort", "pools"]),
         "read_only": True,
     }
     return result
@@ -504,8 +591,23 @@ def format_answer(plan, result):
     scope = _scope(plan)
     if result["kind"] == "cohort_count":
         matched = result["matched"]
-        return (f"The cohort has {matched:,} matching {scope}. "
-                f"N={matched:,} matched survivorship-free labelled pools.")
+        if not plan.get("outcome_explicit"):
+            return (f"The cohort has {matched:,} matching {scope}. "
+                    f"N={matched:,} matched survivorship-free labelled pools.")
+        n, successes = result["n"], result["successes"]
+        if not n:
+            if matched:
+                return ("This cannot be answered from the cohort yet: "
+                        f"{matched:,} {scope} match, but none has an observable "
+                        f"{outcome['label']} outcome, so N=0 and no count is computed.")
+            return ("This cannot be answered from the cohort: no survivorship-free "
+                    f"labelled {scope} match, so N=0 and no count is computed.")
+        answer = (f"{successes:,} of {n:,} observable {scope} {outcome['past']}. "
+                  f"N={n:,} observable pools.")
+        if result["censored"]:
+            answer += (f" {result['censored']:,} matching pools are censored or "
+                       "unlabelled for this outcome.")
+        return answer
     if result["kind"] == "cohort_rate":
         n, successes, matched = result["n"], result["successes"], result["matched"]
         if not n:

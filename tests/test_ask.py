@@ -26,12 +26,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "capture"))
 sys.path.insert(0, os.path.join(ROOT, "features"))
+sys.path.insert(0, os.path.join(ROOT, "web"))
 
 import calendar
 import features                              # noqa: E402
 from ask import UnsupportedQuestion, answer_question, parse_question  # noqa: E402
 from builder import SCHEMA as COHORT_SCHEMA, build_missing  # noqa: E402
 from registry import SCHEMA as REGISTRY_SCHEMA  # noqa: E402
+import service as web_service               # noqa: E402
 
 HOUR = 3600
 ISO = "%Y-%m-%dT%H:%M:%SZ"
@@ -175,6 +177,57 @@ class TestAskParser(unittest.TestCase):
         with self.assertRaises(UnsupportedQuestion):
             parse_question("which wallets sniped the most tokens?", now=self.NOW)
 
+    def test_unsupported_outcomes_fail_closed(self):
+        for question in (
+                "what is the death rate at 72h for pump.fun pools?",
+                "what is the 5x by 24h rate for pump.fun pools?",
+                "what is the liquidity-lock rate for pump.fun pools?"):
+            with self.assertRaises(UnsupportedQuestion, msg=question):
+                parse_question(question, now=self.NOW)
+
+    def test_metric_and_birth_windows_do_not_change_multiple_horizon(self):
+        for question in (
+                "what is the 2x rate for pools with 24h volume above $10k?",
+                "what is the 2x rate for pools launched in the last 24 hours?"):
+            plan = parse_question(question, now=self.NOW)
+            self.assertEqual(plan["outcome"], "reached_2x_7d", question)
+        plan = parse_question("what is the 2x by 24h rate for pump.fun pools?",
+                              now=self.NOW)
+        self.assertEqual(plan["outcome"], "reached_2x_24h")
+
+    def test_metric_operator_words_do_not_reverse_comparison(self):
+        plan = parse_question(
+            "which launchpad has the lowest dead@24h for tokens with mcap at most $100k?",
+            now=self.NOW)
+        self.assertEqual(plan["direction"], "asc")
+        plan = parse_question(
+            "which launchpad has the lowest dead@24h for tokens with mcap at least $100k?",
+            now=self.NOW)
+        self.assertEqual(plan["direction"], "asc")
+
+    def test_compound_launchpad_names_and_pumpswap_registry_key(self):
+        plan = parse_question("what are the odds for raydium-launchlab tokens?",
+                              now=self.NOW)
+        self.assertEqual(plan["launchpad"], "raydium-launchlab")
+        plan = parse_question("what are the odds for pumpswap tokens?",
+                              now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pumpswap")
+
+    def test_custom_launchpad_in_count_question(self):
+        plan = parse_question("how many testpad tokens launched yesterday?",
+                              now=self.NOW)
+        self.assertEqual(plan["kind"], "cohort_count")
+        self.assertEqual(plan["launchpad"], "testpad")
+        plan = parse_question("how many tokens launched yesterday?", now=self.NOW)
+        self.assertIsNone(plan["launchpad"])
+
+    def test_unrepresentable_constraints_fail_closed(self):
+        for question in (
+                "what are the odds for pump.fun tokens with holders above 100?",
+                "what are the odds for pump.fun tokens with mcap under $100k or over $1m?"):
+            with self.assertRaises(UnsupportedQuestion, msg=question):
+                parse_question(question, now=self.NOW)
+
 
 class TestAskFixture(unittest.TestCase):
     @classmethod
@@ -238,6 +291,25 @@ class TestAskFixture(unittest.TestCase):
         self.assertEqual(payload["result"]["n"], 0)
         self.assertIn("cannot be answered", payload["answer"])
         self.assertIsNone(payload["result"]["p"])
+
+    def test_registry_error_does_not_expose_paths_or_sqlite_details(self):
+        missing = os.path.join(self.tmp, "missing", "registry.db")
+        svc = web_service.CardService(
+            missing, cache_dir=os.path.join(self.tmp, "ask-missing-cache"),
+            key_file=os.path.join(self.tmp, "no-such-key"))
+        payload, status = svc.ask("what are the odds for pump.fun tokens?")
+        self.assertEqual(status, 503)
+        self.assertEqual(payload["error"], "cohort_unavailable")
+        self.assertNotIn(missing, payload["detail"])
+        self.assertNotIn("sqlite", payload["detail"].lower())
+
+    def test_outcome_qualified_count(self):
+        out = answer_question(
+            self.db, "how many pump.fun tokens died at 24h?", now=datetime(2026, 12, 5))
+        self.assertEqual(out["result"]["successes"], 1)
+        self.assertEqual(out["result"]["n"], 3)
+        self.assertIn("1 of 3", out["answer"])
+        self.assertIn("pool_outcomes", out["query"]["source_tables"])
 
     def test_count_query(self):
         payload = answer_question(

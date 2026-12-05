@@ -3,7 +3,7 @@
 
 Examples:
   python3 -m ask "what are the odds for pump.fun tokens launched yesterday?"
-  python3 -m ask --json "which launchpad has the lowest dead@24h for tokens under $100k mcap?"
+  python3 -m ask --json 'which launchpad has the lowest dead@24h for tokens under $100k mcap?'
 """
 
 import argparse

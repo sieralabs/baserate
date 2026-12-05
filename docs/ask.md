@@ -14,7 +14,7 @@ plain no-data answer rather than a guess.
 python3 -m ask "what are the odds for pump.fun tokens launched yesterday?"
 
 # CLI: full JSON payload
-python3 -m ask --json "which launchpad has the lowest dead@24h for tokens under $100k mcap?"
+python3 -m ask --json 'which launchpad has the lowest dead@24h for tokens under $100k mcap?'
 
 # API, on the existing web service
 curl 'http://127.0.0.1:3000/api/ask?q=what%20are%20the%20odds%20for%20pump.fun%20tokens%20launched%20yesterday%3F'
@@ -64,7 +64,10 @@ how many pools under $1m fdv launched in the last 24 hours?
 ```
 
 Counts use the same cohort eligibility rules as rates: labelled pools with
-candles in the unbiased survivorship-free stratum.
+candles in the unbiased survivorship-free stratum. When a count names an
+outcome (“how many pump.fun tokens died at 24h?”), the numerator counts only
+pools whose stored outcome label is true and `N` is the observable-outcome
+denominator. Otherwise the count is the number of matching cohort pools.
 
 ## Filters
 
@@ -79,7 +82,9 @@ The parser understands these filters when phrased in either direction
 
 Supported operators: under/below/less than, at most, over/above/more than,
 and at least. Amounts accept plain numbers, commas, `$`, and `k`, `m`, or
-`b` suffixes.
+`b` suffixes. Constraints are conjunctive only: unsupported metrics and
+Boolean `or` alternatives fail closed instead of being silently ignored or
+rewritten.
 
 These market fields are first-sighting registry snapshots, not live market
 data. Rows with a missing value do not match a numeric comparison; the
@@ -95,7 +100,7 @@ Time filters are UTC and can be:
 
 Launchpads can be named explicitly (`pump.fun`, `pump.fun`-style aliases,
 PumpSwap, Raydium, Meteora, Orca, Jupiter) or as `<name> tokens` / `<name>
-pools`; names are normalized to the registry's hyphenated DEX spelling.
+pools`; names are normalized to the registry's DEX spelling.
 
 ## Answer contract
 
@@ -103,8 +108,8 @@ A successful `/api/ask` response contains:
 
 - `answer` — the plain-English answer;
 - `parsed` — the deterministic interpretation of the question;
-- `result.n` / `result.lookalike_count` — the number of matched cohort pools
-  with an observable outcome (`N`);
+- `result.n` / `result.lookalike_count` — `N`: matched cohort pools for an
+  ordinary count, otherwise matched pools with an observable outcome;
 - `result.successes`, `result.p`, `result.ci95` — the outcome count, rate,
   and Wilson 95% interval;
 - `result.censored` — matched pools whose outcome window is not observable

@@ -227,15 +227,21 @@ class CardService:
     def ask(self, question):
         """Answer a cohort question, or return an API-shaped error."""
         try:
-            return (ask.answer_question(self.registry, question,
-                                        provenance=self.stats()), 200)
+            payload = ask.answer_question(self.registry, question)
+            payload["provenance"] = self.stats()
+            return payload, 200
         except ask.UnsupportedQuestion as e:
             return {"ok": False, "error": "unsupported_question",
                     "detail": str(e),
                     "supported_patterns": "docs/ask.md"}, 400
-        except ask.DataUnavailable as e:
+        except sqlite3.Error:
             return {"ok": False, "error": "cohort_unavailable",
-                    "detail": str(e)}, 503
+                    "detail": "the cohort registry is unavailable or incomplete; "
+                              "no answer is computed"}, 503
+        except ask.DataUnavailable:
+            return {"ok": False, "error": "cohort_unavailable",
+                    "detail": "the cohort registry is unavailable or incomplete; "
+                              "no answer is computed"}, 503
 
     def _provenance(self, launchpad):
         by_dex = self.engine().by_dex
