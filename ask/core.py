@@ -197,6 +197,9 @@ def _parse_outcome(q):
         raise UnsupportedQuestion(
             "death outcomes are supported only at 24h, 48h, and 7d")
 
+    if re.search(r"\bfirst\s+(?:reach(?:ed|es)?|hit|make|made)\s+(?:a\s*)?[25]x\b", q):
+        raise UnsupportedQuestion(
+            "exact first-hit timing is not stored; ask for reaching a multiple by a horizon")
     mentioned_multiples = [str(m) for m in (2, 5) if re.search(rf"\b{m}x\b", q)]
     if len(mentioned_multiples) > 1:
         raise UnsupportedQuestion(

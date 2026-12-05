@@ -190,6 +190,7 @@ class TestAskParser(unittest.TestCase):
                 "what is the 72h death rate for pump.fun pools?",
                 "what is the death rate at 2 weeks for pump.fun pools?",
                 "what is the 5x rate by 3 weeks for pump.fun pools?",
+                "what share first reached 2x at exactly 24 hours?",
                 "what is the 48h 2x rate for pump.fun pools?",
                 "what is the 5x by 24h rate for pump.fun pools?",
                 "what is the liquidity-lock rate for pump.fun pools?",
