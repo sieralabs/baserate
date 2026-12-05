@@ -571,6 +571,15 @@ class TestAskParser(unittest.TestCase):
             self.assertEqual(con.execute(
                 "SELECT obs_end FROM pool_cohort WHERE address=?",
                 ("merge-pool",)).fetchone()[0], iso(BIRTH + 151 * HOUR))
+            record["candles"] = candles[20:]
+            with open(ndjson, "w") as f:
+                f.write(json.dumps(record) + "\n")
+            import_ndjson(con, ndjson, iso(BIRTH + 152 * HOUR))
+            rows = con.execute(
+                "SELECT ts, volume FROM ohlcv_candles WHERE pool_address=? ORDER BY ts",
+                ("merge-pool",)).fetchall()
+            self.assertEqual(len(rows), 100)
+            self.assertEqual(rows[0][0], candles[0][0])
             con.close()
 
     def test_max_calendar_date_fails_closed(self):
