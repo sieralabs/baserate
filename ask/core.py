@@ -946,13 +946,16 @@ def execute_plan(registry_path, plan):
                        "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value IS NOT NULL "
                        "THEN 1 ELSE 0 END), 0) AS observable, "
                        "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value = 1 "
-                       "THEN 1 ELSE 0 END), 0) AS successes "
+                       "THEN 1 ELSE 0 END), 0) AS successes, "
+                       "COALESCE(SUM(CASE WHEN o.address IS NULL "
+                       "THEN 1 ELSE 0 END), 0) AS missing "
                        f"{_base_from(plan['outcome'])} WHERE {where}")
                 row = con.execute(sql, [plan["outcome"]] + params).fetchone()
-                matched, observable, successes = (int(row[0] or 0), int(row[1] or 0),
-                                                  int(row[2] or 0))
+                matched, observable, successes, missing = (
+                    int(row[0] or 0), int(row[1] or 0), int(row[2] or 0),
+                    int(row[3] or 0))
                 result = _rate_result(kind, plan["outcome"], matched, observable,
-                                      successes)
+                                      successes, missing)
             elif kind == "cohort_count":
                 sql = (f"SELECT COUNT(*) AS matched {_base_from()} WHERE {where}")
                 row = con.execute(sql, params).fetchone()
@@ -964,27 +967,32 @@ def execute_plan(registry_path, plan):
                        "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value IS NOT NULL "
                        "THEN 1 ELSE 0 END), 0) AS observable, "
                        "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value = 1 "
-                       "THEN 1 ELSE 0 END), 0) AS successes "
+                       "THEN 1 ELSE 0 END), 0) AS successes, "
+                       "COALESCE(SUM(CASE WHEN o.address IS NULL "
+                       "THEN 1 ELSE 0 END), 0) AS missing "
                        f"{_base_from(plan['outcome'])} WHERE {where}")
                 row = con.execute(sql, [plan["outcome"]] + params).fetchone()
-                matched, observable, successes = (int(row[0] or 0), int(row[1] or 0),
-                                                  int(row[2] or 0))
+                matched, observable, successes, missing = (
+                    int(row[0] or 0), int(row[1] or 0), int(row[2] or 0),
+                    int(row[3] or 0))
                 result = _rate_result(kind, plan["outcome"], matched, observable,
-                                      successes)
+                                      successes, missing)
             elif kind == "launchpad_comparison":
                 sql = ("SELECT c.dex AS launchpad, COUNT(*) AS matched, "
                        "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value IS NOT NULL "
                        "THEN 1 ELSE 0 END), 0) AS observable, "
                        "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value = 1 "
-                       "THEN 1 ELSE 0 END), 0) AS successes "
+                       "THEN 1 ELSE 0 END), 0) AS successes, "
+                       "COALESCE(SUM(CASE WHEN o.address IS NULL "
+                       "THEN 1 ELSE 0 END), 0) AS missing "
                        f"{_base_from(plan['outcome'])} WHERE {where} "
                        "GROUP BY c.dex ORDER BY c.dex")
                 rows = []
-                for launchpad, matched, observable, successes in con.execute(
+                for launchpad, matched, observable, successes, missing in con.execute(
                         sql, [plan["outcome"]] + params):
                     r = _rate_result("launchpad_row", plan["outcome"],
                                      int(matched or 0), int(observable or 0),
-                                     int(successes or 0))
+                                     int(successes or 0), int(missing or 0))
                     r["launchpad"] = launchpad or "unknown"
                     rows.append(r)
                 ranked = _rank_rows(rows, plan["direction"])
@@ -1018,12 +1026,12 @@ def _rank_rows(rows, direction):
     return sorted(observable, key=lambda r: (r["p"], r["launchpad"]))
 
 
-def _rate_result(kind, outcome, matched, observable, successes):
+def _rate_result(kind, outcome, matched, observable, successes, missing=0):
     n = observable
-    censored = max(0, matched - observable)
+    censored = max(0, matched - observable - missing)
     out = {"kind": kind, "outcome": outcome, "matched": matched,
            "n": n, "lookalike_count": n, "successes": successes,
-           "censored": censored}
+           "censored": censored, "missing_labels": missing}
     if n:
         lo, hi = features.wilson(successes, n)
         out.update({"p": round(successes / n, 6),
@@ -1070,8 +1078,10 @@ def format_answer(plan, result):
         answer = (f"{successes:,} of {n:,} observable {scope} {outcome['past']}. "
                   f"N={n:,} observable pools.")
         if result["censored"]:
-            answer += (f" {result['censored']:,} matching pools are censored or "
-                       "unlabelled for this outcome.")
+            answer += f" {result['censored']:,} matching pools are censored for this outcome."
+        if result["missing_labels"]:
+            answer += (f" {result['missing_labels']:,} matching pools have no stored "
+                       "outcome label (rebuild pending).")
         return answer
     if result["kind"] == "cohort_rate":
         n, successes, matched = result["n"], result["successes"], result["matched"]
@@ -1089,7 +1099,9 @@ def format_answer(plan, result):
                 f"N={n:,}.")
         extras = []
         if result["censored"]:
-            extras.append(f"{result['censored']:,} matching pools are censored or unlabelled for this outcome.")
+            extras.append(f"{result['censored']:,} matching pools are censored for this outcome.")
+        if result["missing_labels"]:
+            extras.append(f"{result['missing_labels']:,} matching pools have no stored outcome label (rebuild pending).")
         if n < lookalike.ODDS_HIDDEN_BELOW_N:
             extras.append(f"Because N is below {lookalike.ODDS_HIDDEN_BELOW_N}, this is a descriptive cohort statistic rather than product-card odds.")
         return " ".join([base] + extras)
@@ -1113,6 +1125,10 @@ def format_answer(plan, result):
             others.append(f"{r['launchpad']} {_pct(r['p'])} N={r['n']:,}")
         if others:
             lead += " Other launchpads: " + "; ".join(others) + "."
+        missing = sum(r.get("missing_labels", 0) for r in result["rows"])
+        if missing:
+            lead += (f" {missing:,} matching pools have no stored outcome label "
+                     "(rebuild pending).")
         small = [r for r in rows if r["n"] < lookalike.ODDS_HIDDEN_BELOW_N]
         if small:
             lead += (f" Rows with N below {lookalike.ODDS_HIDDEN_BELOW_N} are descriptive cohort statistics, "

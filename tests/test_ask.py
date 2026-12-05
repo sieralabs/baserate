@@ -1006,6 +1006,24 @@ class TestAskFixture(unittest.TestCase):
         self.assertEqual(plan["outcome"], "dead_24h")
         self.assertEqual(plan["metric_filters"][0]["column"], "vol_h24_usd")
 
+
+    def test_missing_outcome_rows_are_reported_separately(self):
+        with tempfile.TemporaryDirectory() as td:
+            db = os.path.join(td, "registry.db")
+            shutil.copy(self.db, db)
+            con = sqlite3.connect(db)
+            con.execute("DELETE FROM pool_outcomes WHERE address=? AND outcome=?",
+                        ("pa", "dead_24h"))
+            con.commit()
+            con.close()
+            payload = answer_question(
+                db, "what are the odds for pump.fun tokens?", now=datetime(2026, 12, 5))
+            self.assertEqual(payload["result"]["matched"], 3)
+            self.assertEqual(payload["result"]["n"], 2)
+            self.assertEqual(payload["result"]["missing_labels"], 1)
+            self.assertEqual(payload["result"]["censored"], 0)
+            self.assertIn("no stored outcome label", payload["answer"])
+
     def test_count_query(self):
         payload = answer_question(
             self.db, f"how many pump.fun tokens launched on {DAY0}?",
