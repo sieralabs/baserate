@@ -164,6 +164,13 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["time"]["start"], "2026-12-04T00:00:00Z")
         self.assertEqual(plan["time"]["end"], "2026-12-05T00:00:00Z")
 
+    def test_abbreviated_hours_in_birth_windows(self):
+        plan = parse_question(
+            "what is the death rate at exactly 48 hrs for pools launched in the last 24 hrs?",
+            now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_48h")
+        self.assertEqual(plan["time"]["kind"], "rolling")
+
     def test_death_horizon_ignores_dates_and_volume_windows(self):
         plan = parse_question(
             "what is the death rate at 24h for pools with 24 hours volume above $10k on 5 december 2026?",
@@ -353,6 +360,7 @@ class TestAskParser(unittest.TestCase):
                 "what is the 2x rate at 48h volume below $100k?",
                 "what are the odds for pump.fun tokens launched last week?",
                 "what are the odds for pump.fun tokens launched in the last 2 weeks?",
+                "how many pools have exactly 24 hrs of trading history?",
                 "what are the odds for pump.fun tokens launched 2 days ago?",
                 "what are the odds for pump.fun tokens with mcap between $100k and $1m?",
                 "what are the odds for pump.fun tokens with mcap exactly $100k?",

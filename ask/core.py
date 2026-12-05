@@ -313,6 +313,10 @@ def _metric_key(metric):
 
 
 def _parse_metric_filters(q):
+    if re.search(
+            r"\b(?:exactly|equal(?:s|\s+to)?|around|approximately)\s*\d+\s*"
+            r"(?:h|hrs?|hours?|d|days?|weeks?|months?)\s+(?:of\s+)?(?:trading\s+)?history\b", q):
+        raise UnsupportedQuestion("trading-history constraints are not stored as metric filters")
     if re.search(r"\b\d\s*(?:sol|solana|eth|btc|usdc|usdt)\b", q):
         raise UnsupportedQuestion("metric filters are USD-denominated; token-currency prices are not stored")
     if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|>|<|=)\s*\$?\s*\d", q):
@@ -424,7 +428,7 @@ def _birth_time_constraint_count(q):
         rf"\bon\s+(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b", q))
     count += len(re.findall(r"\byesterday\b", q))
     count += len(re.findall(r"\btoday\b", q))
-    count += len(re.findall(r"\b(?:last|past)\s+\d+\s*(?:hours?|days?)\b", q))
+    count += len(re.findall(r"\b(?:last|past)\s+\d+\s*(?:hrs?|hours?|days?)\b", q))
     return count
 
 
@@ -446,7 +450,7 @@ def _parse_time_filter(q, now):
         return {"kind": "date", "start": _iso(midnight),
                 "end": _iso(midnight + timedelta(days=1)),
                 "label": "born today (UTC)"}
-    m = re.search(r"\b(?:last|past)\s+(\d+)\s*(hours?|days?)\b", q)
+    m = re.search(r"\b(?:last|past)\s+(\d+)\s*(hrs?|hours?|days?)\b", q)
     if m:
         n = int(m.group(1))
         if n <= 0 or n > 365:
