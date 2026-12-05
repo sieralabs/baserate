@@ -313,6 +313,8 @@ def _metric_key(metric):
 
 
 def _parse_metric_filters(q):
+    if re.search(r"\b(?:liquidity[- ]lock|liquidity[- ]locked|locked liquidity)\b", q):
+        raise UnsupportedQuestion("liquidity-lock constraints are not stored in the cohort tables")
     if re.search(
             r"\b(?:exactly|equal(?:s|\s+to)?|around|approximately)\s*\d+\s*"
             r"(?:h|hrs?|hours?|d|days?|weeks?|months?)\s+(?:of\s+)?(?:trading\s+)?history\b", q):

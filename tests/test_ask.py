@@ -371,6 +371,7 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pump.fun tokens launched last week?",
                 "what are the odds for pump.fun tokens launched in the last 2 weeks?",
                 "how many pools have exactly 24 hrs of trading history?",
+                "how many pools have mcap under $100k and liquidity locked in their pools?",
                 "what are the odds for pump.fun tokens launched 2 days ago?",
                 "what are the odds for pump.fun tokens with mcap between $100k and $1m?",
                 "what are the odds for pump.fun tokens with mcap exactly $100k?",
