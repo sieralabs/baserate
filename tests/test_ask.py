@@ -408,6 +408,13 @@ class TestAskFixture(unittest.TestCase):
         self.assertIn("1 of 3", out["answer"])
         self.assertIn("pool_outcomes", out["query"]["source_tables"])
 
+    def test_outcome_count_does_not_treat_outcome_as_launchpad(self):
+        out = answer_question(
+            self.db, "how many dead pools at 24h?", now=datetime(2026, 12, 5))
+        self.assertIsNone(out["parsed"]["launchpad"])
+        self.assertEqual(out["result"]["successes"], 1)
+        self.assertEqual(out["result"]["n"], 5)
+
     def test_count_query(self):
         payload = answer_question(
             self.db, f"how many pump.fun tokens launched on {DAY0}?",

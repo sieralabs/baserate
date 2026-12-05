@@ -272,7 +272,9 @@ def _parse_launchpad(q):
     for prefix in ("the ", "a ", "new ", "live "):
         if raw.startswith(prefix):
             raw = raw[len(prefix):]
-    if not raw or raw in {"tokens", "pools", "solana", "meme", "memecoin", "new", "live"}:
+    if not raw or raw in {"tokens", "pools", "solana", "meme", "memecoin", "new", "live",
+                          "dead", "death", "die", "died", "mortality", "reach",
+                          "reached", "hit"}:
         return None
     return re.sub(r"[-\s_.]+", "-", raw).strip("-")
 
