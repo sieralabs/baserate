@@ -355,26 +355,35 @@ def _parse_metric_filters(q):
         if hours != 24:
             raise UnsupportedQuestion("only birth 24h volume is available as a metric filter")
     metric_alt = "|".join(re.escape(k) for k in sorted(METRICS, key=len, reverse=True))
-    number = r"(\d[\d,]*(?:\.\d+)?)\s*([kmb])?"
+    number = r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*([kmb])?"
     found = []
     matched_spans = []
-    duration = r"(?:\d+\s*(?:h|hrs?|hours?|d|days?)\s+)?"
+    duration = r"(\d+\s*(?:h|hrs?|hours?|d|days?)\s+)?"
     forward = re.compile(
         rf"\b(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
         rf"\$?\s*{number}\s*(?:usd\s*)?{duration}({metric_alt})\b")
     reverse = re.compile(
         rf"\b{duration}({metric_alt})\s*(?:is\s*)?(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
-        rf"\$?\s*{number}(?:\s*usd)?(?=\s|$|[?,;.!])")
+        rf"\$?\s*{number}(?:\s*usd)?(?=\s|$|[^\w,])")
     for regex, reverse_order in ((forward, False), (reverse, True)):
         for m in regex.finditer(q):
             if reverse_order:
-                metric, op_text, number_text, suffix = m.groups()
+                duration_text, metric, op_text, number_text, suffix = m.groups()
             else:
-                op_text, number_text, suffix, metric = m.groups()
+                op_text, number_text, suffix, duration_text, metric = m.groups()
             key = _metric_key(metric)
             if key is None:
                 continue
             column, label = METRICS[key]
+            if duration_text:
+                duration_match = re.match(
+                    r"(\d+)\s*(h|hrs?|hours?|d|days?)\s*$", duration_text)
+                amount_n = int(duration_match.group(1))
+                unit = duration_match.group(2)
+                hours = amount_n * (24 if unit.startswith("d") else 1)
+                if key != "volume" or hours != 24:
+                    raise UnsupportedQuestion(
+                        "time-qualified metric filters are stored only as birth 24h volume")
             low = op_text.lower()
             if low in ("under", "below", "less than"):
                 op = "<"
@@ -455,7 +464,11 @@ def _parse_time_filter(q, now):
     explicit = _explicit_date(q)
     if explicit:
         day, label = explicit
-        return {"kind": "date", "start": _iso(day), "end": _iso(day + timedelta(days=1)),
+        try:
+            end = day + timedelta(days=1)
+        except OverflowError:
+            raise UnsupportedQuestion("the birth date must have a representable following UTC day")
+        return {"kind": "date", "start": _iso(day), "end": _iso(end),
                 "label": f"born on {label} (UTC)"}
     midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
     if re.search(r"\byesterday\b", q):
@@ -552,7 +565,7 @@ def parse_question(question, now=None):
         r"\b(?:tokens?|pools?|coins?)\s+and\s+(?:for|on)\s+[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b",
         filter_scan)
     if len(matched_pads) > 1 or compound_pads or re.search(
-            r"\band\s+(?!for\s|on\s)[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", filter_scan):
+            r"\band\s+(?!for\s|on\s|with\s)[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", filter_scan):
         raise UnsupportedQuestion(
             "launchpad filters cannot be combined; ask for one launchpad at a time")
     outcome = _parse_outcome(q, launchpad_span)

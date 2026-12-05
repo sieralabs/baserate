@@ -294,7 +294,8 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pools with mcap under 100k and volume above 10k for pump.fun tokens?",
                 "what are the odds for pools with reserve above 10k and price below 1 for pump.fun tokens?",
                 "what are the odds for pools with mcap under 100k and 1d volume above 10k USD for pump.fun tokens?",
-                "what are the odds for pools with mcap under 100k and 24 hours volume above 10k for pump.fun tokens?"):
+                "what are the odds for pools with mcap under 100k and 24 hours volume above 10k for pump.fun tokens?",
+                "what are the odds for pools with mcap under 100k and with volume above 10k for pump.fun tokens?"):
             plan = parse_question(question, now=self.NOW)
             self.assertEqual(plan["launchpad"], "pump-fun", question)
             self.assertEqual(len(plan["metric_filters"]), 2, question)
@@ -304,6 +305,22 @@ class TestAskParser(unittest.TestCase):
             parse_question(
                 "what are the odds for pools with mcap over " + "9" * 400 + "?",
                 now=self.NOW)
+
+    def test_parenthesized_comma_amount_is_not_truncated(self):
+        plan = parse_question(
+            "what are the odds for pools with mcap under $100,000?",
+            now=self.NOW)
+        self.assertEqual(plan["metric_filters"][0]["value"], 100000.0)
+
+    def test_time_qualified_nonvolume_metrics_fail_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for pools under $100k 7d market cap?",
+                now=self.NOW)
+
+    def test_max_calendar_date_fails_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what are the odds for tokens on 9999-12-31?", now=self.NOW)
 
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
@@ -369,6 +386,8 @@ class TestAskParser(unittest.TestCase):
                 "what share of pools are dead at both 24 hours and seven days?",
                 "what are the odds for pump.fun and raydium-launchlab tokens?",
                 "what are the odds for pump.fun tokens and for raydium-launchlab tokens?",
+                "what are the odds for pump.fun tokens and for testpad tokens?",
+                "what are the odds for pump.fun tokens and on testpad tokens?",
                 "what are the odds for pump.fun tokens launched today and in the last 24 hours?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and before 2026-01-01?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and 2 days ago?",
