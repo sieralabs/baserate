@@ -503,7 +503,7 @@ def _parse_metric_filters(q):
         if not any(start <= comma.start() and comma.end() <= end
                    for start, end in date_commas):
             raise UnsupportedQuestion("thousands separators must not be followed by spaces")
-    if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|>|<|=)\s*\$?\s*\d", q):
+    if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|≥|≤|>|<|=)\s*\$?\s*\d", q):
         raise UnsupportedQuestion("metric comparisons use words such as above, below, at most, or at least")
     if re.search(r"\bbetween\s*\$?\s*\d", q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
@@ -719,6 +719,7 @@ _RESIDUE_WORDS = {
     "launch", "launched", "launching", "born", "birth", "yesterday", "today",
     "last", "past", "hour", "hours", "hr", "hrs", "day", "days", "week", "weeks",
     "month", "months", "first", "exactly", "around", "approximately",
+    "one", "seven", "h", "d",
     "dead", "death", "die", "died", "mortality", "survival", "reach", "reached",
     "reaches", "hit", "make", "made", "multiple", "x",
     "mcap", "market", "cap", "fdv", "fully", "diluted", "valuation", "volume",
