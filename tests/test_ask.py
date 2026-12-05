@@ -365,6 +365,29 @@ class TestAskParser(unittest.TestCase):
             "what is the dead@24h rate with a 95% confidence interval?",
             now=self.NOW)
         self.assertEqual(plan["outcome"], "dead_24h")
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what is the dead@24h rate with a 90% confidence interval?",
+                now=self.NOW)
+
+    def test_comma_form_month_date_is_not_a_malformed_amount(self):
+        plan = parse_question(
+            "what are the odds for tokens launched on november 27, 2026?",
+            now=self.NOW)
+        self.assertEqual(plan["time"]["start"], "2026-11-27T00:00:00Z")
+
+    def test_singular_article_is_not_a_launchpad(self):
+        plan = parse_question(
+            "what are the odds for a token launched yesterday?",
+            now=self.NOW)
+        self.assertIsNone(plan["launchpad"])
+        self.assertEqual(plan["time"]["label"], "born yesterday (UTC)")
+
+    def test_joined_pool_nouns_do_not_corrupt_launchpad(self):
+        plan = parse_question(
+            "what are the odds for stonkfun pools and tokens?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "stonkfun")
 
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
