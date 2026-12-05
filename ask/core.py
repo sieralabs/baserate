@@ -275,6 +275,8 @@ def _metric_key(metric):
 
 
 def _parse_metric_filters(q):
+    if re.search(r"\b\d\s*(?:sol|solana|eth|btc|usdc|usdt)\b", q):
+        raise UnsupportedQuestion("metric filters are USD-denominated; token-currency prices are not stored")
     if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|>|<|=)\s*\$?\s*\d", q):
         raise UnsupportedQuestion("metric comparisons use words such as above, below, at most, or at least")
     if re.search(r"\bbetween\s*\$?\s*\d", q):
