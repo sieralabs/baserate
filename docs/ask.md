@@ -114,8 +114,10 @@ A successful `/api/ask` response contains:
   ordinary count, otherwise matched pools with an observable outcome;
 - `result.successes`, `result.p`, `result.ci95` — the outcome count, rate,
   and Wilson 95% interval;
-- `result.censored` — matched pools whose outcome window is not observable
-  or whose label is unavailable;
+- `result.censored` — matched pools whose outcome window is not yet
+  observable;
+- `result.missing_labels` — matched pools with no stored outcome label
+  (normally a pending rebuild);
 - `query.sql` and `query.params` — the exact parameterized query that was
   run.
 
