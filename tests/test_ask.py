@@ -154,6 +154,38 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["metric_filters"][0]["op"], "<")
         self.assertEqual(plan["metric_filters"][0]["value"], 100_000.0)
 
+
+    def test_unknown_meteora_variant_does_not_use_base_meteora(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what are the odds for meteora dbc pools?", now=self.NOW)
+
+    def test_dash_before_volume_does_not_truncate_decimal_price(self):
+        plan = parse_question(
+            "what are the odds for pools with price below $1.25-24h volume above $500?",
+            now=self.NOW)
+        price = next(f for f in plan["metric_filters"] if f["metric"] == "price")
+        self.assertEqual(price["value"], 1.25)
+
+    def test_qualified_second_launchpad_after_conjunction_rejects(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for pump.fun pools and all stonkfun tokens?",
+                now=self.NOW)
+
+    def test_age_qualified_launchpad_question_rejects(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what are the odds for 48h old pump.fun tokens?", now=self.NOW)
+
+    def test_ordinary_cohort_qualifiers_are_not_launchpads(self):
+        for phrase in ("all tokens", "new pools", "meme coins"):
+            plan = parse_question(
+                f"what are the odds for {phrase} launched yesterday?", now=self.NOW)
+            self.assertIsNone(plan["launchpad"])
+
+    def test_underscored_compound_launchpad_counts_once(self):
+        plan = parse_question("what are the odds for raydium_launchlab pools?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "raydium-launchlab")
+
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
             "what are the odds for pump.fun tokens launched yesterday?",

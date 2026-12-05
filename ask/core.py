@@ -310,12 +310,22 @@ def _parse_launchpad(q):
             r"(?<![a-z0-9_-])(?:for|on)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\s+"
             r"(?:dead|death|died|mortality)\s+", q):
         raise UnsupportedQuestion("outcome and time wording must stay outside the launchpad name")
+    if re.search(
+            r"\b\d+\s*(?:h|hrs?|hours?|d|days?)\s+old\b", q):
+        raise UnsupportedQuestion("token-age constraints are not stored in the cohort tables")
     noun = _noun_pattern()
     name = _single_launchpad_name()
     for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
         match = re.search(
-            rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q)
+            rf"(?<![a-z0-9_.-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9_.-])", q)
         if match:
+            extra = re.match(
+                rf"\s+((?:[a-z][a-z0-9_.-]*\s+)+){noun}", q[match.end():])
+            if extra:
+                words = extra.group(1).split()
+                if any(word not in {"meme", "memecoin"} for word in words):
+                    raise UnsupportedQuestion(
+                        "launchpad names must be complete known aliases or single-token custom names")
             return LAUNCHPAD_ALIASES[alias], match.span()
     filler = r"(?:(?:the|a|an|all|any|some|new|live)\s+)?"
     m = re.search(
@@ -333,7 +343,7 @@ def _parse_launchpad(q):
             return normalized, m.span(1)
     broad = re.search(
         rf"\b(?:for|on)\s+([a-z0-9][a-z0-9_. -]{{1,40}}?)\s+{noun}", q)
-    if broad:
+    if broad and _normalize_launchpad_name(broad.group(1)) is not None:
         raise UnsupportedQuestion(
             "launchpad names must be known aliases or single-token custom names")
     return None, None
@@ -363,7 +373,7 @@ def _launchpad_candidates(text):
     alias_mentions = []
     for alias in LAUNCHPAD_ALIASES:
         alias_pattern = re.compile(
-            rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])")
+            rf"(?<![a-z0-9_.-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9_.-])")
         for match in alias_pattern.finditer(text):
             alias_mentions.append((match.start(), match.end(), LAUNCHPAD_ALIASES[alias]))
     for start, end, canonical in alias_mentions:
@@ -379,7 +389,7 @@ def _launchpad_candidates(text):
     patterns = [
         re.compile(rf"(?<![a-z0-9_-])(?:for|on)\s+{filler}({name})\s+{noun}"),
         re.compile(rf"\bhow\s+many\s+({name})\s+{noun}"),
-        re.compile(rf"\band\s+({name})\s+{noun}"),
+        re.compile(rf"\b(?:and|or)\s+{filler}({name})\s+{noun}"),
     ]
     shared_noun = re.compile(rf"\b({name})\s+and\s+({name})\s+{noun}")
     for match in shared_noun.finditer(text):
@@ -469,7 +479,9 @@ def _parse_metric_filters(q):
         rf"\$?\s*{number}\s*(?:usd\s*)?{duration}({metric_alt})\b")
     reverse = re.compile(
         rf"\b{duration}({metric_alt})\s*(?:is\s*)?(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
-        rf"\$?\s*{number}(?:\s*usd)?(?![+\-*/=])(?=\s|$|[^\w,]|,(?!\d))")
+        rf"\$?\s*{number}(?![\d.])(?:\s*usd)?"
+        rf"(?![+*/=]|[-–—](?!\s*\d+\s*(?:h|hrs?|hours?|d|days?)\s+(?:volume|death)))"
+        rf"(?=\s|$|[^\w,]|,(?!\d))")
     for regex, reverse_order in ((forward, False), (reverse, True)):
         for m in regex.finditer(q):
             if reverse_order:
