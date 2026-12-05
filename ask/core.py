@@ -145,6 +145,10 @@ def _multiple_horizon(q, multiple):
         rf"\b{multiple}x\s*(?:(?:rate|odds|share|chance|probability)\s*)?(?:@|at|by|within|in)\s*"
         rf"(?:the\s+)?(?:first\s+)?(\d+)\s*(h|hours?|d|days?)\b(?!\s+volume\b)", q)
     if not m:
+        m = re.search(
+            rf"\b(\d+)\s*(h|hours?|d|days?)\s+{multiple}x\s*"
+            rf"(?:rate|odds|share|chance|probability)?\b", q)
+    if not m:
         return None
     n = int(m.group(1))
     unit = m.group(2)
@@ -155,6 +159,10 @@ def _parse_outcome(q):
     dead = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
         r"(?:at\s+|within\s+|by\s+|in\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
+    if not dead:
+        dead = re.search(
+            r"\b(\d+)\s*(h|hours?|d|days?)\s+"
+            r"(?:dead|death(?:\s+rate)?|die(?:d)?)\b", q)
     if dead:
         hours = int(dead.group(1)) * (24 if dead.group(2).startswith("d") else 1)
         if hours == 24:
