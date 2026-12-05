@@ -137,9 +137,19 @@ def _utcnow(now=None):
     raise TypeError("now must be a datetime or POSIX timestamp")
 
 
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+}
+
+
 def _normalize(question):
     q = " ".join(str(question or "").strip().split())
     q = q.replace("’", "'")
+    for word, number in _NUMBER_WORDS.items():
+        q = re.sub(
+            rf"\b{word}\s+(?=(?:h|hrs?|hours?|d|days?|weeks?|months?)\b)",
+            str(number) + " ", q, flags=re.IGNORECASE)
     q = re.sub(r"(?<=\d)–(?=\d)", "-", q)
 
     def en_dash(match):
@@ -630,7 +640,7 @@ def _birth_time_constraint_count(q):
         rf"\bon\s+(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b", q))
     count += len(re.findall(r"\byesterday\b", q))
     count += len(re.findall(r"\btoday\b", q))
-    count += len(re.findall(r"\b(?:last|past)\s+\d+\s*(?:hrs?|hours?|days?)\b", q))
+    count += len(re.findall(r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\b", q))
     return count
 
 
@@ -656,7 +666,7 @@ def _parse_time_filter(q, now):
         return {"kind": "date", "start": _iso(midnight),
                 "end": _iso(midnight + timedelta(days=1)),
                 "label": "born today (UTC)"}
-    m = re.search(r"\b(?:last|past)\s+(\d+)\s*(hrs?|hours?|days?)\b", q)
+    m = re.search(r"\b(?:last|past)\s+(\d+)\s*(h|hrs?|hours?|d|days?)\b", q)
     if m:
         n = int(m.group(1))
         if n <= 0 or n > 365:

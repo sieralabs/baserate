@@ -260,6 +260,19 @@ class TestAskParser(unittest.TestCase):
                 f"what is the death rate at {phrase} for pools?", now=self.NOW)
             self.assertIn(plan["outcome"], {"dead_24h", "dead_7d"})
 
+
+    def test_spelled_and_spaced_duration_birth_windows_parse(self):
+        plan = parse_question(
+            "how many pools launched in the last seven days?", now=self.NOW)
+        self.assertEqual(plan["time"]["kind"], "rolling")
+        plan = parse_question(
+            "how many pools launched in the last 24 h?", now=self.NOW)
+        self.assertEqual(plan["time"]["kind"], "rolling")
+
+    def test_unsupported_spelled_death_horizon_fails_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what is the death rate at seven hours for pools?", now=self.NOW)
+
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
             "what are the odds for pump.fun tokens launched yesterday?",
