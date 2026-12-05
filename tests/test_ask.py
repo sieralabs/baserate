@@ -189,6 +189,7 @@ class TestAskParser(unittest.TestCase):
     def test_metric_and_birth_windows_do_not_change_multiple_horizon(self):
         for question in (
                 "what is the 2x rate for pools with 24h volume above $10k?",
+                "what is the 2x rate at 24h volume below $100k?",
                 "what is the 2x rate for pools launched in the last 24 hours?"):
             plan = parse_question(question, now=self.NOW)
             self.assertEqual(plan["outcome"], "reached_2x_7d", question)
