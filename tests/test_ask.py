@@ -290,11 +290,18 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["direction"], "desc")
 
     def test_conjoined_metric_filters_before_launchpad_are_allowed(self):
-        plan = parse_question(
-            "what are the odds for pools with mcap under 100k and volume above 10k for pump.fun tokens?",
-            now=self.NOW)
-        self.assertEqual(plan["launchpad"], "pump-fun")
-        self.assertEqual(len(plan["metric_filters"]), 2)
+        for question in (
+                "what are the odds for pools with mcap under 100k and volume above 10k for pump.fun tokens?",
+                "what are the odds for pools with reserve above 10k and price below 1 for pump.fun tokens?"):
+            plan = parse_question(question, now=self.NOW)
+            self.assertEqual(plan["launchpad"], "pump-fun", question)
+            self.assertEqual(len(plan["metric_filters"]), 2, question)
+
+    def test_nonfinite_metric_filters_fail_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for pools with mcap over " + "9" * 400 + "?",
+                now=self.NOW)
 
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
@@ -335,6 +342,8 @@ class TestAskParser(unittest.TestCase):
         plan = parse_question("how many dead-2x tokens died at 24h?", now=self.NOW)
         self.assertEqual(plan["launchpad"], "dead-2x")
         self.assertTrue(plan["outcome_explicit"])
+        plan = parse_question("how many liquidity-locked-pad tokens?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "liquidity-locked-pad")
 
     def test_custom_launchpad_in_count_question(self):
         plan = parse_question("how many testpad tokens launched yesterday?",

@@ -9,6 +9,7 @@ questions fail closed, and zero observable rows produce an honest no-data
 answer rather than an estimate.
 """
 
+import math
 import os
 import re
 import sqlite3
@@ -137,6 +138,12 @@ def _normalize(question):
     q = (q.replace("’", "'").replace("–", "-").replace("—", "-")
          .replace("‑", "-"))
     return q
+
+
+def _blank_spans(text, spans):
+    for start, end in spans:
+        text = text[:start] + " " * (end - start) + text[end:]
+    return text
 
 
 def _multiple_horizon(q, multiple):
@@ -304,7 +311,10 @@ def _parse_launchpad(q):
 def _amount(number, suffix):
     value = float(number.replace(",", ""))
     scale = {None: 1, "k": 1_000, "m": 1_000_000, "b": 1_000_000_000}
-    return value * scale[(suffix or "").lower() or None]
+    amount = value * scale[(suffix or "").lower() or None]
+    if not math.isfinite(amount):
+        raise UnsupportedQuestion("numeric filters must be finite dollar amounts")
+    return amount
 
 
 def _metric_key(metric):
@@ -390,7 +400,7 @@ def _parse_metric_filters(q):
                    for start, end in matched_spans):
             raise UnsupportedQuestion(
                 "that numeric constraint is not one of the supported market fields")
-    return found
+    return found, matched_spans
 
 
 def _explicit_date(q):
@@ -522,24 +532,23 @@ def parse_question(question, now=None):
         raise UnsupportedQuestion(
             "boolean OR constraints are not supported; ask one constraint at a time")
     launchpad, launchpad_span = _parse_launchpad(q)
-    matched_pads = set()
-    for alias in LAUNCHPAD_ALIASES:
-        if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q):
-            matched_pads.add(LAUNCHPAD_ALIASES[alias])
-    if len(matched_pads) > 1 or re.search(
-            r"\band\s+(?!mcap\b|market\s+cap\b|fdv\b|fully\s+diluted\b|"
-            r"(?:\d+\s*(?:h|hrs?|hours?|d|days?)\s+)?volume\b|price\b|liquidity\b)"
-            r"[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", q):
-        raise UnsupportedQuestion(
-            "launchpad filters cannot be combined; ask for one launchpad at a time")
     outcome_scan = q
     if launchpad_span:
         start, end = launchpad_span
         if q[start:end].endswith("-launched-on"):
             end -= 3
         outcome_scan = q[:start] + " " * (end - start) + q[end:]
+    metric_filters, metric_spans = _parse_metric_filters(outcome_scan)
+    filter_scan = _blank_spans(q, metric_spans)
+    matched_pads = set()
+    for alias in LAUNCHPAD_ALIASES:
+        if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", filter_scan):
+            matched_pads.add(LAUNCHPAD_ALIASES[alias])
+    if len(matched_pads) > 1 or re.search(
+            r"\band\s+(?!for\s|on\s)[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", filter_scan):
+        raise UnsupportedQuestion(
+            "launchpad filters cannot be combined; ask for one launchpad at a time")
     outcome = _parse_outcome(q, launchpad_span)
-    metric_filters = _parse_metric_filters(q)
     time_filter = _parse_time_filter(outcome_scan, now)
     _reject_unsupported_time_constraint(outcome_scan, time_filter)
 
