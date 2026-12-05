@@ -812,7 +812,7 @@ def parse_question(question, now=None):
     if re.search(r"\bor\b", q):
         raise UnsupportedQuestion(
             "boolean OR constraints are not supported; ask one constraint at a time")
-    if re.search(r"\bsolana\b", q):
+    if re.search(r"(?<![a-z0-9-])solana(?![a-z0-9-])", q):
         raise UnsupportedQuestion(
             "Solana asset/chain wording is not a stored cohort filter")
     launchpad, launchpad_span = _parse_launchpad(q)
