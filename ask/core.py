@@ -278,12 +278,8 @@ def _parse_outcome(q, launchpad_span=None):
 
 
 def _parse_launchpad(q):
-    for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
-        match = re.search(
-            rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q)
-        if match:
-            return LAUNCHPAD_ALIASES[alias], match.span()
-    name = r"[a-z0-9][a-z0-9_.-]*(?: [a-z0-9][a-z0-9_.-]*){0,5}?"
+    word = r"(?!for\b|on\b|and\b|with\b|born\b)[a-z0-9][a-z0-9_.-]*"
+    name = rf"{word}(?: {word}){{0,5}}?"
     m = re.search(
         rf"\b(?:for|on)\s+({name}-launched-on)\s+"
         rf"\d{{4}}-\d{{2}}-\d{{2}}\s+"
@@ -296,12 +292,16 @@ def _parse_launchpad(q):
         m = re.search(
             r"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{0,40})\s+"
             r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])", q)
-    if not m:
-        return None, None
-    normalized = _normalize_launchpad_name(m.group(1))
-    if normalized is None:
-        return None, None
-    return normalized, m.span(1)
+    if m:
+        normalized = _normalize_launchpad_name(m.group(1))
+        if normalized is not None:
+            return normalized, m.span(1)
+    for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
+        match = re.search(
+            rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q)
+        if match:
+            return LAUNCHPAD_ALIASES[alias], match.span()
+    return None, None
 
 
 def _normalize_launchpad_name(raw):
@@ -366,8 +366,9 @@ def _launchpad_candidates(text):
             regions.append([start, end, [(name, is_alias)]])
     canonical = set()
     for _, _, names in regions:
+        generic = [name for name, is_alias in names if not is_alias]
         aliased = [name for name, is_alias in names if is_alias]
-        canonical.add(aliased[0] if aliased else names[0][0])
+        canonical.add(generic[0] if generic else aliased[0])
     return canonical
 
 
@@ -437,7 +438,7 @@ def _parse_metric_filters(q):
         rf"\$?\s*{number}\s*(?:usd\s*)?{duration}({metric_alt})\b")
     reverse = re.compile(
         rf"\b{duration}({metric_alt})\s*(?:is\s*)?(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
-        rf"\$?\s*{number}(?:\s*usd)?(?=\s|$|[?).!;:]|,(?!\d))")
+        rf"\$?\s*{number}(?:\s*usd)?(?![+\-*/=])(?=\s|$|[^\w,]|,(?!\d))")
     for regex, reverse_order in ((forward, False), (reverse, True)):
         for m in regex.finditer(q):
             if reverse_order:

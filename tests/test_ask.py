@@ -350,6 +350,9 @@ class TestAskParser(unittest.TestCase):
             build_missing(con)
             self.assertGreater(con.execute(
                 "SELECT COUNT(*) FROM pool_outcomes").fetchone()[0], 0)
+            import_ndjson(con, ndjson, iso(BIRTH + 150 * HOUR))
+            self.assertGreater(con.execute(
+                "SELECT COUNT(*) FROM pool_features").fetchone()[0], 0)
             import_ndjson(con, ndjson, iso(BIRTH + 151 * HOUR))
             self.assertEqual(con.execute(
                 "SELECT COUNT(*) FROM pool_features").fetchone()[0], 0)
@@ -434,6 +437,22 @@ class TestAskParser(unittest.TestCase):
             now=self.NOW)
         self.assertEqual(plan["launchpad"], "raydium-launchlab")
         self.assertEqual(plan["time"]["start"], "2026-11-24T00:00:00Z")
+
+    def test_raydium_launchlab_is_not_collapsed_to_raydium(self):
+        plan = parse_question(
+            "what are the odds for raydium launchlab pools?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "raydium-launchlab")
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for raydium and raydium launchlab tokens?",
+                now=self.NOW)
+
+    def test_bracketed_metric_filter_is_sentence_punctuation(self):
+        plan = parse_question(
+            "what are the odds for pools with [price below $1]?",
+            now=self.NOW)
+        self.assertEqual(plan["metric_filters"][0]["value"], 1.0)
 
     def test_underscore_launchpad_does_not_use_token_as_pool_noun(self):
         plan = parse_question(
