@@ -165,7 +165,7 @@ def _parse_outcome(q):
         r"(?:at\s+|within\s+|by\s+|in\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
     if not dead:
         dead = re.search(
-            r"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\s+"
+            r"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+"
             r"(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b", q)
     if not dead:
         dead = re.search(
