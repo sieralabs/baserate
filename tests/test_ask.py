@@ -273,6 +273,31 @@ class TestAskParser(unittest.TestCase):
         with self.assertRaises(UnsupportedQuestion):
             parse_question("what is the death rate at seven hours for pools?", now=self.NOW)
 
+
+    def test_cohort_clause_before_death_or_multiple_horizon_parses(self):
+        plan = parse_question("what is the death rate for pools at two days?", now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_48h")
+        plan = parse_question("what is the 2x rate for pools at 24h?", now=self.NOW)
+        self.assertEqual(plan["outcome"], "reached_2x_24h")
+
+    def test_birth_window_does_not_reverse_death_horizon(self):
+        plan = parse_question("how many pools launched in the last two days died?", now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_24h")
+        self.assertEqual(plan["time"]["kind"], "rolling")
+
+    def test_volume_duration_is_not_birth_window(self):
+        plan = parse_question(
+            "what are the odds for pools with last 24h volume above $10k?", now=self.NOW)
+        self.assertIsNone(plan["time"])
+        self.assertEqual(plan["metric_filters"][0]["metric"], "volume")
+
+    def test_compound_or_ranged_birth_windows_reject(self):
+        for question in (
+                "how many pools launched in the last seven to ten days?",
+                "how many pools launched in the past 2d 12h?"):
+            with self.assertRaises(UnsupportedQuestion, msg=question):
+                parse_question(question, now=self.NOW)
+
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
             "what are the odds for pump.fun tokens launched yesterday?",

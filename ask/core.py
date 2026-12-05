@@ -181,11 +181,12 @@ def _multiple_horizon(q, multiple):
     """Explicit horizon attached to a multiple, or None when unspecified."""
     m = re.search(
         rf"\b{multiple}x\s*(?:(?:rate|odds|share|chance|probability)\s*)?"
-        rf"(?:(?:token|tokens|pool|pools|coin|coins)\s*)?(?:@|at|by|within|in)\s*"
+        rf"(?:(?:token|tokens|pool|pools|coin|coins)\s*)?"
+        rf"(?:(?:for\s+(?:the\s+)?(?:token|tokens|pool|pools|coin|coins))\s*)?(?:@|at|by|within|in)\s*"
         rf"(?:the\s+)?(?:first\s+)?(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\b(?!\s+volume\b)", q)
     if not m:
         m = re.search(
-            rf"\b(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\s+{multiple}x\s*"
+            rf"\b(?<!last )(?<!past )(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\s+{multiple}x\s*"
             rf"(?:rate|odds|share|chance|probability)?\b", q)
     if not m:
         m = re.search(
@@ -233,12 +234,13 @@ def _parse_outcome(q, launchpad_span=None):
                 "compound death horizons are not stored; ask for one outcome at a time")
     dead = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)"
-        r"(?:\s+(?:pool|pools|token|tokens|coin|coins))?\s*@?\s*"
+        r"(?:\s+(?:pool|pools|token|tokens|coin|coins))?\s*"
+        r"(?:for\s+(?:the\s+)?(?:pool|pools|token|tokens|coin|coins)\s*)?@?\s*"
         r"(?:at\s+|within\s+|by\s+|in\s+)?(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?)\b"
         r"(?!\s+volume\b)", q)
     if not dead:
         dead = re.search(
-            r"\b(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\s+"
+            r"\b(?<!last )(?<!past )(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\s+"
             r"(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b", q)
     if not dead:
         dead = re.search(
@@ -640,7 +642,7 @@ def _birth_time_constraint_count(q):
         rf"\bon\s+(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b", q))
     count += len(re.findall(r"\byesterday\b", q))
     count += len(re.findall(r"\btoday\b", q))
-    count += len(re.findall(r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\b", q))
+    count += len(re.findall(r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\b(?!\s+volume\b)", q))
     return count
 
 
@@ -666,7 +668,7 @@ def _parse_time_filter(q, now):
         return {"kind": "date", "start": _iso(midnight),
                 "end": _iso(midnight + timedelta(days=1)),
                 "label": "born today (UTC)"}
-    m = re.search(r"\b(?:last|past)\s+(\d+)\s*(h|hrs?|hours?|d|days?)\b", q)
+    m = re.search(r"\b(?:last|past)\s+(\d+)\s*(h|hrs?|hours?|d|days?)\b(?!\s+volume\b)", q)
     if m:
         n = int(m.group(1))
         if n <= 0 or n > 365:
@@ -690,6 +692,15 @@ def _reject_unsupported_time_constraint(q, time_filter):
         raise UnsupportedQuestion(error)
     if re.search(r"\b(?:last|past)\s+\d+\s+(?:weeks?|months?|years?)\b", q):
         raise UnsupportedQuestion(error)
+    number_word = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)"
+    if re.search(
+            rf"\b(?:last|past)\s+{number_word}\s+(?:to|through|and)\s+{number_word}\s*"
+            r"(?:h|hrs?|hours?|d|days?|weeks?|months?)\b", q):
+        raise UnsupportedQuestion("birth-time ranges are not supported; ask one window at a time")
+    if re.search(
+            r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\s+"
+            r"\d+\s*(?:h|hrs?|hours?|d|days?)\b", q):
+        raise UnsupportedQuestion("compound birth-time windows are not supported; ask one unit at a time")
     if re.search(r"\b\d+\s*(?:hours?|days?|weeks?|months?)\s+ago\b", q):
         raise UnsupportedQuestion(
             "relative birth-time filters use the form last N hours or last N days")
