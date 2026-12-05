@@ -175,6 +175,10 @@ def _parse_outcome(q):
         raise UnsupportedQuestion(
             "death outcomes are supported only at 24h, 48h, and 7d")
 
+    mentioned_multiples = [str(m) for m in (2, 5) if re.search(rf"\b{m}x\b", q)]
+    if len(mentioned_multiples) > 1:
+        raise UnsupportedQuestion(
+            "compound multiple outcomes are not stored; ask for one multiple at a time")
     for multiple, supported in ((2, {24: "reached_2x_24h", 168: "reached_2x_7d"}),
                                 (5, {168: "reached_5x_7d"})):
         if not re.search(rf"\b{multiple}x\b", q):

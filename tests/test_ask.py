@@ -181,7 +181,8 @@ class TestAskParser(unittest.TestCase):
         for question in (
                 "what is the death rate at 72h for pump.fun pools?",
                 "what is the 5x by 24h rate for pump.fun pools?",
-                "what is the liquidity-lock rate for pump.fun pools?"):
+                "what is the liquidity-lock rate for pump.fun pools?",
+                "how often do pools hit both 2x and 5x by seven days?"):
             with self.assertRaises(UnsupportedQuestion, msg=question):
                 parse_question(question, now=self.NOW)
 
