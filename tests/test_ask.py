@@ -298,6 +298,22 @@ class TestAskParser(unittest.TestCase):
             with self.assertRaises(UnsupportedQuestion, msg=question):
                 parse_question(question, now=self.NOW)
 
+
+    def test_launched_rolling_window_can_share_volume_duration(self):
+        plan = parse_question(
+            "how many pools launched in the last 24h volume above $10k?", now=self.NOW)
+        self.assertEqual(plan["time"]["kind"], "rolling")
+        self.assertEqual(plan["metric_filters"][0]["metric"], "volume")
+
+    def test_cumulative_death_with_cohort_clause_rejects(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what is the death rate for pools within 48h?", now=self.NOW)
+
+    def test_birth_window_can_precede_death_checkpoint(self):
+        plan = parse_question("what is the last two days 48h death rate?", now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_48h")
+        self.assertEqual(plan["time"]["kind"], "rolling")
+
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
             "what are the odds for pump.fun tokens launched yesterday?",

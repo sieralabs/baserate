@@ -209,7 +209,8 @@ def _parse_outcome(q, launchpad_span=None):
         q = q[:start] + " " * (end - start) + q[end:]
     if re.search(
             r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)"
-            r"(?:\s+(?:pool|pools|token|tokens|coin|coins))?\s*@?\s*"
+            r"(?:\s+(?:pool|pools|token|tokens|coin|coins))?\s*"
+            r"(?:for\s+(?:the\s+)?(?:pool|pools|token|tokens|coin|coins)\s*)?@?\s*"
             r"(?:within|by|in)\s+(?:the\s+)?(?:first\s+)?(?:exactly\s+)?"
             r"(?:\d+\s*(?:h|hrs?|hours?|d|days?|weeks?|months?)(?!\s+volume\b)|seven\s+days|"
             r"a\s+week|one\s+week|a\s+month|one\s+month)\b", q):
@@ -633,6 +634,21 @@ def _explicit_date(q):
     return None
 
 
+def _rolling_birth_matches(q):
+    matches = []
+    pattern = re.compile(
+        r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\b(?!\s+volume\b)|"
+        r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\b(?=\s+volume\b)")
+    for m in pattern.finditer(q):
+        if not re.match(r"\s*volume\b", q[m.end():]):
+            matches.append(m)
+            continue
+        before = q[:m.start()]
+        if re.search(r"\b(?:launched|born)(?:\s+in)?(?:\s+the)?\s*$", before):
+            matches.append(m)
+    return matches
+
+
 def _birth_time_constraint_count(q):
     month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
     count = len(re.findall(r"\bon\s+\d{4}-\d{2}-\d{2}\b", q))
@@ -642,7 +658,7 @@ def _birth_time_constraint_count(q):
         rf"\bon\s+(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b", q))
     count += len(re.findall(r"\byesterday\b", q))
     count += len(re.findall(r"\btoday\b", q))
-    count += len(re.findall(r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\b(?!\s+volume\b)", q))
+    count += len(_rolling_birth_matches(q))
     return count
 
 
@@ -668,8 +684,11 @@ def _parse_time_filter(q, now):
         return {"kind": "date", "start": _iso(midnight),
                 "end": _iso(midnight + timedelta(days=1)),
                 "label": "born today (UTC)"}
-    m = re.search(r"\b(?:last|past)\s+(\d+)\s*(h|hrs?|hours?|d|days?)\b(?!\s+volume\b)", q)
-    if m:
+    rolling = _rolling_birth_matches(q)
+    if rolling:
+        m = re.match(
+            r"(?:last|past)\s+(\d+)\s*(h|hrs?|hours?|d|days?)\b",
+            q[rolling[0].start():])
         n = int(m.group(1))
         if n <= 0 or n > 365:
             raise UnsupportedQuestion("the time window must be between 1 and 365 units")
@@ -699,7 +718,8 @@ def _reject_unsupported_time_constraint(q, time_filter):
         raise UnsupportedQuestion("birth-time ranges are not supported; ask one window at a time")
     if re.search(
             r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\s+"
-            r"\d+\s*(?:h|hrs?|hours?|d|days?)\b", q):
+            r"\d+\s*(?:h|hrs?|hours?|d|days?)\b"
+            r"(?!\s+(?:dead|death|died|mortality)\b)", q):
         raise UnsupportedQuestion("compound birth-time windows are not supported; ask one unit at a time")
     if re.search(r"\b\d+\s*(?:hours?|days?|weeks?|months?)\s+ago\b", q):
         raise UnsupportedQuestion(
