@@ -142,7 +142,7 @@ def _normalize(question):
 def _multiple_horizon(q, multiple):
     """Explicit horizon attached to a multiple, or None when unspecified."""
     m = re.search(
-        rf"\b{multiple}x\s*(?:@|by|within|in)\s*"
+        rf"\b{multiple}x\s*(?:(?:rate|odds|share|chance|probability)\s*)?(?:@|at|by|within|in)\s*"
         rf"(?:the\s+)?(?:first\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
     if not m:
         return None

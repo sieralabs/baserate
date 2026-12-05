@@ -191,9 +191,10 @@ class TestAskParser(unittest.TestCase):
                 "what is the 2x rate for pools launched in the last 24 hours?"):
             plan = parse_question(question, now=self.NOW)
             self.assertEqual(plan["outcome"], "reached_2x_7d", question)
-        plan = parse_question("what is the 2x by 24h rate for pump.fun pools?",
-                              now=self.NOW)
-        self.assertEqual(plan["outcome"], "reached_2x_24h")
+        for question in ("what is the 2x by 24h rate for pump.fun pools?",
+                         "what is the 2x rate at 24h for pump.fun pools?"):
+            plan = parse_question(question, now=self.NOW)
+            self.assertEqual(plan["outcome"], "reached_2x_24h", question)
 
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
