@@ -362,6 +362,24 @@ def _parse_time_filter(q, now):
     return None
 
 
+def _reject_unsupported_time_constraint(q, time_filter):
+    """Fail closed when the words clearly constrain birth time unsupportedly."""
+    if time_filter:
+        return
+    if re.search(r"\b(?:last|past|this|previous)\s+(?:week|month|year)\b", q):
+        raise UnsupportedQuestion(
+            "birth-time filters support yesterday, today, last N hours/days, or an exact date")
+    if re.search(r"\b(?:launched|born|created)\s+(?:before|after|since|until)\b", q):
+        raise UnsupportedQuestion(
+            "birth-time filters support yesterday, today, last N hours/days, or an exact date")
+    if re.search(r"\b\d+\s*(?:hours?|days?|weeks?|months?)\s+ago\b", q):
+        raise UnsupportedQuestion(
+            "relative birth-time filters use the form last N hours or last N days")
+    month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
+    if re.search(rf"\b(?:in|on)\s+(?:{month_names})\b", q):
+        raise UnsupportedQuestion("month filters need an exact calendar date")
+
+
 def _comparison_word(q):
     """The ranking word, excluding 'most/least' inside metric operators."""
     for m in re.finditer(
@@ -393,6 +411,7 @@ def parse_question(question, now=None):
     launchpad = _parse_launchpad(q)
     metric_filters = _parse_metric_filters(q)
     time_filter = _parse_time_filter(q, now)
+    _reject_unsupported_time_constraint(q, time_filter)
 
     comparison = re.search(r"\b(?:which|what)\s+(?:launchpad|dex|platform)\b", q)
     compare_word = _comparison_word(q)
