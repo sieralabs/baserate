@@ -171,6 +171,12 @@ def _parse_outcome(q):
             r"a\s+week|one\s+week|a\s+month|one\s+month)\b", q):
         raise UnsupportedQuestion(
             "death outcomes are point-in-time checks; use at 24h, 48h, or 7d")
+    death_mentioned = re.search(
+        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b", q)
+    multiple_mentioned = re.search(r"\b[25]x\b", q)
+    if death_mentioned and multiple_mentioned:
+        raise UnsupportedQuestion(
+            "compound outcomes are not stored; ask for one outcome at a time")
     dead = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\s*@?\s*"
         r"(?:at\s+|within\s+|by\s+|in\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
