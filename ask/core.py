@@ -394,24 +394,21 @@ def _parse_time_filter(q, now):
 
 def _reject_unsupported_time_constraint(q, time_filter):
     """Fail closed when the words clearly constrain birth time unsupportedly."""
+    error = ("birth-time filters support yesterday, today, last N hours/days, "
+             "or an exact date")
     for m in re.finditer(r"\b(?:before|after|since|until)\b", q):
         if m.group(0) == "after" and q[m.start():].startswith("after launch"):
             continue
-        raise UnsupportedQuestion(
-            "birth-time filters support yesterday, today, last N hours/days, or an exact date")
-    if time_filter:
-        return
+        raise UnsupportedQuestion(error)
     if re.search(r"\b(?:last|past|this|previous)\s+(?:week|month|year)\b", q):
-        raise UnsupportedQuestion(
-            "birth-time filters support yesterday, today, last N hours/days, or an exact date")
-    if re.search(r"\b(?:launched|born|created)\s+(?:before|after|since|until)\b", q):
-        raise UnsupportedQuestion(
-            "birth-time filters support yesterday, today, last N hours/days, or an exact date")
+        raise UnsupportedQuestion(error)
     if re.search(r"\b\d+\s*(?:hours?|days?|weeks?|months?)\s+ago\b", q):
         raise UnsupportedQuestion(
             "relative birth-time filters use the form last N hours or last N days")
     month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
-    if re.search(rf"\b(?:in|on)\s+(?:{month_names})\b", q):
+    if re.search(rf"\bin\s+(?:{month_names})\b", q):
+        raise UnsupportedQuestion("month filters need an exact calendar date")
+    if re.search(rf"\bon\s+(?:{month_names})\b(?!\s+\d{{1,2}})", q):
         raise UnsupportedQuestion("month filters need an exact calendar date")
 
 
