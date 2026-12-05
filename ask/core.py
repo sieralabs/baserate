@@ -157,6 +157,7 @@ def _normalize(question):
         q = folded
     q = (q.replace("–", " - ").replace("—", " - ")
          .replace("‑", "-"))
+    q = re.sub(r"\.(?=[?!]*$)", "", q)
     return q
 
 
@@ -306,6 +307,24 @@ def _single_launchpad_name():
 
 
 def _parse_launchpad(q):
+    post_launch = re.search(
+        r"\blaunched\s+on\s+([a-z][a-z0-9_. -]{0,40}?)\s*[?!]?$", q)
+    if post_launch:
+        raw = post_launch.group(1).strip(" .-")
+        month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
+        month_date = (
+            re.fullmatch(rf"(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?\s+\d{{4}}", raw) or
+            re.fullmatch(rf"\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{month_names})\s+\d{{4}}", raw))
+        if month_date:
+            post_launch = None
+    if post_launch:
+        raw = post_launch.group(1).strip(" .-")
+        if raw in LAUNCHPAD_ALIASES:
+            return LAUNCHPAD_ALIASES[raw], post_launch.span(1)
+        if re.search(r"\s", raw) or _normalize_launchpad_name(raw) is None:
+            raise UnsupportedQuestion(
+                "launchpads after launched on must be complete known aliases or single-token custom names")
+        return _normalize_launchpad_name(raw), post_launch.span(1)
     if re.search(
             r"(?<![a-z0-9_-])(?:for|on)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\s+"
             r"(?:dead|death|died|mortality)\s+", q):
@@ -320,10 +339,11 @@ def _parse_launchpad(q):
             rf"(?<![a-z0-9_.-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9_.-])", q)
         if match:
             extra = re.match(
-                rf"\s+((?:[a-z][a-z0-9_.-]*\s+)+){noun}", q[match.end():])
+                rf"\s+((?:(?!(?:tokens|token|pools|pool|coins|coin)\b)"
+                rf"[a-z][a-z0-9_.-]*\s+)+){noun}", q[match.end():])
             if extra:
                 words = extra.group(1).split()
-                if any(word not in {"meme", "memecoin"} for word in words):
+                if any(word not in {"meme", "memecoin", "for"} for word in words):
                     raise UnsupportedQuestion(
                         "launchpad names must be complete known aliases or single-token custom names")
             return LAUNCHPAD_ALIASES[alias], match.span()

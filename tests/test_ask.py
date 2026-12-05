@@ -186,6 +186,29 @@ class TestAskParser(unittest.TestCase):
         plan = parse_question("what are the odds for raydium_launchlab pools?", now=self.NOW)
         self.assertEqual(plan["launchpad"], "raydium-launchlab")
 
+
+    def test_terminal_period_keeps_launchpad_and_decimal_metric(self):
+        plan = parse_question("what are the odds for pump.fun.?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pump-fun")
+        plan = parse_question("what are the odds for pools with price below $1.25.", now=self.NOW)
+        self.assertEqual(plan["metric_filters"][0]["value"], 1.25)
+
+    def test_multiword_launchpad_after_launched_on_rejects(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what are the odds for new pools launched on lets bonk?", now=self.NOW)
+
+    def test_month_date_after_launched_on_remains_time_filter(self):
+        plan = parse_question(
+            "what are the odds for pools launched on november 27 2026?", now=self.NOW)
+        self.assertIsNone(plan["launchpad"])
+        self.assertEqual(plan["time"]["kind"], "date")
+
+    def test_alias_preposition_and_repeated_nouns_do_not_invalidate(self):
+        plan = parse_question("what are the odds on raydium for pools?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "raydium")
+        plan = parse_question("what are the odds for pump.fun pools and tokens?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pump-fun")
+
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
             "what are the odds for pump.fun tokens launched yesterday?",
