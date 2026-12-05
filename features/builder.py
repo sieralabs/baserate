@@ -219,7 +219,10 @@ def build_missing(con, rebuild_file: str | None = None,
         pools = con.execute("""
             SELECT c.address, c.created_at, c.obs_end, c.candle_count
             FROM pool_cohort c
-            WHERE c.ohlcv_file = ? AND c.candle_count > 0
+            WHERE c.candle_count > 0 AND (
+                  c.ohlcv_file = ? OR
+                  NOT EXISTS (SELECT 1 FROM pool_features f WHERE f.address = c.address) OR
+                  NOT EXISTS (SELECT 1 FROM pool_outcomes o WHERE o.address = c.address))
             ORDER BY c.created_at""", (rebuild_file,)).fetchall()
     elif rebuild_pool:
         pools = con.execute("""

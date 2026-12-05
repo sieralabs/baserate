@@ -627,6 +627,28 @@ class TestAskParser(unittest.TestCase):
                 ("mixed-pool",)).fetchone()[0], iso(BIRTH + 151 * HOUR))
             con.close()
 
+    def test_older_gap_fill_is_rebuilt_by_backfill_file(self):
+        with tempfile.TemporaryDirectory() as td:
+            registry = os.path.join(td, "registry.db")
+            newer = os.path.join(td, "newer.ndjson")
+            older = os.path.join(td, "older.ndjson")
+            full = hourly(BIRTH, 100)
+            gapped = full[:5] + full[6:]
+            self.write_import_record(newer, "gap-pool", iso(BIRTH), gapped)
+            con = sqlite3.connect(registry)
+            import_ndjson(con, newer, iso(BIRTH + 151 * HOUR))
+            build_missing(con)
+            self.write_import_record(older, "gap-pool", iso(BIRTH), full)
+            import_ndjson(con, older, iso(BIRTH + 150 * HOUR))
+            self.assertEqual(con.execute(
+                "SELECT COUNT(*) FROM pool_outcomes WHERE address=?",
+                ("gap-pool",)).fetchone()[0], 0)
+            build_missing(con, rebuild_file="older.ndjson")
+            self.assertGreater(con.execute(
+                "SELECT COUNT(*) FROM pool_outcomes WHERE address=?",
+                ("gap-pool",)).fetchone()[0], 0)
+            con.close()
+
     def test_max_calendar_date_fails_closed(self):
         with self.assertRaises(UnsupportedQuestion):
             parse_question("what are the odds for tokens on 9999-12-31?", now=self.NOW)
