@@ -244,6 +244,8 @@ class TestAskParser(unittest.TestCase):
                 "what is the 2x rate at 48h volume below $100k?",
                 "what are the odds for pump.fun tokens launched last week?",
                 "what are the odds for pump.fun tokens launched 2 days ago?",
+                "what are the odds for pump.fun tokens with mcap between $100k and $1m?",
+                "what are the odds for pump.fun tokens with mcap exactly $100k?",
                 "what are the odds for pump.fun tokens with mcap under $100k or over $1m?"):
             with self.assertRaises(UnsupportedQuestion, msg=question):
                 parse_question(question, now=self.NOW)

@@ -252,6 +252,10 @@ def _metric_key(metric):
 
 
 def _parse_metric_filters(q):
+    if re.search(r"\bbetween\s*\$?\s*\d", q):
+        raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
+    if re.search(r"\b(?:exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*\d", q):
+        raise UnsupportedQuestion("metric filters support only lower and upper bounds")
     for m in re.finditer(r"\b(\d+)\s*(h|hours?|d|days?)\s+volume\b", q):
         if not (int(m.group(1)) == 24 and m.group(2).startswith("h")):
             raise UnsupportedQuestion("only birth 24h volume is available as a metric filter")
