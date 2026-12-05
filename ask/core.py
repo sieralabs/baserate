@@ -813,9 +813,9 @@ def parse_question(question, now=None):
         raise UnsupportedQuestion(
             "boolean OR constraints are not supported; ask one constraint at a time")
     if re.search(r"\bsolana\b", q) and not re.search(
-            r"\bsolana\s+(?:tokens|pools|coins)\b", q):
+            r"\b(?:tokens|token|pools|pool|coins|coin)\b", q):
         raise UnsupportedQuestion(
-            "single-asset questions are not cohort aggregations; ask about Solana tokens/pools")
+            "single-asset questions are not cohort aggregations; ask about cohort tokens/pools")
     launchpad, launchpad_span = _parse_launchpad(q)
     outcome_scan = q
     if launchpad_span:
