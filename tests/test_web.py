@@ -799,6 +799,19 @@ class TestAPI(unittest.TestCase):
             self.assertTrue(href.startswith("https://public.example/"), href)
             href = duplicate_header("X-Forwarded-Proto", ["http", "https"])
             self.assertTrue(href.startswith("https://public.example/"), href)
+            con = http.client.HTTPConnection("127.0.0.1", self.port,
+                                             timeout=60)
+            con.putrequest("GET", "/api/blink", skip_host=True,
+                           skip_accept_encoding=True)
+            con.putheader("Host", "public.example")
+            con.putheader("Forwarded", "for=203.0.113.1;proto=http")
+            con.putheader("X-Forwarded-Proto", "https")
+            con.endheaders()
+            response = con.getresponse()
+            payload = json.loads(response.read())
+            con.close()
+            href = payload["links"]["actions"][0]["href"]
+            self.assertTrue(href.startswith("https://public.example/"), href)
         finally:
             server.Handler.trust_proxy = old_trust
 

@@ -153,19 +153,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _forwarded_proto(self):
         """Scheme added by the trusted proxy, preferring explicit headers."""
+        proto_lines = self.headers.get_all("X-Forwarded-Proto") or []
+        proto = proto_lines[-1] if proto_lines else ""
+        proto = proto.rsplit(",", 1)[-1].strip().lower()
+        if proto in ("http", "https"):
+            return proto
         forwarded_lines = self.headers.get_all("Forwarded") or []
-        forwarded = forwarded_lines[-1].rsplit(",", 1)[-1] if forwarded_lines else ""
+        forwarded = (forwarded_lines[-1].rsplit(",", 1)[-1]
+                     if forwarded_lines else "")
         for part in forwarded.split(";"):
             key, _, value = part.strip().partition("=")
             if key.lower() == "proto":
                 proto = value.strip('"').lower()
                 if proto in ("http", "https"):
                     return proto
-        proto_lines = self.headers.get_all("X-Forwarded-Proto") or []
-        proto = proto_lines[-1] if proto_lines else ""
-        proto = proto.rsplit(",", 1)[-1].strip().lower()
-        if proto in ("http", "https"):
-            return proto
         if (self.headers.get("X-Forwarded-Ssl") or "").strip().lower() == "on":
             return "https"
         return "https"
