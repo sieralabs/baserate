@@ -268,6 +268,8 @@ def _metric_key(metric):
 
 
 def _parse_metric_filters(q):
+    if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|>|<|=)\s*\$?\s*\d", q):
+        raise UnsupportedQuestion("metric comparisons use words such as above, below, at most, or at least")
     if re.search(r"\bbetween\s*\$?\s*\d", q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
     exact_timing = re.search(r"\bexactly\s+\d+\s*(?:h|hours?|d|days?)\b", q)
@@ -387,6 +389,9 @@ def _parse_time_filter(q, now):
 
 def _reject_unsupported_time_constraint(q, time_filter):
     """Fail closed when the words clearly constrain birth time unsupportedly."""
+    if re.search(r"\b(?:before|after|since|until)\b", q):
+        raise UnsupportedQuestion(
+            "birth-time filters support yesterday, today, last N hours/days, or an exact date")
     if time_filter:
         return
     if re.search(r"\b(?:last|past|this|previous)\s+(?:week|month|year)\b", q):

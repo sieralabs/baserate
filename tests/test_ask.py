@@ -275,6 +275,8 @@ class TestAskParser(unittest.TestCase):
     def test_unrepresentable_constraints_fail_closed(self):
         for question in (
                 "what are the odds for pump.fun tokens with holders above 100?",
+                "what are the odds for pump.fun tokens with holders >= 100?",
+                "what are the odds for pump.fun tokens launched in the last 30 days and before 2026-01-01?",
                 "what is the 2x rate at 48h volume below $100k?",
                 "what are the odds for pump.fun tokens launched last week?",
                 "what are the odds for pump.fun tokens launched 2 days ago?",
