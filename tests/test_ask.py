@@ -177,6 +177,13 @@ class TestAskParser(unittest.TestCase):
         with self.assertRaises(UnsupportedQuestion):
             parse_question("which wallets sniped the most tokens?", now=self.NOW)
 
+    def test_ambiguous_rankings_fail_closed(self):
+        for question in (
+                "what is the lowest death rate for pump.fun tokens?",
+                "which launchpad has the lowest dead@24h for pump.fun tokens?"):
+            with self.assertRaises(UnsupportedQuestion, msg=question):
+                parse_question(question, now=self.NOW)
+
     def test_unsupported_outcomes_fail_closed(self):
         for question in (
                 "what is the death rate at 72h for pump.fun pools?",

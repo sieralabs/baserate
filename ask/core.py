@@ -436,7 +436,13 @@ def parse_question(question, now=None):
         else:
             dead_kind = OUTCOMES[outcome]["kind"] == "dead"
             direction = "asc" if (word == "best") == dead_kind else "desc"
+        if launchpad:
+            raise UnsupportedQuestion(
+                "launchpad comparisons cannot also restrict the cohort to one launchpad")
         kind = "launchpad_comparison"
+    elif compare_word:
+        raise UnsupportedQuestion(
+            "ranked answers need a launchpad comparison question such as which launchpad")
     elif re.search(r"\bhow\s+many\b", q):
         kind = "cohort_count"
     elif re.search(
