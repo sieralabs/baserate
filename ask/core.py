@@ -185,9 +185,12 @@ def _parse_outcome(q, launchpad_span=None):
     if death_mentioned:
         unit = r"(?:h|hours?|d|days?|weeks?|months?)"
         horizon = rf"\d+\s*{unit}(?!\s+volume\b)"
-        if (re.search(r"\bboth\b", q) and len(re.findall(horizon, q)) > 1) or re.search(
-                rf"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b"
-                rf".{{0,80}}{horizon}.{{0,25}}\band\b.{{0,25}}{horizon}", q):
+        horizon_tokens = []
+        for token in re.finditer(horizon, q):
+            before = q[max(0, token.start() - 10):token.start()]
+            if not re.search(r"(?:last|past)\s*$", before):
+                horizon_tokens.append(token.group(0))
+        if len(horizon_tokens) > 1 and re.search(r"\b(?:both|and)\b", q):
             raise UnsupportedQuestion(
                 "compound death horizons are not stored; ask for one outcome at a time")
     dead = re.search(
@@ -521,6 +524,8 @@ def parse_question(question, now=None):
     outcome_scan = q
     if launchpad_span:
         start, end = launchpad_span
+        if q[start:end].endswith("-launched-on"):
+            end -= 3
         outcome_scan = q[:start] + " " * (end - start) + q[end:]
     outcome = _parse_outcome(q, launchpad_span)
     metric_filters = _parse_metric_filters(q)

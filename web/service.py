@@ -224,6 +224,16 @@ class CardService:
                            "cohort_unbiased": cohort[1] or 0}
         return self._stats
 
+    def ask_head(self, question):
+        """Validate an ask question for HEAD without scanning the cohort."""
+        try:
+            ask.parse_question(question)
+            return {"ok": True}, 200
+        except ask.UnsupportedQuestion as e:
+            return {"ok": False, "error": "unsupported_question",
+                    "detail": str(e),
+                    "supported_patterns": "docs/ask.md"}, 400
+
     def ask(self, question):
         """Answer a cohort question, or return an API-shaped error."""
         try:
