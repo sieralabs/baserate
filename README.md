@@ -46,6 +46,10 @@ features/
 engine/
   lookalike.py               lookalike engine v1: cohort odds from the 500
                              nearest labelled pools in the same launchpad
+ask/
+  core.py                    deterministic plain-English cohort questions:
+                             fixed-rule parsing, read-only parameterized SQL,
+                             grounded aggregate answers with N and Wilson CIs
 odds/
   v0_odds.py                 v0 odds: launchpad-by-age base rates with Wilson
                              95% intervals, from the labelled cohort

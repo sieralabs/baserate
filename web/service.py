@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.join(ROOT, "engine"))
 sys.path.insert(0, os.path.join(ROOT, "features"))
 sys.path.insert(0, HERE)
 
+import ask               # noqa: E402
 import features          # noqa: E402
 import lookalike         # noqa: E402
 import pathstats         # noqa: E402
@@ -222,6 +223,19 @@ class CardService:
                            "cohort_pools": cohort[0],
                            "cohort_unbiased": cohort[1] or 0}
         return self._stats
+
+    def ask(self, question):
+        """Answer a cohort question, or return an API-shaped error."""
+        try:
+            return (ask.answer_question(self.registry, question,
+                                        provenance=self.stats()), 200)
+        except ask.UnsupportedQuestion as e:
+            return {"ok": False, "error": "unsupported_question",
+                    "detail": str(e),
+                    "supported_patterns": "docs/ask.md"}, 400
+        except ask.DataUnavailable as e:
+            return {"ok": False, "error": "cohort_unavailable",
+                    "detail": str(e)}, 503
 
     def _provenance(self, launchpad):
         by_dex = self.engine().by_dex

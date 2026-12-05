@@ -1,0 +1,573 @@
+#!/usr/bin/env python3
+"""Deterministic natural-language questions over the labelled cohort.
+
+The parser is deliberately small and rule-based. It recognizes a fixed set of
+cohort questions, turns them into parameterized SQLite reads over the existing
+registry tables, and leaves every statistic to the stored outcome labels built
+by features/builder.py. There is no generative model in the loop: unsupported
+questions fail closed, and zero observable rows produce an honest no-data
+answer rather than an estimate.
+"""
+
+import os
+import re
+import sqlite3
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "features"))
+sys.path.insert(0, os.path.join(ROOT, "engine"))
+
+import features  # noqa: E402
+import lookalike  # noqa: E402
+
+ISO = "%Y-%m-%dT%H:%M:%SZ"
+MAX_FILTERS = 8
+
+OUTCOMES = {
+    "dead_24h": {
+        "label": "dead at 24h",
+        "past": "were dead at 24h",
+        "short": "dead@24h",
+        "kind": "dead",
+    },
+    "dead_48h": {
+        "label": "dead at 48h",
+        "past": "were dead at 48h",
+        "short": "dead@48h",
+        "kind": "dead",
+    },
+    "dead_7d": {
+        "label": "dead at 7d",
+        "past": "were dead at 7d",
+        "short": "dead@7d",
+        "kind": "dead",
+    },
+    "reached_2x_24h": {
+        "label": "reached 2x by 24h",
+        "past": "reached 2x by 24h",
+        "short": "2x@24h",
+        "kind": "multiple",
+    },
+    "reached_2x_7d": {
+        "label": "reached 2x by 7d",
+        "past": "reached 2x by 7d",
+        "short": "2x@7d",
+        "kind": "multiple",
+    },
+    "reached_5x_7d": {
+        "label": "reached 5x by 7d",
+        "past": "reached 5x by 7d",
+        "short": "5x@7d",
+        "kind": "multiple",
+    },
+}
+
+METRICS = {
+    "mcap": ("mcap_usd", "birth market cap"),
+    "market cap": ("mcap_usd", "birth market cap"),
+    "fdv": ("fdv_usd", "birth FDV"),
+    "fully diluted valuation": ("fdv_usd", "birth FDV"),
+    "24h volume": ("vol_h24_usd", "birth 24h volume"),
+    "volume": ("vol_h24_usd", "birth 24h volume"),
+    "price": ("price_usd", "birth price"),
+    "liquidity": ("reserve_usd", "birth liquidity"),
+    "reserve": ("reserve_usd", "birth liquidity"),
+}
+
+LAUNCHPAD_ALIASES = {
+    "pump.fun": "pump-fun",
+    "pumpfun": "pump-fun",
+    "pump fun": "pump-fun",
+    "pump-fun": "pump-fun",
+    "pump.swap": "pump-swap",
+    "pumpswap": "pump-swap",
+    "pump swap": "pump-swap",
+    "pump-swap": "pump-swap",
+    "raydium": "raydium",
+    "meteora": "meteora",
+    "orca": "orca",
+    "jupiter": "jupiter",
+}
+
+MONTHS = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+
+class UnsupportedQuestion(ValueError):
+    """The fixed grammar cannot ground this question."""
+
+
+class DataUnavailable(RuntimeError):
+    """The registry cannot supply the cohort tables the grammar needs."""
+
+
+def _iso(dt):
+    return time.strftime(ISO, dt.timetuple())
+
+
+def _utcnow(now=None):
+    if now is None:
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+    if isinstance(now, (int, float)):
+        return datetime.fromtimestamp(now, timezone.utc).replace(tzinfo=None)
+    if isinstance(now, datetime):
+        if now.tzinfo:
+            return now.astimezone(timezone.utc).replace(tzinfo=None)
+        return now
+    raise TypeError("now must be a datetime or POSIX timestamp")
+
+
+def _normalize(question):
+    q = " ".join(str(question or "").strip().split())
+    q = (q.replace("’", "'").replace("–", "-").replace("—", "-")
+         .replace("‑", "-"))
+    return q
+
+
+def _parse_outcome(q):
+    dead = re.search(
+        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
+        r"(?:at\s+|within\s+|by\s+)?(24|48)\s*(?:h|hours?)\b", q)
+    if dead:
+        return "dead_24h" if dead.group(1) == "24" else "dead_48h"
+    if re.search(
+            r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
+            r"(?:at\s+|within\s+|by\s+)?(?:7\s*(?:d|days?)|seven\s+days)\b", q):
+        return "dead_7d"
+    if re.search(r"\b(?:reach(?:ed|es|ing)?|hit|make|made)\s*(?:a\s*)?5x\b|\b5x\b", q):
+        return "reached_5x_7d"
+    if re.search(r"\b(?:reach(?:ed|es|ing)?|hit|make|made)\s*(?:a\s*)?2x\b|\b2x\b", q):
+        if re.search(r"\b24\s*(?:h|hours?)\b", q):
+            return "reached_2x_24h"
+        return "reached_2x_7d"
+    # The product's headline base-rate question is death at the 24h check.
+    return "dead_24h"
+
+
+def _parse_launchpad(q):
+    for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
+        if re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", q):
+            return LAUNCHPAD_ALIASES[alias]
+    m = re.search(
+        r"\b(?:for|on)\s+([a-z0-9][a-z0-9_. -]{1,40}?)\s+"
+        r"(?:tokens|token|pools|pool|coins|coin)\b", q)
+    if not m:
+        return None
+    raw = m.group(1).strip(" .-")
+    for prefix in ("the ", "a ", "new ", "live "):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+    if not raw or raw in {"tokens", "pools", "solana", "meme", "memecoin"}:
+        return None
+    return re.sub(r"[-\s_.]+", "-", raw).strip("-")
+
+
+def _amount(number, suffix):
+    value = float(number.replace(",", ""))
+    scale = {None: 1, "k": 1_000, "m": 1_000_000, "b": 1_000_000_000}
+    return value * scale[(suffix or "").lower() or None]
+
+
+def _metric_key(metric):
+    metric = " ".join(metric.lower().split())
+    return METRICS.get(metric, (None, None))[0] is not None and metric or None
+
+
+def _parse_metric_filters(q):
+    metric_alt = "|".join(re.escape(k) for k in sorted(METRICS, key=len, reverse=True))
+    number = r"(\d[\d,]*(?:\.\d+)?)\s*([kmb])?"
+    found = []
+    forward = re.compile(
+        rf"\b(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
+        rf"\$?\s*{number}\s*(?:usd\s*)?({metric_alt})\b")
+    reverse = re.compile(
+        rf"\b({metric_alt})\s*(?:is\s*)?(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
+        rf"\$?\s*{number}\b")
+    for regex, reverse_order in ((forward, False), (reverse, True)):
+        for m in regex.finditer(q):
+            if reverse_order:
+                metric, op_text, number_text, suffix = m.groups()
+            else:
+                op_text, number_text, suffix, metric = m.groups()
+            key = _metric_key(metric)
+            if key is None:
+                continue
+            column, label = METRICS[key]
+            low = op_text.lower()
+            if low in ("under", "below", "less than"):
+                op = "<"
+                op_label = "below"
+            elif low in ("at most", "no more than"):
+                op = "<="
+                op_label = "at most"
+            elif low in ("over", "above", "greater than", "more than"):
+                op = ">"
+                op_label = "above"
+            else:
+                op = ">="
+                op_label = "at least"
+            value = _amount(number_text, suffix)
+            item = {"metric": key, "column": column, "op": op,
+                    "op_label": op_label, "value": value, "label": label}
+            if item not in found:
+                found.append(item)
+    if len(found) > MAX_FILTERS:
+        raise UnsupportedQuestion("too many numeric filters; ask a simpler question")
+    return found
+
+
+def _explicit_date(q):
+    iso = re.search(r"\bon\s+(\d{4})-(\d{2})-(\d{2})\b", q)
+    if iso:
+        try:
+            d = datetime(int(iso.group(1)), int(iso.group(2)), int(iso.group(3)))
+            return d, d.strftime("%Y-%m-%d")
+        except ValueError:
+            raise UnsupportedQuestion("the date in the question is not a real calendar date")
+    month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
+    m = re.search(rf"\bon\s+(\d{{1,2}})(?:st|nd|rd|th)?\s+({month_names})\s+(\d{{4}})\b", q)
+    if m:
+        day, mon, year = int(m.group(1)), MONTHS[m.group(2)], int(m.group(3))
+        try:
+            d = datetime(year, mon, day)
+            return d, d.strftime("%Y-%m-%d")
+        except ValueError:
+            raise UnsupportedQuestion("the date in the question is not a real calendar date")
+    m = re.search(rf"\bon\s+({month_names})\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b", q)
+    if m:
+        mon, day, year = MONTHS[m.group(1)], int(m.group(2)), int(m.group(3))
+        try:
+            d = datetime(year, mon, day)
+            return d, d.strftime("%Y-%m-%d")
+        except ValueError:
+            raise UnsupportedQuestion("the date in the question is not a real calendar date")
+    return None
+
+
+def _parse_time_filter(q, now):
+    explicit = _explicit_date(q)
+    if explicit:
+        day, label = explicit
+        return {"kind": "date", "start": _iso(day), "end": _iso(day + timedelta(days=1)),
+                "label": f"born on {label} (UTC)"}
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if re.search(r"\byesterday\b", q):
+        start = midnight - timedelta(days=1)
+        return {"kind": "date", "start": _iso(start), "end": _iso(midnight),
+                "label": "born yesterday (UTC)"}
+    if re.search(r"\btoday\b", q):
+        return {"kind": "date", "start": _iso(midnight),
+                "end": _iso(midnight + timedelta(days=1)),
+                "label": "born today (UTC)"}
+    m = re.search(r"\b(?:last|past)\s+(\d+)\s*(hours?|days?)\b", q)
+    if m:
+        n = int(m.group(1))
+        if n <= 0 or n > 365:
+            raise UnsupportedQuestion("the time window must be between 1 and 365 units")
+        unit = m.group(2)
+        delta = timedelta(hours=n) if unit.startswith("hour") else timedelta(days=n)
+        return {"kind": "rolling", "start": _iso(now - delta), "end": _iso(now),
+                "label": f"born in the last {n} {unit} (UTC)"}
+    return None
+
+
+def parse_question(question, now=None):
+    """Parse a question into a deterministic query plan.
+
+    Raises UnsupportedQuestion when the fixed grammar cannot ground the words.
+    The returned plan is JSON-serializable and is echoed in API responses.
+    """
+    original = _normalize(question)
+    q = original.lower()
+    if not q:
+        raise UnsupportedQuestion("ask a question about the cohort")
+    if len(q) > 500:
+        raise UnsupportedQuestion("questions are limited to 500 characters")
+    now = _utcnow(now)
+    outcome = _parse_outcome(q)
+    launchpad = _parse_launchpad(q)
+    metric_filters = _parse_metric_filters(q)
+    time_filter = _parse_time_filter(q, now)
+
+    comparison = re.search(r"\b(?:which|what)\s+(?:launchpad|dex|platform)\b", q)
+    compare_word = re.search(
+        r"\b(lowest|smallest|least|highest|largest|most|best|worst)\b", q)
+    if comparison or re.search(r"\bcompare\s+(?:launchpads|dexes|platforms)\b", q):
+        if not compare_word:
+            raise UnsupportedQuestion(
+                "launchpad comparisons need lowest, highest, best, or worst")
+        word = compare_word.group(1)
+        if word in ("lowest", "smallest", "least"):
+            direction = "asc"
+        elif word in ("highest", "largest", "most"):
+            direction = "desc"
+        else:
+            dead_kind = OUTCOMES[outcome]["kind"] == "dead"
+            direction = "asc" if (word == "best") == dead_kind else "desc"
+        kind = "launchpad_comparison"
+    elif re.search(r"\bhow\s+many\b", q):
+        kind = "cohort_count"
+    elif re.search(
+            r"\b(odds|rate|share|chance|probability|often|what\s+happened|what\s+are|what\s+is|how\s+do)\b", q):
+        kind = "cohort_rate"
+    else:
+        raise UnsupportedQuestion(
+            "supported questions ask for a cohort rate, a cohort count, or the "
+            "lowest/highest launchpad for a supported outcome")
+
+    return {
+        "kind": kind,
+        "question": original,
+        "outcome": outcome,
+        "outcome_label": OUTCOMES[outcome]["label"],
+        "outcome_short": OUTCOMES[outcome]["short"],
+        "direction": direction if kind == "launchpad_comparison" else None,
+        "launchpad": launchpad,
+        "time": time_filter,
+        "metric_filters": metric_filters,
+        "cohort": "unbiased survivorship-free labelled cohort",
+    }
+
+
+def _money(v):
+    if v >= 1_000_000_000:
+        return f"${v / 1_000_000_000:.1f}B"
+    if v >= 1_000_000:
+        return f"${v / 1_000_000:.1f}M"
+    if v >= 1_000:
+        return f"${v / 1_000:.1f}k"
+    return f"${v:.2f}"
+
+
+def _where(plan):
+    clauses = ["c.candle_count > 0", "c.unbiased = 1"]
+    params = []
+    if plan.get("launchpad"):
+        clauses.append("c.dex = ?")
+        params.append(plan["launchpad"])
+    tf = plan.get("time")
+    if tf:
+        clauses.append("c.created_at >= ?")
+        params.append(tf["start"])
+        clauses.append("c.created_at < ?")
+        params.append(tf["end"])
+    allowed_columns = {v[0] for v in METRICS.values()}
+    for flt in plan.get("metric_filters", []):
+        column = flt["column"]
+        if column not in allowed_columns or flt["op"] not in ("<", "<=", ">", ">="):
+            raise UnsupportedQuestion("unsupported metric filter")
+        clauses.append(f"p.{column} {flt['op']} ?")
+        params.append(flt["value"])
+    return clauses, params
+
+
+def _base_from(outcome=None):
+    outcome_join = ""
+    if outcome:
+        outcome_join = ("LEFT JOIN pool_outcomes o ON o.address = c.address "
+                        "AND o.outcome = ?")
+    return (f"FROM pool_cohort c {outcome_join} "
+            "LEFT JOIN pools p ON p.address = c.address")
+
+
+def _one_line(sql):
+    return " ".join(sql.split())
+
+
+def execute_plan(registry_path, plan):
+    """Run a parsed plan against the registry, read-only.
+
+    Returns rows and the exact parameterized SQL. Values are never interpolated
+    into the SQL text, so question text cannot change the query shape.
+    """
+    if not os.path.exists(registry_path):
+        raise DataUnavailable(f"registry database not found: {registry_path}")
+    clauses, params = _where(plan)
+    where = " AND ".join(clauses)
+    kind = plan["kind"]
+    try:
+        con = sqlite3.connect(f"file:{registry_path}?mode=ro", uri=True)
+        try:
+            if kind == "cohort_count":
+                sql = (f"SELECT COUNT(*) AS matched {_base_from()} WHERE {where}")
+                row = con.execute(sql, params).fetchone()
+                matched = row[0] or 0
+                result = {"kind": kind, "matched": matched,
+                          "n": matched, "lookalike_count": matched}
+            elif kind == "cohort_rate":
+                sql = ("SELECT COUNT(*) AS matched, "
+                       "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value IS NOT NULL "
+                       "THEN 1 ELSE 0 END), 0) AS observable, "
+                       "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value = 1 "
+                       "THEN 1 ELSE 0 END), 0) AS successes "
+                       f"{_base_from(plan['outcome'])} WHERE {where}")
+                row = con.execute(sql, [plan["outcome"]] + params).fetchone()
+                matched, observable, successes = (int(row[0] or 0), int(row[1] or 0),
+                                                  int(row[2] or 0))
+                result = _rate_result(kind, plan["outcome"], matched, observable,
+                                      successes)
+            elif kind == "launchpad_comparison":
+                sql = ("SELECT c.dex AS launchpad, COUNT(*) AS matched, "
+                       "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value IS NOT NULL "
+                       "THEN 1 ELSE 0 END), 0) AS observable, "
+                       "COALESCE(SUM(CASE WHEN o.observable = 1 AND o.value = 1 "
+                       "THEN 1 ELSE 0 END), 0) AS successes "
+                       f"{_base_from(plan['outcome'])} WHERE {where} "
+                       "GROUP BY c.dex ORDER BY c.dex")
+                rows = []
+                for launchpad, matched, observable, successes in con.execute(
+                        sql, [plan["outcome"]] + params):
+                    r = _rate_result("launchpad_row", plan["outcome"],
+                                     int(matched or 0), int(observable or 0),
+                                     int(successes or 0))
+                    r["launchpad"] = launchpad or "unknown"
+                    rows.append(r)
+                ranked = _rank_rows(rows, plan["direction"])
+                result = {"kind": kind, "rows": rows,
+                          "winner": dict(ranked[0]) if ranked else None}
+                params = [plan["outcome"]] + params
+            else:
+                raise UnsupportedQuestion(f"unsupported query kind: {kind}")
+        finally:
+            con.close()
+    except sqlite3.Error as e:
+        raise DataUnavailable(f"the registry cohort tables could not be read: {e}")
+    if kind == "cohort_rate":
+        params = [plan["outcome"]] + params
+    result["query"] = {
+        "sql": _one_line(sql),
+        "params": params,
+        "source_tables": (["pool_cohort", "pools"] if kind == "cohort_count"
+                          else ["pool_cohort", "pool_outcomes", "pools"]),
+        "read_only": True,
+    }
+    return result
+
+
+def _rank_rows(rows, direction):
+    observable = [r for r in rows if r["n"]]
+    if direction == "desc":
+        return sorted(observable, key=lambda r: (-r["p"], r["launchpad"]))
+    return sorted(observable, key=lambda r: (r["p"], r["launchpad"]))
+
+
+def _rate_result(kind, outcome, matched, observable, successes):
+    n = observable
+    censored = max(0, matched - observable)
+    out = {"kind": kind, "outcome": outcome, "matched": matched,
+           "n": n, "lookalike_count": n, "successes": successes,
+           "censored": censored}
+    if n:
+        lo, hi = features.wilson(successes, n)
+        out.update({"p": round(successes / n, 6),
+                    "ci95": [round(lo, 6), round(hi, 6)]})
+    else:
+        out.update({"p": None, "ci95": None})
+    return out
+
+
+def _pct(p):
+    return f"{p * 100:.1f}%"
+
+
+def _scope(plan):
+    bits = []
+    if plan.get("launchpad"):
+        bits.append(f"{plan['launchpad']} pools")
+    else:
+        bits.append("pools")
+    if plan.get("time"):
+        bits.append(plan["time"]["label"])
+    for flt in plan.get("metric_filters", []):
+        bits.append(f"with {flt['label']} {flt['op_label']} {_money(flt['value'])}")
+    return " ".join(bits)
+
+
+def format_answer(plan, result):
+    """Render only numbers present in the executed result."""
+    outcome = OUTCOMES[plan["outcome"]]
+    scope = _scope(plan)
+    if result["kind"] == "cohort_count":
+        matched = result["matched"]
+        return (f"The cohort has {matched:,} matching {scope}. "
+                f"N={matched:,} matched survivorship-free labelled pools.")
+    if result["kind"] == "cohort_rate":
+        n, successes, matched = result["n"], result["successes"], result["matched"]
+        if not n:
+            if matched:
+                return ("This cannot be answered from the cohort yet: "
+                        f"{matched:,} {scope} match, but none has an observable "
+                        f"{outcome['label']} outcome, so N=0 and no rate is computed.")
+            return ("This cannot be answered from the cohort: no survivorship-free "
+                    f"labelled {scope} match, so N=0 and no rate is computed.")
+        base = (f"Among {n:,} {scope} with an observable outcome, "
+                f"{_pct(result['p'])} {outcome['past']} "
+                f"({successes:,}/{n:,}; Wilson 95% CI "
+                f"{_pct(result['ci95'][0])}-{_pct(result['ci95'][1])}). "
+                f"N={n:,}.")
+        extras = []
+        if result["censored"]:
+            extras.append(f"{result['censored']:,} matching pools are censored or unlabelled for this outcome.")
+        if n < lookalike.ODDS_HIDDEN_BELOW_N:
+            extras.append(f"Because N is below {lookalike.ODDS_HIDDEN_BELOW_N}, this is a descriptive cohort statistic rather than product-card odds.")
+        return " ".join([base] + extras)
+    if result["kind"] == "launchpad_comparison":
+        rows = [r for r in result["rows"] if r["n"]]
+        if not rows:
+            return ("This cannot be answered from the cohort: no launchpad has an "
+                    f"observable {outcome['label']} outcome for {scope}, so no "
+                    "comparison is computed.")
+        reverse = plan["direction"] == "desc"
+        rows = _rank_rows(rows, plan["direction"])
+        winner = rows[0]
+        direction = "highest" if reverse else "lowest"
+        lead = (f"{winner['launchpad']} has the {direction} observed {outcome['label']} "
+                f"rate for {scope}: {_pct(winner['p'])} "
+                f"({winner['successes']:,}/{winner['n']:,}; Wilson 95% CI "
+                f"{_pct(winner['ci95'][0])}-{_pct(winner['ci95'][1])}). "
+                f"N={winner['n']:,}.")
+        others = []
+        for r in rows[1:6]:
+            others.append(f"{r['launchpad']} {_pct(r['p'])} N={r['n']:,}")
+        if others:
+            lead += " Other launchpads: " + "; ".join(others) + "."
+        small = [r for r in rows if r["n"] < lookalike.ODDS_HIDDEN_BELOW_N]
+        if small:
+            lead += (f" Rows with N below {lookalike.ODDS_HIDDEN_BELOW_N} are descriptive cohort statistics, "
+                     "not product-card odds.")
+        return lead
+    raise UnsupportedQuestion("unsupported result kind")
+
+
+def answer_question(registry_path, question, now=None, provenance=None):
+    """Parse, execute, and format one cohort question."""
+    plan = parse_question(question, now=now)
+    result = execute_plan(registry_path, plan)
+    answer = format_answer(plan, result)
+    payload = {
+        "ok": True,
+        "question": plan["question"],
+        "answer": answer,
+        "parsed": {k: v for k, v in plan.items() if k != "question"},
+        "result": result,
+        "query": result["query"],
+        "generated_at": time.strftime(ISO, time.gmtime()),
+    }
+    if provenance:
+        payload["provenance"] = provenance
+    return payload

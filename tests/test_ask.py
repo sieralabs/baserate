@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Tests and fixture end-to-end checks for Ask the cohort.
+
+The fixture registry is built from candle data through features/builder.py,
+so the outcome labels used by the ask module are the engine's own labels.
+The API end-to-end checks then recompute the expected outcomes directly
+from the candles with features.dead_at and compare the answers.
+
+Run:  python3 tests/test_ask.py
+"""
+
+import http.client
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "capture"))
+sys.path.insert(0, os.path.join(ROOT, "features"))
+
+import calendar
+import features                              # noqa: E402
+from ask import UnsupportedQuestion, answer_question, parse_question  # noqa: E402
+from builder import SCHEMA as COHORT_SCHEMA, build_missing  # noqa: E402
+from registry import SCHEMA as REGISTRY_SCHEMA  # noqa: E402
+
+HOUR = 3600
+ISO = "%Y-%m-%dT%H:%M:%SZ"
+BIRTH = 1795500000                       # fixed, on an hour boundary
+DAY0 = time.strftime("%Y-%m-%d", time.gmtime(BIRTH))
+OBS_HOURS = 150
+
+
+def iso(ts):
+    return time.strftime(ISO, time.gmtime(ts))
+
+
+def hourly(birth, hours, vol=100.0, p0=1e-6, drift=1.0):
+    start = (int(birth) // HOUR) * HOUR
+    out, price = [], p0
+    for h in range(hours):
+        nxt = price * drift
+        out.append([start + h * HOUR, price, max(price, nxt) * 1.02,
+                    min(price, nxt) * 0.98, nxt, vol])
+        price = nxt
+    return out
+
+
+def survivor(birth):
+    return hourly(birth, 100, drift=1.01)
+
+
+def dead_crash(birth):
+    # At the 24h check the last close is at most 10% of the peak high.
+    return hourly(birth, 2, drift=0.05)
+
+
+def add_ask_pool(con, address, dex, birth, candles, mcap):
+    con.execute(
+        "INSERT INTO pools(address, name, created_at, dex, fdv_usd, mcap_usd,"
+        " price_usd, vol_h24_usd, first_seen, last_seen)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (address, f"{address.upper()} / SOL", iso(birth), dex, mcap, mcap,
+         1e-6, 1000.0, iso(birth + 60), iso(birth + 600)))
+    shifted = [[c[0]] + c[1:] for c in candles]
+    con.execute(
+        "INSERT INTO pool_cohort(address, dex, created_at, unbiased,"
+        " ohlcv_file, obs_end, candle_count, imported_at)"
+        " VALUES(?,?,?,?,?,?,?,?)",
+        (address, dex, iso(birth), 1, "ask-fixture.ndjson",
+         iso(birth + OBS_HOURS * HOUR), len(shifted), iso(birth)))
+    con.executemany("INSERT INTO ohlcv_candles VALUES (?,?,?,?,?,?,?)",
+                    [(address, *c) for c in shifted])
+
+
+def build_fixture(path):
+    con = sqlite3.connect(path)
+    con.executescript(REGISTRY_SCHEMA)
+    con.executescript(COHORT_SCHEMA)
+    specs = [
+        ("pa", "pump-fun", 50_000, survivor),
+        ("pb", "pump-fun", 80_000, dead_crash),
+        ("pc", "pump-fun", 150_000, survivor),
+        ("ta", "testpad", 20_000, survivor),
+        ("tb", "testpad", 90_000, survivor),
+    ]
+    for i, (address, dex, mcap, shape) in enumerate(specs):
+        birth = BIRTH + i * 60
+        add_ask_pool(con, address, dex, birth, shape(birth), mcap)
+    con.commit()
+    build_missing(con)
+    con.close()
+
+
+def fixture_rows(path):
+    con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        rows = con.execute(
+            "SELECT c.address, c.dex, c.created_at, p.mcap_usd "
+            "FROM pool_cohort c LEFT JOIN pools p ON p.address = c.address"
+        ).fetchall()
+        out = []
+        for address, dex, created, mcap in rows:
+            candles = con.execute(
+                "SELECT ts, open, high, low, close, volume FROM ohlcv_candles"
+                " WHERE pool_address=? ORDER BY ts", (address,)).fetchall()
+            birth = calendar.timegm(time.strptime(created, ISO))
+            out.append({"address": address, "dex": dex, "created_at": created,
+                        "mcap": mcap, "candles": candles, "birth": birth})
+        return out
+    finally:
+        con.close()
+
+
+def expected_dead24(rows, predicate):
+    matched = [r for r in rows if predicate(r)]
+    dead = sum(1 for r in matched
+               if features.dead_at(r["candles"], r["birth"], 24 * HOUR))
+    return dead, len(matched)
+
+
+def http_get(port, path):
+    con = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    con.request("GET", path)
+    res = con.getresponse()
+    body = res.read()
+    headers = {k.lower(): v for k, v in res.getheaders()}
+    con.close()
+    return res.status, headers, body
+
+
+class TestAskParser(unittest.TestCase):
+    NOW = datetime(2026, 12, 5, 12, 0, 0)
+
+    def test_user_comparison_example_parses_deterministically(self):
+        plan = parse_question(
+            "which launchpad has the lowest dead@24h for tokens under $100k mcap?",
+            now=self.NOW)
+        self.assertEqual(plan["kind"], "launchpad_comparison")
+        self.assertEqual(plan["direction"], "asc")
+        self.assertEqual(plan["outcome"], "dead_24h")
+        self.assertEqual(plan["metric_filters"][0]["column"], "mcap_usd")
+        self.assertEqual(plan["metric_filters"][0]["op"], "<")
+        self.assertEqual(plan["metric_filters"][0]["value"], 100_000.0)
+
+    def test_user_launchpad_yesterday_example_parses(self):
+        plan = parse_question(
+            "what are the odds for pump.fun tokens launched yesterday?",
+            now=self.NOW)
+        self.assertEqual(plan["kind"], "cohort_rate")
+        self.assertEqual(plan["outcome"], "dead_24h")
+        self.assertEqual(plan["launchpad"], "pump-fun")
+        self.assertEqual(plan["time"]["start"], "2026-12-04T00:00:00Z")
+        self.assertEqual(plan["time"]["end"], "2026-12-05T00:00:00Z")
+
+    def test_reverse_metric_filter_and_explicit_date(self):
+        plan = parse_question(
+            "what is the death rate at 24h for raydium pools with mcap below $2m on 2026-11-27?",
+            now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_24h")
+        self.assertEqual(plan["launchpad"], "raydium")
+        self.assertEqual(plan["metric_filters"][0]["value"], 2_000_000.0)
+        self.assertEqual(plan["time"]["start"], "2026-11-27T00:00:00Z")
+
+    def test_unsupported_question_fails_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("which wallets sniped the most tokens?", now=self.NOW)
+
+
+class TestAskFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
+        cls.db = os.path.join(cls.tmp, "registry.db")
+        build_fixture(cls.db)
+        cls.rows = fixture_rows(cls.db)
+
+    def test_stored_labels_match_engine_dead_at(self):
+        con = sqlite3.connect(f"file:{self.db}?mode=ro", uri=True)
+        try:
+            stored = dict(con.execute(
+                "SELECT address, value FROM pool_outcomes"
+                " WHERE outcome='dead_24h' AND observable=1").fetchall())
+        finally:
+            con.close()
+        self.assertEqual(len(stored), len(self.rows))
+        for row in self.rows:
+            engine_value = int(features.dead_at(
+                row["candles"], row["birth"], 24 * HOUR))
+            self.assertEqual(stored[row["address"]], engine_value,
+                             row["address"])
+
+    def test_cohort_rate_matches_direct_engine_computation(self):
+        q = (f"what are the odds for pump.fun tokens under $100k mcap "
+             f"launched on {DAY0}?")
+        payload = answer_question(self.db, q, now=datetime(2026, 12, 5))
+        expected_dead, expected_n = expected_dead24(
+            self.rows,
+            lambda r: r["dex"] == "pump-fun" and r["mcap"] < 100_000
+            and r["created_at"].startswith(DAY0))
+        result = payload["result"]
+        self.assertEqual((result["successes"], result["n"]),
+                         (expected_dead, expected_n))
+        self.assertEqual(expected_n, 2)
+        self.assertEqual(expected_dead, 1)
+        self.assertAlmostEqual(result["p"], expected_dead / expected_n)
+        self.assertIn("N=2", payload["answer"])
+        self.assertIn("pool_outcomes", payload["query"]["sql"])
+        self.assertNotIn("50,000", payload["query"]["sql"])   # values are parameterized
+
+    def test_launchpad_comparison_matches_direct_engine_computation(self):
+        payload = answer_question(
+            self.db,
+            "which launchpad has the lowest dead@24h for tokens under $100k mcap?",
+            now=datetime(2026, 12, 5))
+        rows = {r["launchpad"]: r for r in payload["result"]["rows"]}
+        for dex in ("pump-fun", "testpad"):
+            dead, n = expected_dead24(
+                self.rows, lambda r, dex=dex: r["dex"] == dex and r["mcap"] < 100_000)
+            self.assertEqual((rows[dex]["successes"], rows[dex]["n"]), (dead, n))
+        self.assertEqual(payload["result"]["winner"]["launchpad"], "testpad")
+        self.assertEqual(payload["result"]["winner"]["p"], 0.0)
+
+    def test_no_data_is_plainly_answered(self):
+        payload = answer_question(
+            self.db, "what are the odds for pump.fun tokens launched yesterday?",
+            now=datetime(2026, 12, 5, 12))
+        self.assertEqual(payload["result"]["n"], 0)
+        self.assertIn("cannot be answered", payload["answer"])
+        self.assertIsNone(payload["result"]["p"])
+
+    def test_count_query(self):
+        payload = answer_question(
+            self.db, f"how many pump.fun tokens launched on {DAY0}?",
+            now=datetime(2026, 12, 5))
+        self.assertEqual(payload["result"]["matched"], 3)
+        self.assertIn("N=3", payload["answer"])
+
+
+class TestAskAPIEndToEnd(unittest.TestCase):
+    """Fixture e2e through the real web server and /api/ask."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
+        cls.db = os.path.join(cls.tmp, "registry.db")
+        build_fixture(cls.db)
+        cls.rows = fixture_rows(cls.db)
+        cls.proc = subprocess.Popen(
+            [sys.executable, os.path.join(ROOT, "web", "server.py"),
+             "--port", "0", "--registry", cls.db, "--no-warm",
+             "--cache-dir", os.path.join(cls.tmp, "cache"),
+             "--key-file", os.path.join(cls.tmp, "no-such-key")],
+            stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
+        cls.addClassCleanup(cls.proc.stderr.close)
+        cls.addClassCleanup(cls.proc.wait, 10)
+        cls.addClassCleanup(cls.proc.terminate)
+        port, log = None, []
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            line = cls.proc.stderr.readline()
+            if not line:
+                break
+            log.append(line)
+            m = re.match(r"serving http://127\.0\.0\.1:(\d+)", line)
+            if m:
+                port = int(m.group(1))
+                break
+        if port is None:
+            raise AssertionError("server did not start:\n" + "".join(log))
+        cls.port = port
+
+    def ask(self, question):
+        from urllib.parse import quote
+        status, headers, body = http_get(
+            self.port, "/api/ask?q=" + quote(question))
+        self.assertTrue(headers["content-type"].startswith("application/json"))
+        return status, json.loads(body)
+
+    def test_three_fixture_questions_through_api_match_engine_numbers(self):
+        questions = [
+            (f"what are the odds for pump.fun tokens under $100k mcap launched on {DAY0}?",
+             lambda r: r["dex"] == "pump-fun" and r["mcap"] < 100_000
+             and r["created_at"].startswith(DAY0)),
+            ("what is the death rate at 24h for pump.fun pools?",
+             lambda r: r["dex"] == "pump-fun"),
+            ("which launchpad has the lowest dead@24h for tokens under $100k mcap?",
+             None),
+        ]
+        for question, predicate in questions[:2]:
+            status, payload = self.ask(question)
+            self.assertEqual(status, 200, payload)
+            dead, n = expected_dead24(self.rows, predicate)
+            self.assertEqual((payload["result"]["successes"], payload["result"]["n"]),
+                             (dead, n), question)
+            self.assertIn("query", payload)
+            self.assertIn("Wilson 95% CI", payload["answer"])
+
+        status, payload = self.ask(questions[2][0])
+        self.assertEqual(status, 200, payload)
+        by_dex = {r["launchpad"]: r for r in payload["result"]["rows"]}
+        for dex, row in by_dex.items():
+            dead, n = expected_dead24(
+                self.rows, lambda r, dex=dex: r["dex"] == dex and r["mcap"] < 100_000)
+            self.assertEqual((row["successes"], row["n"]), (dead, n), dex)
+        self.assertEqual(payload["result"]["winner"]["launchpad"], "testpad")
+
+    def test_api_rejects_unsupported_question(self):
+        status, payload = self.ask("which wallets sniped the most tokens?")
+        self.assertEqual(status, 400)
+        self.assertEqual(payload["error"], "unsupported_question")
+
+    def test_card_page_serves_the_ask_form(self):
+        status, headers, body = http_get(self.port, "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b'id="askform"', body)
+        self.assertIn(b'Ask the cohort', body)
+
+    def test_cli_answers_with_the_query(self):
+        question = f"how many pump.fun tokens launched on {DAY0}?"
+        proc = subprocess.run(
+            [sys.executable, "-m", "ask", "--registry", self.db, question],
+            cwd=ROOT, text=True, capture_output=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("N=3", proc.stdout)
+        self.assertIn("Query run:", proc.stdout)
+        self.assertIn("SELECT COUNT", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

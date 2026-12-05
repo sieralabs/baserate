@@ -172,6 +172,49 @@ h1 em {
 .chip span { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
 .chip.active { border-color: rgba(94, 234, 212, 0.6); color: var(--ink); }
 
+/* ---------- ask the cohort ---------- */
+.ask {
+  margin-top: 14px; padding: 16px;
+  background: rgba(25, 26, 29, 0.72);
+  border: 1px solid var(--line-soft); border-radius: 14px;
+}
+.ask-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+.ask-head h2 {
+  font-family: var(--disp); font-size: 15px; font-weight: 600;
+  letter-spacing: -0.01em; white-space: nowrap;
+}
+.ask-head p { color: var(--faint); font-size: 12px; line-height: 1.35; }
+.ask-form {
+  display: flex; gap: 8px; padding: 5px;
+  background: #121316; border: 1px solid var(--line); border-radius: 10px;
+}
+.ask-form:focus-within { border-color: rgba(94, 234, 212, 0.48); }
+.ask-form input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: none;
+  color: var(--ink); font-size: 13.5px; padding: 8px 9px;
+}
+.ask-form input::placeholder { color: var(--faint); }
+.ask-form button {
+  border: 0; border-radius: 7px; padding: 8px 13px; cursor: pointer;
+  background: var(--lav); color: #17111d;
+  font-family: var(--disp); font-weight: 600; font-size: 12.5px;
+}
+.ask-form button:disabled { opacity: .55; cursor: wait; }
+.ask-result { margin-top: 12px; }
+.ask-answer { color: var(--ink-2); font-size: 13.5px; line-height: 1.5; }
+.ask-answer.error { color: var(--risk); }
+.ask-query { margin-top: 9px; color: var(--faint); font-size: 12px; }
+.ask-query summary { cursor: pointer; }
+.ask-query pre {
+  overflow-x: auto; margin: 7px 0 0; padding: 10px;
+  background: #121316; border: 1px solid var(--line-soft); border-radius: 8px;
+  color: var(--muted); font-size: 11px; line-height: 1.45;
+}
+@media (max-width: 620px) {
+  .ask-head { display: block; }
+  .ask-head p { margin-top: 3px; }
+}
+
 /* ---------- card ---------- */
 .card {
   margin-top: 18px; padding: var(--pad);
