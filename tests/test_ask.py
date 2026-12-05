@@ -170,6 +170,7 @@ class TestAskParser(unittest.TestCase):
             now=self.NOW)
         self.assertEqual(plan["outcome"], "dead_48h")
         self.assertEqual(plan["time"]["kind"], "rolling")
+        self.assertEqual(plan["time"]["start"], "2026-12-04T12:00:00Z")
 
     def test_death_horizon_ignores_dates_and_volume_windows(self):
         plan = parse_question(

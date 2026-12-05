@@ -456,7 +456,7 @@ def _parse_time_filter(q, now):
         if n <= 0 or n > 365:
             raise UnsupportedQuestion("the time window must be between 1 and 365 units")
         unit = m.group(2)
-        delta = timedelta(hours=n) if unit.startswith("hour") else timedelta(days=n)
+        delta = timedelta(hours=n) if unit.startswith("h") else timedelta(days=n)
         return {"kind": "rolling", "start": _iso(now - delta), "end": _iso(now),
                 "label": f"born in the last {n} {unit} (UTC)"}
     return None
