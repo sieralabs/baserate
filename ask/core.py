@@ -220,6 +220,10 @@ def _parse_launchpad(q):
     if not m:
         return None
     raw = m.group(1).strip(" .-")
+    for suffix in ("-launched-on", "-launched-by", "-launched"):
+        if raw.endswith(suffix):
+            raw = raw[:-len(suffix)]
+            break
     for prefix in ("the ", "a ", "new ", "live "):
         if raw.startswith(prefix):
             raw = raw[len(prefix):]
