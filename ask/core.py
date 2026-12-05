@@ -343,6 +343,8 @@ def _parse_launchpad(q):
                     "yesterday", "today", "under", "below", "less", "at", "over",
                     "above", "greater", "more", "with", "and", "launched", "born",
                     "dead", "death", "died", "mortality", "reached", "reach",
+                    "mcap", "market", "fdv", "fully", "volume", "price", "liquidity",
+                    "reserve",
                 }
                 if next_word and next_word.group(0) not in structural:
                     raise UnsupportedQuestion(
@@ -440,6 +442,26 @@ def _launchpad_candidates(text):
             normalized = _normalize_launchpad_name(match.group(1))
             if normalized:
                 candidates.add(normalized)
+    post_launch = re.search(r"\blaunched\s+on\s+", text)
+    if post_launch:
+        rest = text[post_launch.end():]
+        month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
+        if re.match(rf"(?:\d|today\b|yesterday\b|(?:{month_names})\b)", rest):
+            post_launch = None
+    if post_launch:
+        rest = text[post_launch.end():]
+        for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
+            if rest.startswith(alias) and (
+                    len(rest) == len(alias) or
+                    not re.match(r"[a-z0-9_.-]", rest[len(alias):])):
+                candidates.add(LAUNCHPAD_ALIASES[alias])
+                break
+        else:
+            custom = re.match(name, rest)
+            if custom:
+                normalized = _normalize_launchpad_name(custom.group(0).strip(" .-"))
+                if normalized:
+                    candidates.add(normalized)
     return candidates
 
 
@@ -687,6 +709,45 @@ def _comparison_word(q):
     return None
 
 
+_RESIDUE_WORDS = {
+    "what", "whats", "are", "is", "was", "were", "the", "a", "an", "of", "for",
+    "has", "that", "after",
+    "in", "on", "at", "by", "within", "to", "from", "with", "and", "or",
+    "how", "many", "do", "does", "did", "happened", "happen", "often",
+    "odds", "rate", "share", "chance", "probability",
+    "token", "tokens", "pool", "pools", "coin", "coins", "meme", "memecoin",
+    "launch", "launched", "launching", "born", "birth", "yesterday", "today",
+    "last", "past", "hour", "hours", "hr", "hrs", "day", "days", "week", "weeks",
+    "month", "months", "first", "exactly", "around", "approximately",
+    "dead", "death", "die", "died", "mortality", "survival", "reach", "reached",
+    "reaches", "hit", "make", "made", "multiple", "x",
+    "mcap", "market", "cap", "fdv", "fully", "diluted", "valuation", "volume",
+    "price", "liquidity", "reserve", "under", "below", "less", "than", "most",
+    "no", "more", "over", "above", "greater", "least", "equal", "equals",
+    "which", "launchpad", "launchpads", "dex", "dexes", "platform", "platforms",
+    "compare", "lowest", "highest", "best", "worst", "smallest", "largest",
+    "confidence", "interval", "ci", "percent", "usd",
+    "all", "any", "some", "new", "live", "old",
+} | set(MONTHS)
+
+
+def _reject_unknown_words(q, launchpad_span, metric_spans):
+    """Fail closed when alphabetic words outside the fixed grammar remain."""
+    scan = q
+    spans = list(metric_spans)
+    if launchpad_span:
+        spans.append(launchpad_span)
+    scan = _blank_spans(scan, spans)
+    unknown = []
+    for m in re.finditer(r"(?<![a-z0-9])[a-z]+(?:'[a-z]+)?", scan):
+        word = m.group(0)
+        if word not in _RESIDUE_WORDS and not re.fullmatch(r"[kmb]", word):
+            unknown.append(word)
+    if unknown:
+        raise UnsupportedQuestion(
+            f"unsupported wording in the question: {' '.join(sorted(set(unknown)))}")
+
+
 def parse_question(question, now=None):
     """Parse a question into a deterministic query plan.
 
@@ -718,6 +779,7 @@ def parse_question(question, now=None):
     outcome = _parse_outcome(q, launchpad_span)
     time_filter = _parse_time_filter(outcome_scan, now)
     _reject_unsupported_time_constraint(outcome_scan, time_filter)
+    _reject_unknown_words(q, launchpad_span, metric_spans)
 
     comparison = re.search(r"\b(?:which|what)\s+(?:launchpad|dex|platform)\b", q)
     compare_word = _comparison_word(q)

@@ -230,6 +230,23 @@ class TestAskParser(unittest.TestCase):
             parse_question(
                 "what are the odds for 48h old pools launched on pump.fun?", now=self.NOW)
 
+
+    def test_postlaunch_alias_suffix_and_unsupported_wording_reject(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what are the odds for pools launched on meteora dbc?", now=self.NOW)
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what are the odds for pools launched on pump.fun excluding yesterday?", now=self.NOW)
+
+    def test_postlaunch_custom_and_alias_conjunction_rejects(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what are the odds for pools launched on meteora-dbc and pump.fun?", now=self.NOW)
+
+    def test_metric_first_filter_after_postlaunch_custom_is_allowed(self):
+        plan = parse_question(
+            "what are the odds for pools launched on testpad mcap under $100k?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "testpad")
+        self.assertEqual(plan["metric_filters"][0]["metric"], "mcap")
+
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
             "what are the odds for pump.fun tokens launched yesterday?",
