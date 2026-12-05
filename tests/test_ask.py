@@ -189,6 +189,14 @@ class TestAskParser(unittest.TestCase):
             with self.assertRaises(UnsupportedQuestion, msg=question):
                 parse_question(question, now=self.NOW)
 
+    def test_exact_outcome_timing_is_not_a_metric_filter(self):
+        for hours, outcome in ((24, "dead_24h"), (48, "dead_48h")):
+            plan = parse_question(
+                f"what is the death rate at exactly {hours} hours for pump.fun pools?",
+                now=self.NOW)
+            self.assertEqual(plan["outcome"], outcome)
+            self.assertEqual(plan["metric_filters"], [])
+
     def test_mortality_is_a_death_outcome(self):
         plan = parse_question("what is the mortality rate at 48h for pump.fun pools?",
                               now=self.NOW)

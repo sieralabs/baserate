@@ -143,10 +143,10 @@ def _multiple_horizon(q, multiple):
     """Explicit horizon attached to a multiple, or None when unspecified."""
     m = re.search(
         rf"\b{multiple}x\s*(?:(?:rate|odds|share|chance|probability)\s*)?(?:@|at|by|within|in)\s*"
-        rf"(?:the\s+)?(?:first\s+)?(\d+)\s*(h|hours?|d|days?)\b(?!\s+volume\b)", q)
+        rf"(?:the\s+)?(?:first\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\b(?!\s+volume\b)", q)
     if not m:
         m = re.search(
-            rf"\b(\d+)\s*(h|hours?|d|days?)\s+{multiple}x\s*"
+            rf"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\s+{multiple}x\s*"
             rf"(?:rate|odds|share|chance|probability)?\b", q)
     if not m:
         return None
@@ -158,10 +158,10 @@ def _multiple_horizon(q, multiple):
 def _parse_outcome(q):
     dead = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\s*@?\s*"
-        r"(?:at\s+|within\s+|by\s+|in\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
+        r"(?:at\s+|within\s+|by\s+|in\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
     if not dead:
         dead = re.search(
-            r"\b(\d+)\s*(h|hours?|d|days?)\s+"
+            r"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\s+"
             r"(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b", q)
     if dead:
         hours = int(dead.group(1)) * (24 if dead.group(2).startswith("d") else 1)
@@ -256,7 +256,9 @@ def _metric_key(metric):
 def _parse_metric_filters(q):
     if re.search(r"\bbetween\s*\$?\s*\d", q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
-    if re.search(r"\b(?:exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*\d", q):
+    exact_timing = re.search(r"\bexactly\s+\d+\s*(?:h|hours?|d|days?)\b", q)
+    if (not exact_timing and
+            re.search(r"\b(?:exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*\d", q)):
         raise UnsupportedQuestion("metric filters support only lower and upper bounds")
     for m in re.finditer(r"\b(\d+)\s*(h|hours?|d|days?)\s+volume\b", q):
         hours = int(m.group(1)) * (24 if m.group(2).startswith("d") else 1)
