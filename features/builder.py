@@ -90,11 +90,11 @@ def _candle_step(rows):
     return best
 
 
-def _covers_full_history(rows, birth_ts, step):
+def _covers_full_history(rows, birth_ts):
     """Whether a bounded API window still reaches the pool birth."""
-    if len(rows) < 1000 or step is None:
+    if len(rows) < 1000:
         return True
-    return rows[0][0] <= birth_ts + step
+    return rows[0][0] <= birth_ts
 
 
 def import_ndjson(con, ndjson_path: str, obs_end: str,
@@ -149,7 +149,7 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
                     prior_step != incoming_step):
                 birth_ts = to_ts(created)
                 if use_incoming and _covers_full_history(
-                        incoming_rows, birth_ts, incoming_step):
+                        incoming_rows, birth_ts):
                     reset_addresses.append((addr,))
                     prior_candles = []
                 else:

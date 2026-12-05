@@ -615,7 +615,7 @@ class TestAskParser(unittest.TestCase):
             self.write_import_record(ndjson, "mixed-pool", iso(BIRTH), hourly(BIRTH, 100))
             con = sqlite3.connect(registry)
             import_ndjson(con, ndjson, iso(BIRTH + 151 * HOUR))
-            quarter = [[BIRTH + (i + 2) * 900, 1e-6, 1e-6, 1e-6, 1e-6, 100.0]
+            quarter = [[BIRTH + (i + 1) * 900, 1e-6, 1e-6, 1e-6, 1e-6, 100.0]
                        for i in range(1000)]
             self.write_import_record(ndjson, "mixed-pool", iso(BIRTH), quarter)
             import_ndjson(con, ndjson, iso(BIRTH + 152 * HOUR))
