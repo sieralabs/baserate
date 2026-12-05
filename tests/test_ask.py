@@ -294,7 +294,8 @@ class TestAskParser(unittest.TestCase):
     def test_compound_or_ranged_birth_windows_reject(self):
         for question in (
                 "how many pools launched in the last seven to ten days?",
-                "how many pools launched in the past 2d 12h?"):
+                "how many pools launched in the past 2d 12h?",
+                "how many pools launched in the past 2 days 12 hours died at 48h?"):
             with self.assertRaises(UnsupportedQuestion, msg=question):
                 parse_question(question, now=self.NOW)
 

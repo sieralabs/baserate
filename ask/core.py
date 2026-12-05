@@ -716,6 +716,12 @@ def _reject_unsupported_time_constraint(q, time_filter):
             rf"\b(?:last|past)\s+{number_word}\s+(?:to|through|and)\s+{number_word}\s*"
             r"(?:h|hrs?|hours?|d|days?|weeks?|months?)\b", q):
         raise UnsupportedQuestion("birth-time ranges are not supported; ask one window at a time")
+    duration_unit = r"(?:h|hrs?|hours?|d|days?)"
+    if re.search(
+            rf"\b(?:last|past)\s+\d+\s*{duration_unit}\s+"
+            rf"\d+\s*{duration_unit}\s+(?:dead|death|died|mortality)(?:\s+rate)?\b"
+            rf"\s+(?:at|by|within|in)\s+\d+\s*{duration_unit}\b", q):
+        raise UnsupportedQuestion("compound birth-time and death windows are not supported; ask one duration at a time")
     if re.search(
             r"\b(?:last|past)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\s+"
             r"\d+\s*(?:h|hrs?|hours?|d|days?)\b"
