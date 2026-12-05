@@ -177,7 +177,7 @@ def _parse_outcome(q, launchpad_span=None):
             "death outcomes are point-in-time checks; use at 24h, 48h, or 7d")
     death_mentioned = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b", q)
-    multiple_mentioned = re.search(r"\b[25]x\b", q)
+    multiple_mentioned = re.search(r"\b\d+x\b", q)
     if death_mentioned and multiple_mentioned:
         raise UnsupportedQuestion(
             "compound outcomes are not stored; ask for one outcome at a time")
