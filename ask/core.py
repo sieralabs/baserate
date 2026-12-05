@@ -163,7 +163,10 @@ def _multiple_horizon(q, multiple):
     return n * (24 if unit.startswith("d") else 1)
 
 
-def _parse_outcome(q):
+def _parse_outcome(q, launchpad_span=None):
+    if launchpad_span:
+        start, end = launchpad_span
+        q = q[:start] + " " * (end - start) + q[end:]
     if re.search(
             r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)"
             r"(?:\s+(?:pool|pools|token|tokens|coin|coins))?\s*@?\s*"
@@ -257,9 +260,10 @@ def _parse_outcome(q):
 
 def _parse_launchpad(q):
     for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
-        if re.search(
-                rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q):
-            return LAUNCHPAD_ALIASES[alias]
+        match = re.search(
+            rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q)
+        if match:
+            return LAUNCHPAD_ALIASES[alias], match.span()
     m = re.search(
         r"\b(?:for|on)\s+([a-z0-9][a-z0-9_. -]{1,40}?)\s+"
         r"(?:tokens|token|pools|pool|coins|coin)\b", q)
@@ -268,7 +272,7 @@ def _parse_launchpad(q):
             r"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{0,40})\s+"
             r"(?:tokens|token|pools|pool|coins|coin)\b", q)
     if not m:
-        return None
+        return None, None
     raw = m.group(1).strip(" .-")
     for suffix in ("-launched-on", "-launched-by", "-launched"):
         if raw.endswith(suffix):
@@ -280,8 +284,8 @@ def _parse_launchpad(q):
     if not raw or raw in {"tokens", "pools", "solana", "meme", "memecoin", "new", "live",
                           "dead", "death", "die", "died", "mortality", "reach",
                           "reached", "hit"}:
-        return None
-    return re.sub(r"[-\s_.]+", "-", raw).strip("-")
+        return None, None
+    return re.sub(r"[-\s_.]+", "-", raw).strip("-"), m.span(1)
 
 
 def _amount(number, suffix):
@@ -480,8 +484,8 @@ def parse_question(question, now=None):
     if re.search(r"\bor\b", q):
         raise UnsupportedQuestion(
             "boolean OR constraints are not supported; ask one constraint at a time")
-    outcome = _parse_outcome(q)
-    launchpad = _parse_launchpad(q)
+    launchpad, launchpad_span = _parse_launchpad(q)
+    outcome = _parse_outcome(q, launchpad_span)
     metric_filters = _parse_metric_filters(q)
     time_filter = _parse_time_filter(q, now)
     _reject_unsupported_time_constraint(q, time_filter)
