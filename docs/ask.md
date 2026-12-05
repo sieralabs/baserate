@@ -99,8 +99,10 @@ Time filters are UTC and can be:
 - `on 27 November 2026` or `on November 27, 2026`
 
 Launchpads can be named explicitly (`pump.fun`, `pump.fun`-style aliases,
-PumpSwap, Raydium, Meteora, Orca, Jupiter) or as `<name> tokens` / `<name>
-pools`; names are normalized to the registry's DEX spelling.
+PumpSwap, Raydium, Meteora, Orca, Jupiter, and named compound aliases such
+as Raydium LaunchLab) or as single-token `<name> tokens` / `<name> pools`;
+names are normalized to the registry's DEX spelling. Unsupported multi-word
+custom names fail closed rather than being partially interpreted.
 
 ## Answer contract
 

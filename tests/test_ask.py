@@ -523,6 +523,12 @@ class TestAskParser(unittest.TestCase):
             now=self.NOW)
         self.assertEqual(len(plan["metric_filters"]), 2)
 
+    def test_dash_before_duration_clause_is_sentence_punctuation(self):
+        plan = parse_question(
+            "what are the odds for pools with mcap under $100k - 24h volume above $10k?",
+            now=self.NOW)
+        self.assertEqual(len(plan["metric_filters"]), 2)
+
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
             "which launchpad has the lowest dead@24h for tokens with mcap at most $100k?",

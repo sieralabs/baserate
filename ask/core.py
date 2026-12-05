@@ -88,6 +88,10 @@ LAUNCHPAD_ALIASES = {
     "pump swap": "pumpswap",
     "pump-swap": "pumpswap",
     "raydium": "raydium",
+    "raydium launchlab": "raydium-launchlab",
+    "raydium-launchlab": "raydium-launchlab",
+    "meteora damm v2": "meteora-damm-v2",
+    "meteora-damm-v2": "meteora-damm-v2",
     "meteora": "meteora",
     "orca": "orca",
     "jupiter": "jupiter",
@@ -293,56 +297,59 @@ def _parse_outcome(q, launchpad_span=None):
     return "dead_24h"
 
 
+def _noun_pattern():
+    return r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])"
+
+
+def _single_launchpad_name():
+    return r"[a-z0-9][a-z0-9_.-]{0,40}"
+
+
 def _parse_launchpad(q):
-    word = r"(?!for\b|on\b|and\b|with\b|born\b)[a-z0-9][a-z0-9_.-]*"
-    name = rf"{word}(?: {word}){{0,5}}?"
-    m = re.search(
-        rf"\b(?:for|on)\s+({name}-launched-on)\s+"
-        rf"\d{{4}}-\d{{2}}-\d{{2}}\s+"
-        r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])", q)
-    if not m:
-        m = re.search(
-            rf"\b(?:for|on)\s+({name})\s+"
-            r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])", q)
-    if not m:
-        m = re.search(
-            r"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{0,40})\s+"
-            r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])", q)
-    if m:
-        normalized = _normalize_launchpad_name(m.group(1))
-        if normalized is not None:
-            return normalized, m.span(1)
+    if re.search(
+            r"(?<![a-z0-9_-])(?:for|on)\s+\d+\s*(?:h|hrs?|hours?|d|days?)\s+"
+            r"(?:dead|death|died|mortality)\s+", q):
+        raise UnsupportedQuestion("outcome and time wording must stay outside the launchpad name")
+    noun = _noun_pattern()
+    name = _single_launchpad_name()
     for alias in sorted(LAUNCHPAD_ALIASES, key=len, reverse=True):
         match = re.search(
             rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q)
         if match:
             return LAUNCHPAD_ALIASES[alias], match.span()
+    filler = r"(?:(?:the|a|an|all|any|some|new|live)\s+)?"
+    m = re.search(
+        rf"(?<![a-z0-9_-])(?:for|on)\s+{filler}({name}-launched-on)\s+"
+        rf"\d{{4}}-\d{{2}}-\d{{2}}\s+{noun}", q)
+    if not m:
+        m = re.search(
+            rf"(?<![a-z0-9_-])(?:for|on)\s+{filler}({name})\s+{noun}", q)
+    if not m:
+        m = re.search(
+            rf"\bhow\s+many\s+({name})\s+{noun}", q)
+    if m:
+        normalized = _normalize_launchpad_name(m.group(1))
+        if normalized is not None:
+            return normalized, m.span(1)
+    broad = re.search(
+        rf"\b(?:for|on)\s+([a-z0-9][a-z0-9_. -]{{1,40}}?)\s+{noun}", q)
+    if broad:
+        raise UnsupportedQuestion(
+            "launchpad names must be known aliases or single-token custom names")
     return None, None
 
 
 def _normalize_launchpad_name(raw):
     raw = raw.strip(" .-")
-    raw = re.sub(r"\s+\d{4}-\d{2}-\d{2}$", "", raw)
     for suffix in ("-launched-on", "-launched-by", "-launched"):
         if raw.endswith(suffix):
             raw = raw[:-len(suffix)]
             break
-    for prefix in ("the ", "a ", "an ", "all ", "any ", "some ", "new ", "live "):
-        if raw.startswith(prefix):
-            raw = raw[len(prefix):]
-    for descriptor in (" meme", " memecoin"):
-        if raw.endswith(descriptor):
-            raw = raw[:-len(descriptor)]
-            break
     if (not raw or re.fullmatch(r"\d+x", raw) or
-            raw in {"tokens", "pools", "the", "a", "an", "all", "any", "some", "solana", "meme", "memecoin", "new", "live",
-                    "dead", "death", "die", "died", "mortality", "reach",
-                    "reached", "hit"}):
+            raw in {"tokens", "pools", "the", "a", "an", "all", "any", "some",
+                    "solana", "meme", "memecoin", "new", "live", "dead",
+                    "death", "die", "died", "mortality", "reach", "reached", "hit"}):
         return None
-    if re.search(
-            r"(?:^|\s)(?:\d+h|\d+\s*(?:hours?|days?)|dead|death|died|mortality)(?:\s|$)",
-            raw):
-        raise UnsupportedQuestion("outcome and time wording must stay outside the launchpad name")
     normalized = re.sub(r"[-\s_.]+", "-", raw).strip("-")
     normalized = LAUNCHPAD_ALIASES.get(normalized, normalized)
     if normalized in {"liquidity-lock", "liquidity-locked", "locked-liquidity"}:
@@ -351,49 +358,41 @@ def _normalize_launchpad_name(raw):
 
 
 def _launchpad_candidates(text):
-    """Distinct launchpad mention regions explicitly attached to token nouns."""
-    mentions = []
+    """Distinct canonical launchpad names explicitly mentioned in the question."""
+    candidates = set()
+    alias_mentions = []
     for alias in LAUNCHPAD_ALIASES:
         alias_pattern = re.compile(
             rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])")
         for match in alias_pattern.finditer(text):
-            mentions.append((match.start(), match.end(), LAUNCHPAD_ALIASES[alias], True))
-    noun = r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])"
-    word = r"(?!for\b|on\b|and\b|with\b|born\b)[a-z0-9][a-z0-9_.-]*"
-    name = rf"{word}(?: {word}){{0,5}}?"
-    explicit = re.compile(
-        rf"\b(?:for|on)\s+({name})\s+{noun}")
-    counted = re.compile(
-        rf"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{{0,40}})\s+{noun}")
-    conjoined = re.compile(
-        rf"\band\s+({name})\s+{noun}")
-    shared_noun = re.compile(
-        rf"\b({name})\s+and\s+({name})\s+{noun}")
+            alias_mentions.append((match.start(), match.end(), LAUNCHPAD_ALIASES[alias]))
+    for start, end, canonical in alias_mentions:
+        contained = any(
+            (other_start, other_end) != (start, end) and
+            other_start <= start and end <= other_end
+            for other_start, other_end, _ in alias_mentions)
+        if not contained:
+            candidates.add(canonical)
+    noun = _noun_pattern()
+    name = _single_launchpad_name()
+    filler = r"(?:(?:the|a|an|all|any|some|new|live)\s+)?"
+    patterns = [
+        re.compile(rf"(?<![a-z0-9_-])(?:for|on)\s+{filler}({name})\s+{noun}"),
+        re.compile(rf"\bhow\s+many\s+({name})\s+{noun}"),
+        re.compile(rf"\band\s+({name})\s+{noun}"),
+    ]
+    shared_noun = re.compile(rf"\b({name})\s+and\s+({name})\s+{noun}")
     for match in shared_noun.finditer(text):
         for group in (1, 2):
             normalized = _normalize_launchpad_name(match.group(group))
             if normalized:
-                mentions.append((match.start(group), match.end(group), normalized, False))
-    for pattern in (explicit, counted, conjoined):
+                candidates.add(normalized)
+    for pattern in patterns:
         for match in pattern.finditer(text):
             normalized = _normalize_launchpad_name(match.group(1))
             if normalized:
-                mentions.append((match.start(1), match.end(1), normalized, False))
-    mentions.sort(key=lambda item: (item[0], item[1]))
-    regions = []
-    for start, end, name, is_alias in mentions:
-        if regions and start < regions[-1][1]:
-            region = regions[-1]
-            region[1] = max(region[1], end)
-            region[2].append((name, is_alias))
-        else:
-            regions.append([start, end, [(name, is_alias)]])
-    canonical = set()
-    for _, _, names in regions:
-        generic = [name for name, is_alias in names if not is_alias]
-        aliased = [name for name, is_alias in names if is_alias]
-        canonical.add(generic[0] if generic else aliased[0])
-    return canonical
+                candidates.add(normalized)
+    return candidates
 
 
 def _amount(number, suffix):
@@ -440,7 +439,8 @@ def _parse_metric_filters(q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
     amount = r"\d[\d,]*(?:\.\d+)?\s*[kmb]?"
     if re.search(
-            rf"(?:\$\s*{amount}|{amount}\s*[kmb])\s*[-–—]\s*\$?\s*\d",
+            rf"(?:\$\s*{amount}|{amount}\s*[kmb])\s*[-–—]\s*\$?\s*"
+            rf"\d[\d,]*(?:\.\d+)?(?![\d,])\s*(?:[kmb])?(?!\s*(?:h|hrs?|hours?|d|days?)\b)",
             q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
     equality = re.compile(
