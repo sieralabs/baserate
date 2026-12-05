@@ -192,6 +192,7 @@ class TestAskParser(unittest.TestCase):
                 "how many dead pools within 48 hours?",
                 "what is the death rate in 1 week volume below $100k?",
                 "what is the death rate in 1 month volume below $100k?",
+                "how many 3x tokens?",
                 "what share of pump.fun pools died by 24h?",
                 "what share of pump.fun pools died in the first 24 hours?",
                 "what is the 72h death rate for pump.fun pools?",
