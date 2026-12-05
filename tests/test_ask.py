@@ -325,6 +325,10 @@ class TestAskParser(unittest.TestCase):
                 parse_question(question, now=self.NOW)
         plan = parse_question("what are the odds for pancakeswap-v3-solana pools?", now=self.NOW)
         self.assertEqual(plan["launchpad"], "pancakeswap-v3-solana")
+        plan = parse_question("what are the odds for pancakeswap_v3_solana pools?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pancakeswap-v3-solana")
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("how many solana-based pools launched yesterday?", now=self.NOW)
 
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
