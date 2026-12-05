@@ -135,7 +135,19 @@ def _utcnow(now=None):
 
 def _normalize(question):
     q = " ".join(str(question or "").strip().split())
-    q = (q.replace("’", "'").replace("–", "-").replace("—", " - ")
+    q = q.replace("’", "'")
+    q = re.sub(r"(?<=\d)–(?=\d)", "-", q)
+
+    def en_dash(match):
+        left, right = match.group(1), match.group(2)
+        if (left.lower() in {"token", "tokens", "pool", "pools", "coin", "coins"} or
+                right.lower() in {"today", "yesterday"}):
+            return f"{left} - {right}"
+        return f"{left}-{right}"
+
+    q = re.sub(r"\b([a-z][a-z0-9_.]*)–([a-z][a-z0-9_.]*)\b",
+               en_dash, q, flags=re.IGNORECASE)
+    q = (q.replace("–", " - ").replace("—", " - ")
          .replace("‑", "-"))
     return q
 

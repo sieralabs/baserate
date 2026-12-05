@@ -438,6 +438,13 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["launchpad"], "raydium-launchlab")
         self.assertEqual(plan["time"]["start"], "2026-11-24T00:00:00Z")
 
+    def test_en_dash_sentence_punctuation_remains_a_separator(self):
+        plan = parse_question(
+            "what are the odds for testpad tokens–today?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "testpad")
+        self.assertEqual(plan["time"]["label"], "born today (UTC)")
+
     def test_raydium_launchlab_is_not_collapsed_to_raydium(self):
         plan = parse_question(
             "what are the odds for raydium launchlab pools?",
