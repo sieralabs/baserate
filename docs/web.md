@@ -140,9 +140,12 @@ each featured refresh.
 
 ## API
 
-All routes answer `GET` and `HEAD`, return JSON with
+The card API routes answer `GET` and `HEAD`, return JSON with
 `Access-Control-Allow-Origin: *`, and carry `ok: true`, or `ok: false` with
-`error` and `detail`. `/api/pool` is an alias of `/api/score`.
+`error` and `detail`. `/api/pool` is an alias of `/api/score`. The Solana
+Action endpoints (`/actions.json` and `/api/blink`) also accept `POST` and
+`OPTIONS` and follow the Actions response contract instead; see
+docs/blink.md.
 
 ### `GET /api/score?address=<pool>[&age=<hours>][&fresh=1]`
 

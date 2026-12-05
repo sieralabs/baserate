@@ -66,7 +66,10 @@ forward/
 web/
   server.py                  the product card and its JSON API: stdlib HTTP
                              server for /api/score, /api/featured,
-                             /api/health and the static card
+                             /api/health, the Solana blink and the static card
+  blink.py                   Solana Actions glue: actions.json, mint-to-pool
+                             resolution, blink metadata and no-signature
+                             action responses built from the same card
   service.py                 builds one card: engine odds + path stats +
                              live CoinGecko candles and pool data
   pathstats.py               life curve, median price path and exit check
@@ -94,6 +97,8 @@ docs/
   heldout-24h.md             24-hour held-out calibration table
   web.md                     web card: what it shows, how a card is built,
                              caching, API reference
+  blink.md                   Solana blink: actions.json, metadata, POST action,
+                             mint resolution and hiding rules
 ```
 
 Data lives outside the repo: SQLite registry, OHLCV NDJSON, forward-test runs.
@@ -165,7 +170,10 @@ devnet. Run JSONs and grades are published under docs/forward/.
 python3 web/server.py --port 3000    # then open http://127.0.0.1:3000/
 ```
 
-Paste any Solana pool address, or open `?pool=<address>`. The card shows
+Paste any Solana pool address, or open `?pool=<address>`. A Solana blink is
+also served at `/blink` (action API `/api/blink`): paste a token mint and the
+compatible client shows the same dead@24h and 2x cohort odds as a
+no-signature action. Reference: docs/blink.md. The card shows
 the share of the 500 most similar pools on the same launchpad that were
 dead 24 hours after the same age, with N and the Wilson 95% interval (no
 number below N=300); the six readings the lookalikes were matched on; the
@@ -202,7 +210,7 @@ python3 engine/lookalike.py --address <pool-address> --age-hours 6
 python3 tests/test_features.py && python3 tests/test_engine.py
 python3 tests/test_web.py
 
-# web card (http://127.0.0.1:3000)
+# web card + blink (http://127.0.0.1:3000, action at /api/blink)
 python3 web/server.py --port 3000
 
 # held-out calibration table (needs fit + test days imported)
