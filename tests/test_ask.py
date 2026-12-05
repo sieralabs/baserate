@@ -582,6 +582,51 @@ class TestAskParser(unittest.TestCase):
             self.assertEqual(rows[0][0], candles[0][0])
             con.close()
 
+
+    def write_import_record(self, path, address, created, candles, dex="pump-fun"):
+        with open(path, "w") as f:
+            f.write(json.dumps({"address": address, "dex": dex,
+                                "created_at": created, "candles": candles}) + "\n")
+
+    def test_mixed_interval_reread_replaces_complete_history(self):
+        with tempfile.TemporaryDirectory() as td:
+            registry = os.path.join(td, "registry.db")
+            ndjson = os.path.join(td, "pools.ndjson")
+            self.write_import_record(ndjson, "mixed-pool", iso(BIRTH), hourly(BIRTH, 100))
+            con = sqlite3.connect(registry)
+            import_ndjson(con, ndjson, iso(BIRTH + 151 * HOUR))
+            quarter = []
+            price = 1e-6
+            for i in range(100):
+                quarter.append([BIRTH + i * 900, price, price, price, price, 100.0])
+            self.write_import_record(ndjson, "mixed-pool", iso(BIRTH), quarter)
+            import_ndjson(con, ndjson, iso(BIRTH + 152 * HOUR))
+            rows = con.execute(
+                "SELECT ts FROM ohlcv_candles WHERE pool_address=? ORDER BY ts",
+                ("mixed-pool",)).fetchall()
+            self.assertEqual(len(rows), 100)
+            self.assertEqual(rows[1][0] - rows[0][0], 900)
+            con.close()
+
+    def test_truncated_mixed_interval_reread_fails_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            registry = os.path.join(td, "registry.db")
+            ndjson = os.path.join(td, "pools.ndjson")
+            self.write_import_record(ndjson, "mixed-pool", iso(BIRTH), hourly(BIRTH, 100))
+            con = sqlite3.connect(registry)
+            import_ndjson(con, ndjson, iso(BIRTH + 151 * HOUR))
+            quarter = [[BIRTH + (i + 2) * 900, 1e-6, 1e-6, 1e-6, 1e-6, 100.0]
+                       for i in range(1000)]
+            self.write_import_record(ndjson, "mixed-pool", iso(BIRTH), quarter)
+            import_ndjson(con, ndjson, iso(BIRTH + 152 * HOUR))
+            self.assertEqual(con.execute(
+                "SELECT COUNT(*) FROM ohlcv_candles WHERE pool_address=?",
+                ("mixed-pool",)).fetchone()[0], 100)
+            self.assertEqual(con.execute(
+                "SELECT obs_end FROM pool_cohort WHERE address=?",
+                ("mixed-pool",)).fetchone()[0], iso(BIRTH + 151 * HOUR))
+            con.close()
+
     def test_max_calendar_date_fails_closed(self):
         with self.assertRaises(UnsupportedQuestion):
             parse_question("what are the odds for tokens on 9999-12-31?", now=self.NOW)

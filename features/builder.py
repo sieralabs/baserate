@@ -80,6 +80,23 @@ def ensure_schema(con):
     con.executescript(SCHEMA)
 
 
+def _candle_step(rows):
+    """Smallest positive start-time gap, or None when it cannot be inferred."""
+    best = None
+    for prev, cur in zip(rows, rows[1:]):
+        gap = cur[0] - prev[0]
+        if gap > 0 and (best is None or gap < best):
+            best = gap
+    return best
+
+
+def _covers_full_history(rows, birth_ts, step):
+    """Whether a bounded API window still reaches the pool birth."""
+    if len(rows) < 1000 or step is None:
+        return True
+    return rows[0][0] <= birth_ts + step
+
+
 def import_ndjson(con, ndjson_path: str, obs_end: str,
                   unbiased_from: str = "2026-11-27T18:00:00Z") -> tuple[int, int]:
     """Import one OHLCV NDJSON file (see ohlcv/pull_ohlcv.py).
@@ -109,7 +126,8 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
     try:
         ub_cutoff = to_ts(unbiased_from)
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        replace_candles, ignore_candles, meta, stale_addresses = [], [], [], []
+        replace_candles, ignore_candles, meta = [], [], []
+        stale_addresses, reset_addresses, mixed_resolution_skips = [], [], 0
         for rec in recs:
             addr = rec["address"]
             created = rec["created_at"]
@@ -125,6 +143,19 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
             if prior is not None and prior[0] != created:
                 raise ValueError(f"conflicting birth timestamp for pool {addr}")
             use_incoming = prior is None or obs_end >= prior[1]
+            prior_step = _candle_step(prior_candles)
+            incoming_step = _candle_step(incoming_rows)
+            if (prior_step is not None and incoming_step is not None and
+                    prior_step != incoming_step):
+                birth_ts = to_ts(created)
+                if use_incoming and _covers_full_history(
+                        incoming_rows, birth_ts, incoming_step):
+                    reset_addresses.append((addr,))
+                    prior_candles = []
+                else:
+                    mixed_resolution_skips += 1
+                    print(f"skipping {addr}: mixed candle intervals would corrupt labels")
+                    continue
             merged = {row[0]: row[1:] for row in prior_candles}
             for row in incoming_rows:
                 if use_incoming or row[0] not in merged:
@@ -155,6 +186,8 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
                   candle_count=excluded.candle_count,
                   imported_at=excluded.imported_at""",
                 meta)
+            con.executemany("DELETE FROM ohlcv_candles WHERE pool_address=?",
+                            reset_addresses)
             con.executemany("""INSERT OR REPLACE INTO ohlcv_candles
                 (pool_address, ts, open, high, low, close, volume)
                 VALUES(?,?,?,?,?,?,?)""", replace_candles)
@@ -165,6 +198,8 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
         con.rollback()
         raise
     n_unb = sum(1 for m in meta if m[3])
+    if mixed_resolution_skips:
+        print(f"skipped {mixed_resolution_skips} pools with mixed candle intervals")
     print(f"imported {len(meta)} pools ({n_unb} unbiased), "
           f"{len(replace_candles) + len(ignore_candles)} candles from {ndjson_path}")
     return len(meta), n_unb
