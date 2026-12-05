@@ -1058,6 +1058,15 @@ def _scope(plan):
     return " ".join(bits)
 
 
+def _availability_note(result):
+    parts = []
+    if result.get("censored"):
+        parts.append(f"{result['censored']:,} matching pools are censored for this outcome")
+    if result.get("missing_labels"):
+        parts.append(f"{result['missing_labels']:,} matching pools have no stored outcome label (rebuild pending)")
+    return "; ".join(parts)
+
+
 def format_answer(plan, result):
     """Render only numbers present in the executed result."""
     outcome = OUTCOMES[plan["outcome"]]
@@ -1070,9 +1079,11 @@ def format_answer(plan, result):
         n, successes = result["n"], result["successes"]
         if not n:
             if matched:
-                return ("This cannot be answered from the cohort yet: "
-                        f"{matched:,} {scope} match, but none has an observable "
-                        f"{outcome['label']} outcome, so N=0 and no count is computed.")
+                answer = ("This cannot be answered from the cohort yet: "
+                          f"{matched:,} {scope} match, but none has an observable "
+                          f"{outcome['label']} outcome, so N=0 and no count is computed.")
+                note = _availability_note(result)
+                return answer + (f" Availability: {note}." if note else "")
             return ("This cannot be answered from the cohort: no survivorship-free "
                     f"labelled {scope} match, so N=0 and no count is computed.")
         answer = (f"{successes:,} of {n:,} observable {scope} {outcome['past']}. "
@@ -1087,9 +1098,11 @@ def format_answer(plan, result):
         n, successes, matched = result["n"], result["successes"], result["matched"]
         if not n:
             if matched:
-                return ("This cannot be answered from the cohort yet: "
-                        f"{matched:,} {scope} match, but none has an observable "
-                        f"{outcome['label']} outcome, so N=0 and no rate is computed.")
+                answer = ("This cannot be answered from the cohort yet: "
+                          f"{matched:,} {scope} match, but none has an observable "
+                          f"{outcome['label']} outcome, so N=0 and no rate is computed.")
+                note = _availability_note(result)
+                return answer + (f" Availability: {note}." if note else "")
             return ("This cannot be answered from the cohort: no survivorship-free "
                     f"labelled {scope} match, so N=0 and no rate is computed.")
         base = (f"Among {n:,} {scope} with an observable outcome, "
@@ -1108,9 +1121,15 @@ def format_answer(plan, result):
     if result["kind"] == "launchpad_comparison":
         rows = [r for r in result["rows"] if r["n"]]
         if not rows:
-            return ("This cannot be answered from the cohort: no launchpad has an "
-                    f"observable {outcome['label']} outcome for {scope}, so no "
-                    "comparison is computed.")
+            answer = ("This cannot be answered from the cohort: no launchpad has an "
+                      f"observable {outcome['label']} outcome for {scope}, so no "
+                      "comparison is computed.")
+            availability = {
+                "censored": sum(r.get("censored", 0) for r in result["rows"]),
+                "missing_labels": sum(r.get("missing_labels", 0) for r in result["rows"]),
+            }
+            note = _availability_note(availability)
+            return answer + (f" Availability: {note}." if note else "")
         reverse = plan["direction"] == "desc"
         rows = _rank_rows(rows, plan["direction"])
         winner = rows[0]
