@@ -525,7 +525,9 @@ def parse_question(question, now=None):
         if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q):
             matched_pads.add(LAUNCHPAD_ALIASES[alias])
     if len(matched_pads) > 1 or re.search(
-            r"\band\s+[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", q):
+            r"\band\s+(?!mcap\b|market\s+cap\b|fdv\b|fully\s+diluted\b|"
+            r"(?:\d+\s*(?:h|hrs?|hours?|d|days?)\s+)?volume\b|price\b|liquidity\b)"
+            r"[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", q):
         raise UnsupportedQuestion(
             "launchpad filters cannot be combined; ask for one launchpad at a time")
     outcome_scan = q

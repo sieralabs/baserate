@@ -289,6 +289,13 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["kind"], "launchpad_comparison")
         self.assertEqual(plan["direction"], "desc")
 
+    def test_conjoined_metric_filters_before_launchpad_are_allowed(self):
+        plan = parse_question(
+            "what are the odds for pools with mcap under 100k and volume above 10k for pump.fun tokens?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pump-fun")
+        self.assertEqual(len(plan["metric_filters"]), 2)
+
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
             "which launchpad has the lowest dead@24h for tokens with mcap at most $100k?",
