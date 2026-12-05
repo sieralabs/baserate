@@ -36,6 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "web"))
 sys.path.insert(0, os.path.join(ROOT, "features"))
 sys.path.insert(0, os.path.join(ROOT, "capture"))
+import blink                                       # noqa: E402
 import pathstats                                   # noqa: E402
 import server                                      # noqa: E402
 import service                                     # noqa: E402
@@ -98,13 +99,14 @@ def cohort_shape(i):
 
 
 def add_pool_row(con, address, name, dex, created, price=1e-6, fdv=1000.0,
-                 vol=10.0):
+                 vol=10.0, base_token=None, quote_token=None):
     con.execute(
-        "INSERT INTO pools(address, name, created_at, dex, fdv_usd, mcap_usd,"
-        " price_usd, vol_h24_usd, first_seen, last_seen)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (address, name, iso(created), dex, fdv, None, price, vol,
-         iso(created + 120), iso(created + 600)))
+        "INSERT INTO pools(address, name, created_at, dex, base_token,"
+        " quote_token, fdv_usd, mcap_usd, price_usd, vol_h24_usd,"
+        " first_seen, last_seen)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (address, name, iso(created), dex, base_token, quote_token, fdv,
+         None, price, vol, iso(created + 120), iso(created + 600)))
 
 
 def add_cohort_pool(con, address, dex, birth, candles, obs_hours=OBS_HOURS):
@@ -123,19 +125,29 @@ def build_registry(path):
     con = sqlite3.connect(path)
     con.executescript(REGISTRY_SCHEMA)
     con.executescript(COHORT_SCHEMA)
+    wsol = "So11111111111111111111111111111111111111112"
     for i in range(N_PUMP):
         a = addr("Pump", i)
         birth = COHORT_BIRTH + (i % 60) * 60
-        add_pool_row(con, a, f"TOK{i} / SOL", "pump-fun", birth)
+        add_pool_row(con, a, f"TOK{i} / SOL", "pump-fun", birth,
+                     base_token="solana_" + addr("Mint", i), quote_token=wsol)
         add_cohort_pool(con, a, "pump-fun", birth, cohort_shape(i))
     for i in range(N_RARE):
         a = addr("Rare", i)
         birth = COHORT_BIRTH + i * 60
-        add_pool_row(con, a, f"RARE{i} / SOL", "testpad", birth)
+        add_pool_row(con, a, f"RARE{i} / SOL", "testpad", birth,
+                     base_token=addr("RareMint", i), quote_token=wsol)
         add_cohort_pool(con, a, "testpad", birth, cohort_shape(i))
+    blink_pool = addr("BmkPond", 0)
+    add_pool_row(con, blink_pool, "BLINK / SOL", "pump-fun", COHORT_BIRTH,
+                 base_token="solana_" + addr("BmkMint", 0), quote_token=wsol)
+    add_cohort_pool(con, blink_pool, "pump-fun", COHORT_BIRTH,
+                    hourly(0, 6, 500.0), obs_hours=6)
     for tag, hours_ago, vol in LIVE_POOLS:
         add_pool_row(con, addr(tag, 0), f"{tag.upper()} / SOL", "pump-fun",
-                     NOW - hours_ago * HOUR, price=2e-6, fdv=2000.0, vol=vol)
+                     NOW - hours_ago * HOUR, price=2e-6, fdv=2000.0, vol=vol,
+                     base_token="solana_" + addr(tag + "Mint", 0),
+                     quote_token=wsol)
     add_pool_row(con, ANCIENT, "ANCIENT / SOL", "pump-fun", NOW - 30 * 86400)
     con.commit()
     con.close()
@@ -344,15 +356,15 @@ class TestServerStartup(unittest.TestCase):
                 port = int(m.group(1))
                 break
         self.assertIsNotNone(port, "server did not start:\n" + "".join(log))
-        self.assertIn(f"{N_PUMP + N_RARE} labelled pools", "".join(log))
+        self.assertIn(f"{N_PUMP + N_RARE + 1} labelled pools", "".join(log))
 
         status, _, body = http_get(port, "/api/health")
         self.assertEqual(status, 200)
         health = json.loads(body)
         self.assertTrue(health["ok"])
         self.assertEqual(health["registry_pools"],
-                         N_PUMP + N_RARE + len(LIVE_POOLS) + 1)   # + ANCIENT
-        self.assertEqual(health["cohort_unbiased"], N_PUMP + N_RARE)
+                         N_PUMP + N_RARE + len(LIVE_POOLS) + 2)   # + blink fixture + ANCIENT
+        self.assertEqual(health["cohort_unbiased"], N_PUMP + N_RARE + 1)
 
         status, _, body = http_get(port, "/api/featured")
         self.assertEqual(status, 200)
@@ -369,6 +381,30 @@ class TestServerStartup(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(headers["content-type"].startswith("text/html"))
         self.assertIn(b"Base Rate", body)
+
+        # End-to-end blink fixture: the real server process resolves a mint,
+        # builds a card through the engine and answers the Action POST.
+        mint = addr("BmkMint", 0)
+        status, _, body = http_get(port, f"/api/blink?mint={mint}")
+        self.assertEqual(status, 200)
+        metadata = json.loads(body)
+        self.assertIn("dead@24h: ", metadata["description"])
+        self.assertIn("95% CI", metadata["description"])
+        self.assertRegex(metadata["description"], r"N=3\d\d")
+        con = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        con.request("POST", f"/api/blink?mint={mint}",
+                    body=json.dumps({"account": NEW_POOL}),
+                    headers={"Content-Type": "application/json"})
+        response = con.getresponse()
+        action = json.loads(response.read())
+        con.close()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(action["type"], "post")
+        completed = action["links"]["next"]["action"]
+        self.assertEqual(completed["type"], "completed")
+        self.assertIn("dead@24h: ", completed["description"])
+        self.assertIn("95% CI", completed["description"])
+        self.assertRegex(completed["description"], r"N=3\d\d")
 
 
 class TestAPI(unittest.TestCase):
@@ -431,6 +467,18 @@ class TestAPI(unittest.TestCase):
                         headers["content-type"])
         return status, json.loads(body)
 
+    def post_json(self, path, obj):
+        con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        con.request("POST", path, body=json.dumps(obj),
+                    headers={"Content-Type": "application/json"})
+        r = con.getresponse()
+        body = r.read()
+        headers = {k.lower(): v for k, v in r.getheaders()}
+        con.close()
+        self.assertTrue(headers["content-type"].startswith("application/json"),
+                        headers["content-type"])
+        return r.status, headers, json.loads(body)
+
     def assert_card_shape(self, card):
         self.assertTrue(card["ok"])
         pool = card["pool"]
@@ -458,7 +506,7 @@ class TestAPI(unittest.TestCase):
         for k in ("n_entry", "entry_hour", "query_traded", "exit"):
             self.assertIn(k, path["exit"])
         prov = card["provenance"]
-        self.assertEqual(prov["launchpad_cohort"], N_PUMP)
+        self.assertEqual(prov["launchpad_cohort"], N_PUMP + 1)  # + blink fixture
         self.assertEqual(prov["model"], "lookalike-v1")
 
     # ---- /api/featured --------------------------------------------------
@@ -687,6 +735,294 @@ class TestAPI(unittest.TestCase):
         time.sleep(1.1)
         _, fresh = self.get_json(f"/api/score?address={a}&age=2&fresh=1")
         self.assertNotEqual(first["generated_at"], fresh["generated_at"])
+
+    # ---- Solana Actions (blinks) ----------------------------------------
+    def test_actions_manifest_has_cors_and_blink_rules(self):
+        status, headers, body = self.get("/actions.json")
+        self.assertEqual(status, 200)
+        rules = json.loads(body)["rules"]
+        self.assertIn({"pathPattern": "/blink", "apiPath": "/api/blink"},
+                      rules)
+        self.assertIn({"pathPattern": "/api/blink/**",
+                       "apiPath": "/api/blink/**"}, rules)
+        self.assertEqual(headers["access-control-allow-origin"], "*")
+        self.assertEqual(headers["x-action-version"], "2.4")
+        self.assertEqual(headers["x-blockchain-ids"],
+                         "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")
+        status, headers, body = self.get("/actions.json", method="OPTIONS")
+        self.assertEqual((status, body), (204, b""))
+        self.assertIn("POST", headers["access-control-allow-methods"])
+
+    def test_blink_links_default_to_https_behind_a_proxy(self):
+        old_trust = server.Handler.trust_proxy
+        server.Handler.trust_proxy = True
+        try:
+            cases = [
+                ({}, "https"),
+                ({"Forwarded": "for=203.0.113.1;proto=http"}, "http"),
+                ({"Forwarded": "for=203.0.113.1;proto=http, "
+                               "for=10.0.0.1;proto=https"}, "https"),
+                ({"X-Forwarded-Proto": "http"}, "http"),
+                ({"X-Forwarded-Ssl": "on"}, "https"),
+            ]
+            for extra, scheme in cases:
+                with self.subTest(extra=extra, scheme=scheme):
+                    con = http.client.HTTPConnection("127.0.0.1", self.port,
+                                                     timeout=60)
+                    headers = {"Host": "public.example"}
+                    headers.update(extra)
+                    con.request("GET", "/api/blink", headers=headers)
+                    response = con.getresponse()
+                    payload = json.loads(response.read())
+                    con.close()
+                    self.assertEqual(response.status, 200)
+                    href = payload["links"]["actions"][0]["href"]
+                    self.assertTrue(
+                        href.startswith(f"{scheme}://public.example/"), href)
+            def duplicate_header(name, values):
+                con = http.client.HTTPConnection("127.0.0.1", self.port,
+                                                 timeout=60)
+                con.putrequest("GET", "/api/blink", skip_host=True,
+                               skip_accept_encoding=True)
+                con.putheader("Host", "public.example")
+                for value in values:
+                    con.putheader(name, value)
+                con.endheaders()
+                response = con.getresponse()
+                payload = json.loads(response.read())
+                con.close()
+                return payload["links"]["actions"][0]["href"]
+
+            href = duplicate_header(
+                "Forwarded", ["for=203.0.113.1;proto=http",
+                              "for=10.0.0.1;proto=https"])
+            self.assertTrue(href.startswith("https://public.example/"), href)
+            href = duplicate_header("X-Forwarded-Proto", ["http", "https"])
+            self.assertTrue(href.startswith("https://public.example/"), href)
+            con = http.client.HTTPConnection("127.0.0.1", self.port,
+                                             timeout=60)
+            con.putrequest("GET", "/api/blink", skip_host=True,
+                           skip_accept_encoding=True)
+            con.putheader("Host", "public.example")
+            con.putheader("Forwarded", "for=203.0.113.1;proto=http")
+            con.putheader("X-Forwarded-Proto", "https")
+            con.endheaders()
+            response = con.getresponse()
+            payload = json.loads(response.read())
+            con.close()
+            href = payload["links"]["actions"][0]["href"]
+            self.assertTrue(href.startswith("https://public.example/"), href)
+        finally:
+            server.Handler.trust_proxy = old_trust
+
+    def test_blink_share_urls_are_browser_fallbacks(self):
+        status, headers, _body = self.get("/blink")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], "/")
+        mint = addr("BmkMint", 0)
+        pool = addr("BmkPond", 0)
+        status, headers, _body = self.get(f"/blink/{mint}")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], f"/?pool={pool}")
+        status, headers, _body = self.get(f"/blink?mint={mint}")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], f"/?pool={pool}")
+
+    def test_blink_share_mint_lookup_is_rate_limited(self):
+        mint = addr("BmkMint", 0)
+        with mock.patch.object(server.Handler.book, "allow",
+                               return_value=False):
+            status, _headers, body = self.get(f"/blink/{mint}")
+        self.assertEqual(status, 429)
+        self.assertEqual(json.loads(body)["error"], "rate_limited")
+
+    def test_blink_metadata_accepts_a_mint_input(self):
+        status, headers, body = self.get("/api/blink")
+        d = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(d["type"], "action")
+        self.assertTrue(d["icon"].startswith("http://127.0.0.1:"))
+        self.assertIn("Paste a Solana token mint", d["description"])
+        self.assertIn("N=300", d["description"])
+        actions = d["links"]["actions"]
+        self.assertEqual(len(actions), 1)
+        action = actions[0]
+        self.assertEqual(action["type"], "post")
+        self.assertIn("mint={mint}", action["href"])
+        parameter = action["parameters"][0]
+        self.assertEqual(parameter["name"], "mint")
+        self.assertTrue(parameter["required"])
+        self.assertEqual(headers["access-control-allow-origin"], "*")
+
+    def test_blink_get_with_mint_shows_real_engine_odds(self):
+        mint = addr("LiveMint", 0)
+        status, d = self.get_json(f"/api/blink?mint={mint}")
+        self.assertEqual(status, 200)
+        self.assertIn("dead@24h: ", d["description"])
+        self.assertIn("95% CI", d["description"])
+        self.assertIn("N=", d["description"])
+        self.assertIn("2x by 7d: hidden", d["description"])
+        self.assertIn(addr("Live", 0), d["description"])
+        actions = d["links"]["actions"]
+        self.assertEqual(actions[0]["href"],
+                         actions[0]["href"].split("?")[0] + f"?mint={mint}")
+
+    def test_blink_post_returns_completed_odds_action(self):
+        mint = addr("LiveMint", 0)
+        status, headers, d = self.post_json(
+            f"/api/blink?mint={mint}", {"account": NEW_POOL})
+        self.assertEqual(status, 200)
+        self.assertEqual(d["type"], "post")
+        self.assertNotIn("transaction", d)
+        self.assertIn("Base Rate:", d["message"])
+        nxt = d["links"]["next"]
+        self.assertEqual(nxt["type"], "inline")
+        action = nxt["action"]
+        self.assertEqual(action["type"], "completed")
+        self.assertIn("dead@24h: ", action["description"])
+        self.assertIn("95% CI", action["description"])
+        self.assertIn("N=", action["description"])
+        self.assertIn(addr("Live", 0), action["description"])
+        self.assertEqual(headers["x-action-version"], "2.4")
+
+    def test_blink_post_reads_mint_from_action_data_and_path(self):
+        mint = addr("LiveMint", 0)
+        status, _headers, d = self.post_json(
+            "/api/blink", {"account": NEW_POOL, "data": {"mint": mint}})
+        self.assertEqual(status, 200)
+        self.assertEqual(d["type"], "post")
+        status, _headers, d = self.post_json(
+            f"/api/blink/{mint}", {"account": NEW_POOL})
+        self.assertEqual(status, 200)
+        self.assertIn("dead@24h",
+                      d["links"]["next"]["action"]["description"])
+
+    def test_blink_hides_every_number_below_300_lookalikes(self):
+        mint = addr("RareMint", 1)
+        status, _headers, d = self.post_json(
+            f"/api/blink?mint={mint}", {"account": NEW_POOL})
+        self.assertEqual(status, 200)
+        description = d["links"]["next"]["action"]["description"]
+        self.assertIn("dead@24h: hidden", description)
+        self.assertIn("below 300", description)
+        odds_lines = [line for line in description.splitlines()
+                      if line.startswith(("dead@24h", "2x by 7d"))]
+        self.assertTrue(odds_lines)
+        self.assertFalse(any("%" in line for line in odds_lines), description)
+
+    def test_blink_mint_resolution_prefers_migrated_then_liquid_base_pool(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        db = os.path.join(tmp, "registry.db")
+        build_registry(db)
+        mint = addr("ChooseMint", 0)
+        original, migrated, liquid = (addr(tag, 0) for tag in
+                                      ("ChooseA", "ChooseB", "ChooseC"))
+        con = sqlite3.connect(db)
+        try:
+            con.execute("ALTER TABLE pools ADD COLUMN migrated_pool_address TEXT")
+            birth = NOW - 5 * HOUR
+            for pool, reserve in ((original, 10.0), (migrated, 1.0),
+                                  (liquid, 100.0)):
+                add_pool_row(con, pool, "CHOICE / SOL", "pump-fun", birth,
+                             base_token="solana_" + mint)
+                con.execute("UPDATE pools SET reserve_usd=? WHERE address=?",
+                            (reserve, pool))
+            con.execute("UPDATE pools SET migrated_pool_address=? WHERE address=?",
+                        (migrated, original))
+            con.commit()
+        finally:
+            con.close()
+        pool, count = blink.resolve_mint(db, mint)
+        self.assertEqual((pool["address"], count), (migrated, 3))
+        con = sqlite3.connect(db)
+        try:
+            con.execute("UPDATE pools SET migrated_pool_address=NULL")
+            con.commit()
+        finally:
+            con.close()
+        pool, _ = blink.resolve_mint(db, mint)
+        self.assertEqual(pool["address"], liquid)
+
+    def test_blink_quote_side_migration_does_not_override_a_base_pool(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        db = os.path.join(tmp, "registry.db")
+        build_registry(db)
+        mint = addr("SideMint", 0)
+        other = addr("PairedMint", 0)
+        base, quote_src, quote_dest = (addr(tag, 0) for tag in
+                                       ("SideBase", "SideQuote", "SideDest"))
+        con = sqlite3.connect(db)
+        try:
+            con.execute("ALTER TABLE pools ADD COLUMN migrated_pool_address TEXT")
+            birth = NOW - 5 * HOUR
+            add_pool_row(con, base, "SIDE / SOL", "pump-fun", birth,
+                         base_token="solana_" + mint)
+            add_pool_row(con, quote_src, "PAIR / SIDE", "pump-fun", birth,
+                         base_token="solana_" + other,
+                         quote_token="solana_" + mint)
+            add_pool_row(con, quote_dest, "PAIR / SIDE", "pump-fun", birth,
+                         base_token="solana_" + other,
+                         quote_token="solana_" + mint)
+            for pool, reserve in ((base, 100.0), (quote_src, 1.0),
+                                  (quote_dest, 999.0)):
+                con.execute("UPDATE pools SET reserve_usd=? WHERE address=?",
+                            (reserve, pool))
+            con.execute("UPDATE pools SET migrated_pool_address=? WHERE address=?",
+                        (quote_dest, quote_src))
+            con.commit()
+        finally:
+            con.close()
+        pool, count = blink.resolve_mint(db, mint)
+        self.assertEqual((pool["address"], count), (base, 3))
+
+    def test_blink_action_error_contract_for_rate_limit_and_failure(self):
+        mint = addr("BmkMint", 0)
+        with mock.patch.object(server.Handler.book, "allow",
+                               return_value=False):
+            status, headers, body = self.get(f"/api/blink?mint={mint}")
+        self.assertEqual(status, 429)
+        self.assertIn("message", json.loads(body))
+        self.assertEqual(headers["x-action-version"], "2.4")
+        with mock.patch.object(self.svc, "card",
+                               side_effect=RuntimeError("boom")):
+            status, headers, body = self.get(f"/api/blink?mint={mint}")
+        self.assertEqual(status, 500)
+        self.assertIn("message", json.loads(body))
+        self.assertEqual(headers["x-action-version"], "2.4")
+
+    def test_blink_preserves_card_retry_after(self):
+        mint = addr("BmkMint", 0)
+        refusal = ({"ok": False, "detail": "paid build limit",
+                    "retry_after_s": 4321}, 429)
+        with mock.patch.object(self.svc, "card", return_value=refusal):
+            status, headers, d = self.post_json(
+                f"/api/blink?mint={mint}", {"account": NEW_POOL})
+        self.assertEqual(status, 429)
+        self.assertEqual(headers["retry-after"], "4321")
+        self.assertIn("retry-after",
+                      headers["access-control-expose-headers"].lower())
+        self.assertEqual(d["message"], "paid build limit")
+
+    def test_blink_errors_are_action_errors(self):
+        mint = addr("LiveMint", 0)
+        bad_paths = [
+            ("/api/blink?mint=not-a-mint", {"account": NEW_POOL}, 400),
+            (f"/api/blink?mint={addr('Nobody', 0)}", {"account": NEW_POOL}, 404),
+            (f"/api/blink?mint={mint}", {}, 400),
+            (f"/api/blink?mint={mint}", {"account": ["bad"]}, 400),
+        ]
+        for path, body, want in bad_paths:
+            with self.subTest(path=path, body=body):
+                status, _, d = self.post_json(path, body)
+                self.assertEqual(status, want)
+                self.assertTrue(d["message"])
+                self.assertNotIn("ok", d)
+                self.assertNotIn("error", d)
+        status, d = self.get_json("/api/blink?mint=not-a-mint")
+        self.assertEqual(status, 400)
+        self.assertTrue(d["message"])
 
     # ---- errors ---------------------------------------------------------
     def test_error_responses(self):

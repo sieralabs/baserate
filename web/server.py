@@ -10,6 +10,8 @@ Routes
                               one pool's card payload (the product)
     GET /api/featured         six live pools the card can open with
     GET /api/health           liveness + dataset counts
+    GET /actions.json         Solana Actions mapping rules
+    GET/POST /api/blink       Solana Action metadata and odds action
 
 Stdlib only. No framework: one file of glue around web/service.py.
 See docs/web.md for the payload and the caching rules.
@@ -22,22 +24,26 @@ import json
 import math
 import mimetypes
 import os
+import re
 import sys
 import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATIC = os.path.join(HERE, "static")
 sys.path.insert(0, HERE)
 
+import blink                                       # noqa: E402
 from service import FEATURED_REFRESH_S, CardService   # noqa: E402
 
 REFRESH_S = FEATURED_REFRESH_S
 BUCKET_PER_MIN = 60
 RETRY_AFTER = {429: "60", 503: "60"}
+BLINK_BODY_LIMIT = 16384
+HOST_RE = re.compile(r"^[A-Za-z0-9.:\[\]-]+$")
 
 
 class RateBook:
@@ -138,7 +144,134 @@ class Handler(BaseHTTPRequestHandler):
                    extra=[("Access-Control-Allow-Origin", "*")]
                    + (extra or []))
 
+    # -- Solana Actions (blinks) -------------------------------------------
+    def _blink_error(self, status, message, retry_after=None):
+        extra = blink.ACTION_HEADERS
+        if retry_after is not None:
+            extra = extra + [("Retry-After", str(retry_after))]
+        self._json(status, blink.error_body(message), extra=extra)
+
+    def _forwarded_proto(self):
+        """Scheme added by the trusted proxy, preferring explicit headers."""
+        proto_lines = self.headers.get_all("X-Forwarded-Proto") or []
+        proto = proto_lines[-1] if proto_lines else ""
+        proto = proto.rsplit(",", 1)[-1].strip().lower()
+        if proto in ("http", "https"):
+            return proto
+        forwarded_lines = self.headers.get_all("Forwarded") or []
+        forwarded = (forwarded_lines[-1].rsplit(",", 1)[-1]
+                     if forwarded_lines else "")
+        for part in forwarded.split(";"):
+            key, _, value = part.strip().partition("=")
+            if key.lower() == "proto":
+                proto = value.strip('"').lower()
+                if proto in ("http", "https"):
+                    return proto
+        if (self.headers.get("X-Forwarded-Ssl") or "").strip().lower() == "on":
+            return "https"
+        return "https"
+
+    def _action_base(self):
+        """External origin for absolute icon and action URLs."""
+        host = (self.headers.get("Host") or "").strip()
+        if not HOST_RE.match(host):
+            host = f"{self.server.server_address[0]}:{self.server.server_address[1]}"
+        proto = self._forwarded_proto() if self.trust_proxy else "http"
+        return f"{proto}://{host}"
+
+    @staticmethod
+    def _is_blink_path(path):
+        return path == "/api/blink" or path.startswith("/api/blink/")
+
+    def _blink_mint(self, path, q):
+        mint = (q.get("mint") or [""])[0].strip()
+        if path.startswith("/api/blink/"):
+            tail = unquote(path[len("/api/blink/"):]).strip().strip("/")
+            if tail:
+                mint = tail
+        return mint
+
+    def _blink_card(self, mint):
+        """Resolve a mint and build the existing card, or return an error."""
+        if not blink.valid_address(mint):
+            return None, 400, "mint is a 32-44 character base58 Solana address", None
+        pool, _count = blink.resolve_mint(self.service.registry, mint)
+        if pool is None:
+            return None, 404, "this mint is not in the Base Rate registry", None
+        payload, status = self.service.card(pool["address"],
+                                            client=self.client())
+        if status != 200 or not payload.get("ok"):
+            detail = payload.get("detail") or "the odds card is unavailable"
+            return None, status, detail, payload.get("retry_after_s")
+        if "reason" in payload.get("score", {}):
+            reason = payload["score"]["reason"].replace("_", " ")
+            return (None, 409,
+                    f"the cohort cannot score this pool yet: {reason}", None)
+        return payload, 200, None, None
+
+    def _blink_get(self, path, q):
+        mint = self._blink_mint(path, q)
+        base = self._action_base()
+        if not mint:
+            return self._json(200, blink.metadata(base),
+                              extra=blink.ACTION_HEADERS)
+        payload, status, error, retry_after = self._blink_card(mint)
+        if error:
+            return self._blink_error(status, error, retry_after)
+        return self._json(
+            200, blink.metadata(base, mint=mint,
+                                summary=blink.card_summary(payload)),
+            extra=blink.ACTION_HEADERS)
+
+    def _blink_post(self, path, q):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length < 0 or length > BLINK_BODY_LIMIT:
+            return self._blink_error(413, "the action request body is too large")
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            request = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return self._blink_error(400, "the action request body must be JSON")
+        if not isinstance(request, dict):
+            return self._blink_error(400, "the action request body must be an object")
+        account = request.get("account")
+        if not blink.valid_address(account):
+            return self._blink_error(
+                400, "account is required and must be a base58 Solana address")
+        data = request.get("data") if isinstance(request.get("data"), dict) else {}
+        mint = self._blink_mint(path, q) or str(data.get("mint") or "").strip()
+        payload, status, error, retry_after = self._blink_card(mint)
+        if error:
+            return self._blink_error(status, error, retry_after)
+        return self._json(200, blink.post_response(self._action_base(), payload),
+                          extra=blink.ACTION_HEADERS)
+
     # -- static files ------------------------------------------------------
+    def _redirect(self, location):
+        self._send(302, b"", "text/plain; charset=utf-8",
+                   extra=[("Location", location)])
+
+    def _blink_share(self, path, q):
+        """Browser fallback for share URLs; blink clients use /api/blink."""
+        mint = (q.get("mint") or [""])[0].strip()
+        if path.startswith("/blink/"):
+            tail = unquote(path[len("/blink/"):]).strip().strip("/")
+            if tail:
+                mint = tail
+        if not mint:
+            return self._redirect("/")
+        if not blink.valid_address(mint):
+            return self._error(400, "bad_mint",
+                               "mint is a base58 Solana address")
+        pool, _count = blink.resolve_mint(self.service.registry, mint)
+        if pool is None:
+            return self._error(404, "unknown_mint",
+                               "this mint is not in the Base Rate registry")
+        return self._redirect(f"/?pool={pool['address']}")
+
     def _static(self, path):
         if "\x00" in path:
             return self._error(404, "not_found", "no such asset")
@@ -175,11 +308,23 @@ class Handler(BaseHTTPRequestHandler):
         self.status = None
         path, query = self._url()
         try:
-            if not path.startswith("/api/"):
+            if path == "/actions.json":
+                self._json(200, blink.actions_json(), extra=blink.ACTION_HEADERS)
+            elif path == "/blink" or path.startswith("/blink/"):
+                if not self.book.allow(self.client()):
+                    self._error(429, "rate_limited",
+                                f"slow down: {BUCKET_PER_MIN} requests a minute")
+                else:
+                    self._blink_share(path, parse_qs(query))
+            elif not path.startswith("/api/"):
                 self._static(path)
             elif not self.book.allow(self.client()):
-                self._error(429, "rate_limited",
-                            f"slow down: {BUCKET_PER_MIN} requests a minute")
+                if self._is_blink_path(path):
+                    self._blink_error(
+                        429, f"slow down: {BUCKET_PER_MIN} requests a minute")
+                else:
+                    self._error(429, "rate_limited",
+                                f"slow down: {BUCKET_PER_MIN} requests a minute")
             else:
                 self._api(path, parse_qs(query))
         except (BrokenPipeError, ConnectionResetError):
@@ -196,11 +341,53 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         started = time.time()
         self.status = None
-        self._error(405, "method_not_allowed", "GET only",
-                    extra=[("Allow", "GET, HEAD")])
-        self.log_request_line(self._url()[0], self.status, started)
+        path, query = self._url()
+        try:
+            if self._is_blink_path(path):
+                if not self.book.allow(self.client()):
+                    self._blink_error(
+                        429, f"slow down: {BUCKET_PER_MIN} requests a minute")
+                else:
+                    self._blink_post(path, parse_qs(query))
+            else:
+                self._error(405, "method_not_allowed", "GET only",
+                            extra=[("Allow", "GET, HEAD")])
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception:
+            traceback.print_exc()
+            if self.status is None:
+                if self._is_blink_path(path):
+                    self._blink_error(500, "the action could not be built")
+                else:
+                    self._error(500, "internal", "the request failed")
+        self.log_request_line(path, self.status, started)
 
-    do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_POST
+    def do_OPTIONS(self):
+        started = time.time()
+        self.status = None
+        path, _query = self._url()
+        if path == "/actions.json" or self._is_blink_path(path):
+            self._send(204, b"", "application/json",
+                       extra=blink.ACTION_HEADERS + [
+                           ("Allow", "GET, POST, OPTIONS")])
+        else:
+            self._error(405, "method_not_allowed", "GET only",
+                        extra=[("Allow", "GET, HEAD")])
+        self.log_request_line(path, self.status, started)
+
+    def _write_method_not_allowed(self):
+        started = time.time()
+        self.status = None
+        path = self._url()[0]
+        if self._is_blink_path(path):
+            self._blink_error(405, "blinks use GET, POST and OPTIONS")
+        else:
+            self._error(405, "method_not_allowed", "GET only",
+                        extra=[("Allow", "GET, HEAD")])
+        self.log_request_line(path, self.status, started)
+
+    do_PUT = do_DELETE = do_PATCH = _write_method_not_allowed
 
     def log_request_line(self, path, status, started):
         ms = (time.time() - started) * 1000
@@ -210,6 +397,8 @@ class Handler(BaseHTTPRequestHandler):
     def _api(self, path, q):
         cors = [("Access-Control-Allow-Origin", "*")]
         try:
+            if self._is_blink_path(path):
+                return self._blink_get(path, q)
             if path == "/api/health":
                 payload = {"ok": True, "model": "lookalike-v1",
                            **self.service.stats()}
@@ -243,8 +432,11 @@ class Handler(BaseHTTPRequestHandler):
             # never a dropped connection: log the trace, answer in JSON
             traceback.print_exc()
             if self.status is None:
-                self._error(500, "internal",
-                            "the card could not be built; retry in a minute")
+                if self._is_blink_path(path):
+                    self._blink_error(500, "the action could not be built")
+                else:
+                    self._error(500, "internal",
+                                "the card could not be built; retry in a minute")
 
 
 class Server(ThreadingHTTPServer):
