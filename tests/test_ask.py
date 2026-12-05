@@ -320,6 +320,8 @@ class TestAskParser(unittest.TestCase):
         plan = parse_question("how many solana tokens launched yesterday?", now=self.NOW)
         self.assertIsNone(plan["launchpad"])
         self.assertEqual(plan["time"]["kind"], "date")
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("will solana reach 2x?", now=self.NOW)
 
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
