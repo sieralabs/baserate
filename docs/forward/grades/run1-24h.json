@@ -1,0 +1,822 @@
+{
+ "graded_at": "2026-12-05T00:00:16Z",
+ "grades": [
+  {
+   "address": "EDJdCNijPJwEL28mHWQteNDoRC1RfZG1iqB5XezW9bp7",
+   "age_hours_at_issue": 76.04,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "meteora-damm-v2",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "5W6CGq7jiewkQke8wjH6iL5ZSFCmJ6ycUxkCbrUSMhVt",
+   "age_hours_at_issue": 9.55,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "H7YSSMLeyUjHQ77TArFt9RDksMMRDo9MwcsrvQPA7hTU",
+   "age_hours_at_issue": 18.74,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "9FQtFpHUzz3jqr6fRax3zkLUmBPcwM3C3fFSCheFxKyA",
+   "age_hours_at_issue": 19.56,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "2SMJZiayW7Lcg8EhGXLPoZNsxX54FecPoc372647bwnD",
+   "age_hours_at_issue": 19.6,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "DwMEKFyroWyYX2TKkYarhU41dBLecwDPFt4x1KuDGmS9",
+   "age_hours_at_issue": 7.63,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "Cq2xtf6UZSHjfa5R8PVFJvntDPJEwdThzmKEXipBDmHM",
+   "age_hours_at_issue": 15.15,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "7ZvhpTSAqw1RQtRHJhtxJE41ZnXGED8S1DUUP65keNny",
+   "age_hours_at_issue": 12.61,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "DbvQ1Nvoxp2bZQkTfP7d2MSwGj93gk6ShQEwqNd4HtSD",
+   "age_hours_at_issue": 25.49,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "4jBym4wk5qTxefYhA1v9TJQhhjQbmi4k5LNDdvHyjg7E",
+   "age_hours_at_issue": 14.48,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "SsPrS5ABTnJzLj2yLZdu7NmiPUWEM8y3BkLqXxovB5g",
+   "age_hours_at_issue": 2.59,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "EaN1K7AkgJc5UeZ5HFifgJeLLY2sVasnieRc3gBRxYB1",
+   "age_hours_at_issue": 14.77,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "6UaT1M6G7eQWMu3j25WPEfNwHMoPVYraUy3y5GnhujDq",
+   "age_hours_at_issue": 18.65,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "eysTx4th1aCK8RKUAVna467tZvZCAZyWgik66LAVb7u",
+   "age_hours_at_issue": 21.05,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "CWH8XgzpC7knaGbSKATGxgbMWkNQ5cNeSH8GLw2JjVzc",
+   "age_hours_at_issue": 9.32,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "J65ijcjzFeXgvhTC1HVsCbHQtHurjBPvmaYrPdCT7Kh9",
+   "age_hours_at_issue": 16.84,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "4sXzFXvW776jFfU8ajPGZJCNa98A2ZDnGk99gYo2L4U3",
+   "age_hours_at_issue": 6.47,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "FQMNxeGToYtfjTZWh1kpVDXXad9ARFGCVNz6zWdD66hB",
+   "age_hours_at_issue": 8.87,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "CUNdrgXiAL4vNEgL1Mi9bviaHs3kioxuczBpS8gVJXeC",
+   "age_hours_at_issue": 2.6,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "2uXsNqPc6UcHg6V5q6EuDwKqWr49H31NX2ASxxwEhE1N",
+   "age_hours_at_issue": 3.35,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "36qAbrxfSQMkqPWWhCY6VXhZ6qpjvyevJCRQciAb2EcS",
+   "age_hours_at_issue": 20.57,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "6er2nYrr3tgEwYELd5wcEoxt184ow3MyAK5J3kqG69F4",
+   "age_hours_at_issue": 15.41,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "2Ugyd8QDJpAX2eJryQJzqDoK8YbgwAxATYkvrP1JmrYk",
+   "age_hours_at_issue": 4.19,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "6wg9CxNFboLRcjyvxQnqwDToim2Jdnqv4BhSfnVruk2j",
+   "age_hours_at_issue": 18.72,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "HNqtHvJKrhMgAtCVEqi7TcMhUkGxzkYsbJbod7sD9XW5",
+   "age_hours_at_issue": 23.08,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "EbB5FRUDWN5QewD9WpEtUr6RVnjbwvNLU6UWUEbFXVLd",
+   "age_hours_at_issue": 19.13,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "H1JHFQFz79CJ4uW1fbfNW1nBF1Po734TRHkAuX4yYhiP",
+   "age_hours_at_issue": 11.72,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "93L5MBRQsurjoj3uhia9MTJXtExoxCXniaYsaaFVCkQV",
+   "age_hours_at_issue": 10.86,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "2GZAWvuxywCuo8jq1qoxb4M9CfS4X234spTs92K1A5Xe",
+   "age_hours_at_issue": 20.93,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "D5A3X1dcLXymos4mvxPk1VjybgESeLXzw3akb7ERhzFo",
+   "age_hours_at_issue": 11.14,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "5QneB7sB1KLuq5C8skiPaioJTK929NX1PnqinvE1LGg3",
+   "age_hours_at_issue": 25.14,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "Gqerr5y8bBSJ3TEiSoWVMSqyBa4BDyoTbFR4tsBox4ws",
+   "age_hours_at_issue": 2.77,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "4FkvS9CcbCPp8odrbM4EfYcPWybpHNWYSw6GCXUZTaB8",
+   "age_hours_at_issue": 16.06,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "5mGBS5MbiXkdodXUG5L1GK4gWW8gjYURFfHRnwrbfWzk",
+   "age_hours_at_issue": 12.68,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "D2zHBw8yWXvkQZ4LNudm9CwsWdcMbwdiv5D8xyjFUebu",
+   "age_hours_at_issue": 20.93,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "CEV48EaiT8UcisJLz8BLPu9QGwEFfopEygF5McS8VKfe",
+   "age_hours_at_issue": 20.44,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "AGywesWxDEVb5gagxut9Xg6ut7UYLVEwrSNsK8XLDPMr",
+   "age_hours_at_issue": 14.27,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "5A28FnrvbwxsXaCHuYzLRdPF4y9fNUdgDZm5joyLDKAY",
+   "age_hours_at_issue": 14.27,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "9no4eh2niuRbsfvCwWXKS3A11sB5663DVbyGa9PMibZt",
+   "age_hours_at_issue": 10.62,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "99Mvfn6g6prssYFobmpAdV8hDKuYXKJu6SFsay2bMF5t",
+   "age_hours_at_issue": 14.2,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "35ewL4PvEwwfByPH7YZCcfbsDqD9Qaky5wRo1sF9GLQR",
+   "age_hours_at_issue": 23.12,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "2sBELpEhKcZ9sDJGcvizF1ij47GaJ1JRfbuYCS1qjUTo",
+   "age_hours_at_issue": 2.1,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "63JQ4Udk6AsfiWVcGBFphfGAkoRxkBQorWpG8o7Zba4",
+   "age_hours_at_issue": 22.49,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "BjYe9rutnsDdH5Ls1dG3noYbZRcgm7hYfRPzXaU9sngh",
+   "age_hours_at_issue": 23.14,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "5YAo7Fthqm5heAnPbgu5k2YiWxfh2kwgwMpJdQ66kDjw",
+   "age_hours_at_issue": 16.71,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "GPEwCZ6PHzKWZ68uyYYed5xGdDBbkxD8pAMwp9PLWuKR",
+   "age_hours_at_issue": 17.06,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "2Bt917ri8tszTbYqdhVCQVLN9y9FQN259EBoBoh3H3Qi",
+   "age_hours_at_issue": 16.23,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "FynF2GxJgyB4gbGUXU8gz87CU3hX85cimkYzSLQY9hwH",
+   "age_hours_at_issue": 5.33,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "994dEv1hqy4zLD7WD5CwaoujHZSv1cgLRLf3YshHrmqg",
+   "age_hours_at_issue": 7.19,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  },
+  {
+   "address": "G4ePmLEMWxj2YxWPSyNVG5BLBXuCxhqHnMvVVp4dkbcD",
+   "age_hours_at_issue": 19.81,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": null,
+    "odds": null,
+    "p_dead_next24h": null
+   }
+  }
+ ],
+ "n_failed": 0,
+ "n_graded": 50,
+ "n_predictions": 50,
+ "outcomes": [
+  "dead_next24h"
+ ],
+ "pass": "24h",
+ "run_id": 1,
+ "run_issued_at": "2026-12-03T20:49:27Z",
+ "run_sha256": "9311c03cfe26c2d3861a29eb8950f81345065f991e80a0fb263a32843527a38a",
+ "run_signature": "51G21EXhcCePH4aJFKVTxV9DfBGdCpP6sFbKJQm9Lo3FkbNriHXpzKLy942GBDDVRycMiTq4Ykxt4eBddg5KXnMW",
+ "summary": {
+  "dead_next24h": {
+   "actual_rate": 0.9,
+   "n": 50
+  }
+ }
+}
