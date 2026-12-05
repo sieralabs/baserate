@@ -144,15 +144,15 @@ def _multiple_horizon(q, multiple):
     m = re.search(
         rf"\b{multiple}x\s*(?:(?:rate|odds|share|chance|probability)\s*)?"
         rf"(?:(?:token|tokens|pool|pools|coin|coins)\s*)?(?:@|at|by|within|in)\s*"
-        rf"(?:the\s+)?(?:first\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?|weeks?|months?)\b(?!\s+volume\b)", q)
+        rf"(?:the\s+)?(?:first\s+)?(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\b(?!\s+volume\b)", q)
     if not m:
         m = re.search(
-            rf"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+{multiple}x\s*"
+            rf"\b(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\s+{multiple}x\s*"
             rf"(?:rate|odds|share|chance|probability)?\b", q)
     if not m:
         m = re.search(
             rf"\b{multiple}x\s*(?:(?:rate|odds|share|chance|probability)\s*)?"
-            rf"(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+after\s+launch\b", q)
+            rf"(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\s+after\s+launch\b", q)
     if not m:
         return None
     n = int(m.group(1))
@@ -172,7 +172,7 @@ def _parse_outcome(q, launchpad_span=None):
             r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)"
             r"(?:\s+(?:pool|pools|token|tokens|coin|coins))?\s*@?\s*"
             r"(?:within|by|in)\s+(?:the\s+)?(?:first\s+)?(?:exactly\s+)?"
-            r"(?:\d+\s*(?:h|hours?|d|days?|weeks?|months?)(?!\s+volume\b)|seven\s+days|"
+            r"(?:\d+\s*(?:h|hrs?|hours?|d|days?|weeks?|months?)(?!\s+volume\b)|seven\s+days|"
             r"a\s+week|one\s+week|a\s+month|one\s+month)\b", q):
         raise UnsupportedQuestion(
             "death outcomes are point-in-time checks; use at 24h, 48h, or 7d")
@@ -183,7 +183,7 @@ def _parse_outcome(q, launchpad_span=None):
         raise UnsupportedQuestion(
             "compound outcomes are not stored; ask for one outcome at a time")
     if death_mentioned:
-        unit = r"(?:h|hours?|d|days?|weeks?|months?)"
+        unit = r"(?:h|hrs?|hours?|d|days?|weeks?|months?)"
         horizon = rf"\d+\s*{unit}\b(?!\s+volume\b)"
         horizon_tokens = []
         for token in re.finditer(horizon, q):
@@ -196,11 +196,11 @@ def _parse_outcome(q, launchpad_span=None):
     dead = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)"
         r"(?:\s+(?:pool|pools|token|tokens|coin|coins))?\s*@?\s*"
-        r"(?:at\s+|within\s+|by\s+|in\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\b"
+        r"(?:at\s+|within\s+|by\s+|in\s+)?(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?)\b"
         r"(?!\s+volume\b)", q)
     if not dead:
         dead = re.search(
-            r"\b(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+"
+            r"\b(?:exactly\s+)?(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\s+"
             r"(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b", q)
     if not dead:
         dead = re.search(
@@ -321,13 +321,13 @@ def _parse_metric_filters(q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
     equality = re.compile(
         r"\b(exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*"
-        r"\d[\d,]*(?:\.\d+)?\s*(?:[kmb]\s*)?(h|hours?|d|days?|weeks?|months?)?\b")
+        r"\d[\d,]*(?:\.\d+)?\s*(?:[kmb]\s*)?(h|hrs?|hours?|d|days?|weeks?|months?)?\b")
     for m in equality.finditer(q):
         if m.group(1) in ("around", "approximately"):
             raise UnsupportedQuestion("outcome and metric filters need exact supported bounds")
         if not m.group(2):
             raise UnsupportedQuestion("metric filters support only lower and upper bounds")
-    for m in re.finditer(r"\b(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+volume\b", q):
+    for m in re.finditer(r"\b(\d+)\s*(h|hrs?|hours?|d|days?|weeks?|months?)\s+volume\b", q):
         unit = m.group(2)
         if unit.startswith(("w", "m")):
             hours = -1

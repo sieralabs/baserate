@@ -241,6 +241,9 @@ class TestAskParser(unittest.TestCase):
         plan = parse_question("what is the mortality rate at 48h for pump.fun pools?",
                               now=self.NOW)
         self.assertEqual(plan["outcome"], "dead_48h")
+        plan = parse_question("what is the mortality rate at 48 hrs for pump.fun pools?",
+                              now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_48h")
 
     def test_one_day_volume_is_the_stored_24h_metric(self):
         plan = parse_question("what are the odds for pump.fun tokens with 1d volume over $10k?",
@@ -336,6 +339,7 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pump.fun and pumpswap tokens?",
                 "what share of pools are dead at both 24 hours and 48 hours?",
                 "what share of pools are dead at 24h and 48h?",
+                "what share of pools are dead at 24h and 48 hrs?",
                 "what are the odds for pump.fun tokens launched today and in the last 24 hours?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and before 2026-01-01?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and 2 days ago?",
