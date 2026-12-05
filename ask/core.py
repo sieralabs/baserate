@@ -292,7 +292,15 @@ def _parse_launchpad(q):
             r"(?:tokens|token|pools|pool|coins|coin)\b", q)
     if not m:
         return None, None
-    raw = m.group(1).strip(" .-")
+    normalized = _normalize_launchpad_name(m.group(1))
+    if normalized is None:
+        return None, None
+    return normalized, m.span(1)
+
+
+def _normalize_launchpad_name(raw):
+    raw = raw.strip(" .-")
+    raw = re.sub(r"\s+\d{4}-\d{2}-\d{2}$", "", raw)
     for suffix in ("-launched-on", "-launched-by", "-launched"):
         if raw.endswith(suffix):
             raw = raw[:-len(suffix)]
@@ -304,11 +312,34 @@ def _parse_launchpad(q):
             raw in {"tokens", "pools", "solana", "meme", "memecoin", "new", "live",
                     "dead", "death", "die", "died", "mortality", "reach",
                     "reached", "hit"}):
-        return None, None
+        return None
     normalized = re.sub(r"[-\s_.]+", "-", raw).strip("-")
+    normalized = LAUNCHPAD_ALIASES.get(normalized, normalized)
     if normalized in {"liquidity-lock", "liquidity-locked", "locked-liquidity"}:
         raise UnsupportedQuestion("liquidity-lock constraints are not stored in the cohort tables")
-    return normalized, m.span(1)
+    return normalized
+
+
+def _launchpad_candidates(text):
+    """All distinct launchpad names explicitly attached to token nouns."""
+    candidates = set()
+    for alias in LAUNCHPAD_ALIASES:
+        if re.search(
+                rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])",
+                text):
+            candidates.add(LAUNCHPAD_ALIASES[alias])
+    noun = r"(?:tokens|token|pools|pool|coins|coin)"
+    name = r"[a-z0-9][a-z0-9_.-]*(?: [a-z0-9][a-z0-9_.-]*){0,5}"
+    explicit = re.compile(
+        rf"\b(?:for|on)\s+({name})\s+{noun}\b")
+    counted = re.compile(
+        rf"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{{0,40}})\s+{noun}\b")
+    for pattern in (explicit, counted):
+        for match in pattern.finditer(text):
+            normalized = _normalize_launchpad_name(match.group(1))
+            if normalized:
+                candidates.add(normalized)
+    return candidates
 
 
 def _amount(number, suffix):
@@ -334,6 +365,8 @@ def _parse_metric_filters(q):
         raise UnsupportedQuestion("trading-history constraints are not stored as metric filters")
     if re.search(r"\b\d\s*(?:sol|solana|eth|btc|usdc|usdt)\b", q):
         raise UnsupportedQuestion("metric filters are USD-denominated; token-currency prices are not stored")
+    if re.search(r"\b\d[\d,]*(?:\.\d+)?\s*%", q):
+        raise UnsupportedQuestion("percentage and ratio metric constraints are not stored as dollar fields")
     if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|>|<|=)\s*\$?\s*\d", q):
         raise UnsupportedQuestion("metric comparisons use words such as above, below, at most, or at least")
     if re.search(r"\bbetween\s*\$?\s*\d", q):
@@ -364,7 +397,7 @@ def _parse_metric_filters(q):
         rf"\$?\s*{number}\s*(?:usd\s*)?{duration}({metric_alt})\b")
     reverse = re.compile(
         rf"\b{duration}({metric_alt})\s*(?:is\s*)?(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
-        rf"\$?\s*{number}(?:\s*usd)?(?=\s|$|[^\w,])")
+        rf"\$?\s*{number}(?:\s*usd)?(?=\s|$|[^\w,]|,(?!\d))")
     for regex, reverse_order in ((forward, False), (reverse, True)):
         for m in regex.finditer(q):
             if reverse_order:
@@ -556,16 +589,8 @@ def parse_question(question, now=None):
             end -= 3
         outcome_scan = q[:start] + " " * (end - start) + q[end:]
     metric_filters, metric_spans = _parse_metric_filters(outcome_scan)
-    filter_scan = " ".join(_blank_spans(q, metric_spans).split())
-    matched_pads = set()
-    for alias in LAUNCHPAD_ALIASES:
-        if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", filter_scan):
-            matched_pads.add(LAUNCHPAD_ALIASES[alias])
-    compound_pads = re.search(
-        r"\b(?:tokens?|pools?|coins?)\s+and\s+(?:for|on)\s+[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b",
-        filter_scan)
-    if len(matched_pads) > 1 or compound_pads or re.search(
-            r"\band\s+(?!for\s|on\s|with\s)[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", filter_scan):
+    filter_scan = _blank_spans(q, metric_spans)
+    if len(_launchpad_candidates(filter_scan)) > 1:
         raise UnsupportedQuestion(
             "launchpad filters cannot be combined; ask for one launchpad at a time")
     outcome = _parse_outcome(q, launchpad_span)

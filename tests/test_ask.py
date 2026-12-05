@@ -290,15 +290,18 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["direction"], "desc")
 
     def test_conjoined_metric_filters_before_launchpad_are_allowed(self):
-        for question in (
-                "what are the odds for pools with mcap under 100k and volume above 10k for pump.fun tokens?",
-                "what are the odds for pools with reserve above 10k and price below 1 for pump.fun tokens?",
-                "what are the odds for pools with mcap under 100k and 1d volume above 10k USD for pump.fun tokens?",
-                "what are the odds for pools with mcap under 100k and 24 hours volume above 10k for pump.fun tokens?",
-                "what are the odds for pools with mcap under 100k and with volume above 10k for pump.fun tokens?"):
+        cases = (
+            ("what are the odds for pools with mcap under 100k and volume above 10k for pump.fun tokens?", 2),
+            ("what are the odds for pools with reserve above 10k and price below 1 for pump.fun tokens?", 2),
+            ("what are the odds for pools with mcap under 100k and 1d volume above 10k USD for pump.fun tokens?", 2),
+            ("what are the odds for pools with mcap under 100k and 24 hours volume above 10k for pump.fun tokens?", 2),
+            ("what are the odds for pools with mcap under 100k and with volume above 10k for pump.fun tokens?", 2),
+            ("what are the odds for pools under $100k mcap and for pump.fun tokens?", 1),
+        )
+        for question, filter_count in cases:
             plan = parse_question(question, now=self.NOW)
             self.assertEqual(plan["launchpad"], "pump-fun", question)
-            self.assertEqual(len(plan["metric_filters"]), 2, question)
+            self.assertEqual(len(plan["metric_filters"]), filter_count, question)
 
     def test_nonfinite_metric_filters_fail_closed(self):
         with self.assertRaises(UnsupportedQuestion):
@@ -312,11 +315,26 @@ class TestAskParser(unittest.TestCase):
             now=self.NOW)
         self.assertEqual(plan["metric_filters"][0]["value"], 100000.0)
 
-    def test_time_qualified_nonvolume_metrics_fail_closed(self):
+    def test_trailing_comma_after_amount_is_sentence_punctuation(self):
+        for question in (
+                "what are the odds for pools with mcap under $100k, for pump.fun tokens?",
+                "what are the odds for pools with mcap under $1.25, for pump.fun tokens?"):
+            plan = parse_question(question, now=self.NOW)
+            expected = 100000.0 if "100k" in question else 1.25
+            self.assertEqual(plan["metric_filters"][0]["value"], expected, question)
+
+    def test_percentage_metric_thresholds_fail_closed(self):
         with self.assertRaises(UnsupportedQuestion):
             parse_question(
-                "what are the odds for pools under $100k 7d market cap?",
+                "what are the odds for pools with liquidity below 10% of market cap?",
                 now=self.NOW)
+
+    def test_time_qualified_nonvolume_metrics_fail_closed(self):
+        for question in (
+                "what are the odds for pools under $100k 7d market cap?",
+                "what are the odds for pump.fun tokens with above $10k 48h liquidity?"):
+            with self.assertRaises(UnsupportedQuestion, msg=question):
+                parse_question(question, now=self.NOW)
 
     def test_max_calendar_date_fails_closed(self):
         with self.assertRaises(UnsupportedQuestion):
