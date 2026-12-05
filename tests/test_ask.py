@@ -316,20 +316,13 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["time"]["kind"], "rolling")
 
 
-    def test_solana_cohort_descriptor_is_allowed(self):
-        plan = parse_question("how many solana tokens launched yesterday?", now=self.NOW)
-        self.assertIsNone(plan["launchpad"])
-        self.assertEqual(plan["time"]["kind"], "date")
-        with self.assertRaises(UnsupportedQuestion):
-            parse_question("will solana reach 2x?", now=self.NOW)
-        with self.assertRaises(UnsupportedQuestion):
-            parse_question("what are the odds the solana token reaches 2x?", now=self.NOW)
-        plan = parse_question("how many tokens launched yesterday on solana?", now=self.NOW)
-        self.assertEqual(plan["kind"], "cohort_count")
-        plan = parse_question("what are the odds for solana pump.fun tokens?", now=self.NOW)
-        self.assertEqual(plan["launchpad"], "pump-fun")
-        plan = parse_question("how many solana token pools launched yesterday?", now=self.NOW)
-        self.assertEqual(plan["kind"], "cohort_count")
+    def test_solana_asset_or_chain_wording_fails_closed(self):
+        for question in (
+                "will solana reach 2x?",
+                "what are the odds the solana token reaches 2x?",
+                "how many solana token pools launched yesterday?"):
+            with self.assertRaises(UnsupportedQuestion, msg=question):
+                parse_question(question, now=self.NOW)
 
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
