@@ -184,7 +184,7 @@ def _parse_outcome(q, launchpad_span=None):
             "compound outcomes are not stored; ask for one outcome at a time")
     if death_mentioned:
         unit = r"(?:h|hours?|d|days?|weeks?|months?)"
-        horizon = rf"\d+\s*{unit}(?!\s+volume\b)"
+        horizon = rf"\d+\s*{unit}\b(?!\s+volume\b)"
         horizon_tokens = []
         for token in re.finditer(horizon, q):
             before = q[max(0, token.start() - 10):token.start()]
@@ -467,6 +467,8 @@ def _reject_unsupported_time_constraint(q, time_filter):
             continue
         raise UnsupportedQuestion(error)
     if re.search(r"\b(?:last|past|this|previous)\s+(?:week|month|year)\b", q):
+        raise UnsupportedQuestion(error)
+    if re.search(r"\b(?:last|past)\s+\d+\s+(?:weeks?|months?|years?)\b", q):
         raise UnsupportedQuestion(error)
     if re.search(r"\b\d+\s*(?:hours?|days?|weeks?|months?)\s+ago\b", q):
         raise UnsupportedQuestion(
