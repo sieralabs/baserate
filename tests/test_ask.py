@@ -322,6 +322,8 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["time"]["kind"], "date")
         with self.assertRaises(UnsupportedQuestion):
             parse_question("will solana reach 2x?", now=self.NOW)
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("what are the odds the solana token reaches 2x?", now=self.NOW)
         plan = parse_question("how many tokens launched yesterday on solana?", now=self.NOW)
         self.assertEqual(plan["kind"], "cohort_count")
         plan = parse_question("what are the odds for solana pump.fun tokens?", now=self.NOW)
