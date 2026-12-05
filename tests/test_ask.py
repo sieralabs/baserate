@@ -329,6 +329,12 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["launchpad"], "pancakeswap-v3-solana")
         with self.assertRaises(UnsupportedQuestion):
             parse_question("how many solana-based pools launched yesterday?", now=self.NOW)
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question("how many solana-only pools launched yesterday?", now=self.NOW)
+        plan = parse_question("what are the odds for solana-based-pad pools?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "solana-based-pad")
+        plan = parse_question("what are the odds for solana.fun pools?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "solana-fun")
 
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
@@ -538,6 +544,33 @@ class TestAskParser(unittest.TestCase):
                 "SELECT COUNT(*) FROM pool_features").fetchone()[0], 0)
             self.assertGreater(con.execute(
                 "SELECT COUNT(*) FROM pool_outcomes").fetchone()[0], 0)
+            con.close()
+
+
+    def test_older_pull_does_not_overwrite_newer_candle_series(self):
+        with tempfile.TemporaryDirectory() as td:
+            registry = os.path.join(td, "registry.db")
+            ndjson = os.path.join(td, "pools.ndjson")
+            candles = hourly(BIRTH, 100)
+            record = {"address": "merge-pool", "dex": "pump-fun",
+                      "created_at": iso(BIRTH), "candles": candles}
+            with open(ndjson, "w") as f:
+                f.write(json.dumps(record) + "\n")
+            con = sqlite3.connect(registry)
+            import_ndjson(con, ndjson, iso(BIRTH + 151 * HOUR))
+            older = [list(c) for c in candles]
+            older[10][5] = 999999.0
+            record["candles"] = older
+            with open(ndjson, "w") as f:
+                f.write(json.dumps(record) + "\n")
+            import_ndjson(con, ndjson, iso(BIRTH + 150 * HOUR))
+            stored = con.execute(
+                "SELECT volume FROM ohlcv_candles WHERE pool_address=? ORDER BY ts LIMIT 1 OFFSET 10",
+                ("merge-pool",)).fetchone()[0]
+            self.assertEqual(stored, candles[10][5])
+            self.assertEqual(con.execute(
+                "SELECT obs_end FROM pool_cohort WHERE address=?",
+                ("merge-pool",)).fetchone()[0], iso(BIRTH + 151 * HOUR))
             con.close()
 
     def test_max_calendar_date_fails_closed(self):

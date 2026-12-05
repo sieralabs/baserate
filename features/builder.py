@@ -109,7 +109,7 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
     try:
         ub_cutoff = to_ts(unbiased_from)
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        candles, meta, stale_addresses = [], [], []
+        candles, meta, stale_addresses, replace_addresses = [], [], [], []
         for rec in recs:
             addr = rec["address"]
             created = rec["created_at"]
@@ -121,15 +121,22 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
             prior_candles = con.execute(
                 "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
                 "WHERE pool_address=? ORDER BY ts", (addr,)).fetchall()
-            if (prior is None or prior[0] != created or obs_end > prior[1] or
-                    prior[2] != len(cl) or
-                    prior_candles != [tuple(c) for c in cl]):
+            incoming_rows = [tuple(c) for c in cl]
+            if prior is not None and prior[0] != created:
+                raise ValueError(f"conflicting birth timestamp for pool {addr}")
+            use_incoming = prior is None or obs_end >= prior[1]
+            if (prior is None or
+                    (use_incoming and (
+                        obs_end != prior[1] or prior[2] != len(cl) or
+                        prior_candles != incoming_rows))):
                 stale_addresses.append((addr,))
+            if use_incoming:
+                replace_addresses.append((addr,))
+                for c in incoming_rows:
+                    candles.append((addr,) + c)
             meta.append((addr, rec.get("dex") or "unknown", created, unbiased,
                          os.path.basename(ndjson_path), obs_end,
                          len(cl), now))
-            for c in cl:
-                candles.append((addr,) + tuple(c))
         with con:
             con.executemany("DELETE FROM pool_features WHERE address=?", stale_addresses)
             con.executemany("DELETE FROM pool_outcomes WHERE address=?", stale_addresses)
@@ -138,12 +145,17 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
                 VALUES(?,?,?,?,?,?,?,?)
                 ON CONFLICT(address) DO UPDATE SET dex=excluded.dex,
                   created_at=excluded.created_at, unbiased=excluded.unbiased,
-                  ohlcv_file=excluded.ohlcv_file,
+                  ohlcv_file=CASE WHEN excluded.obs_end >= pool_cohort.obs_end
+                        THEN excluded.ohlcv_file ELSE pool_cohort.ohlcv_file END,
                   obs_end=CASE WHEN excluded.obs_end > pool_cohort.obs_end
                         THEN excluded.obs_end ELSE pool_cohort.obs_end END,
-                  candle_count=excluded.candle_count""",
+                  candle_count=CASE WHEN excluded.obs_end >= pool_cohort.obs_end
+                        THEN excluded.candle_count ELSE pool_cohort.candle_count END,
+                  imported_at=excluded.imported_at""",
                 meta)
-            con.executemany("""INSERT OR REPLACE INTO ohlcv_candles
+            con.executemany("DELETE FROM ohlcv_candles WHERE pool_address=?",
+                            replace_addresses)
+            con.executemany("""INSERT INTO ohlcv_candles
                 (pool_address, ts, open, high, low, close, volume)
                 VALUES(?,?,?,?,?,?,?)""", candles)
     except Exception:

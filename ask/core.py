@@ -812,9 +812,11 @@ def parse_question(question, now=None):
     if re.search(r"\bor\b", q):
         raise UnsupportedQuestion(
             "boolean OR constraints are not supported; ask one constraint at a time")
-    if re.search(r"(?<![a-z0-9_-])solana(?:(?![a-z0-9_-])|-based\b)", q):
-        raise UnsupportedQuestion(
-            "Solana asset/chain wording is not a stored cohort filter")
+    chain_qualifiers = {"solana", "solana-based", "solana-only", "solana-chain", "solana-native"}
+    for token in re.finditer(r"(?<![a-z0-9_.-])([a-z0-9][a-z0-9_.-]*)(?![a-z0-9_.-])", q):
+        if token.group(1) in chain_qualifiers:
+            raise UnsupportedQuestion(
+                "Solana asset/chain wording is not a stored cohort filter")
     launchpad, launchpad_span = _parse_launchpad(q)
     outcome_scan = q
     if launchpad_span:
