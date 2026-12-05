@@ -157,12 +157,12 @@ def _multiple_horizon(q, multiple):
 
 def _parse_outcome(q):
     dead = re.search(
-        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
+        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\s*@?\s*"
         r"(?:at\s+|within\s+|by\s+|in\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
     if not dead:
         dead = re.search(
             r"\b(\d+)\s*(h|hours?|d|days?)\s+"
-            r"(?:dead|death(?:\s+rate)?|die(?:d)?)\b", q)
+            r"(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b", q)
     if dead:
         hours = int(dead.group(1)) * (24 if dead.group(2).startswith("d") else 1)
         if hours == 24:
@@ -174,11 +174,11 @@ def _parse_outcome(q):
         raise UnsupportedQuestion(
             "death outcomes are supported only at 24h, 48h, and 7d")
     if re.search(
-            r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
+            r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\s*@?\s*"
             r"(?:at\s+|within\s+|by\s+|in\s+)?(?:seven\s+days|a\s+week|one\s+week)\b", q):
         return "dead_7d"
     if re.search(
-            r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\s*@?\s*"
+            r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\s*@?\s*"
             r"(?:at\s+|within\s+|by\s+|in\s+)?(?:a\s+month|one\s+month|weeks?|months?)\b", q):
         raise UnsupportedQuestion(
             "death outcomes are supported only at 24h, 48h, and 7d")
@@ -202,6 +202,8 @@ def _parse_outcome(q):
             f"{multiple}x outcomes are supported only at {supported_text}")
     if re.search(r"\b(?:3x|4x|10x|\d+x)\b", q):
         raise UnsupportedQuestion("multiple outcomes are supported only for 2x and 5x")
+    if re.search(r"\b(?:rug|rugged|rugpull|zero|worthless)\b", q):
+        raise UnsupportedQuestion("that outcome is not in the labelled cohort tables")
     if re.search(r"\bsurvival\s+(?:rate|odds|share|chance|probability)\b", q):
         raise UnsupportedQuestion(
             "survival rates are not a stored outcome; ask for a death outcome instead")
@@ -443,7 +445,7 @@ def parse_question(question, now=None):
             "lowest/highest launchpad for a supported outcome")
 
     outcome_explicit = bool(re.search(
-        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?)\b|\b[25]x\b", q))
+        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b|\b[25]x\b", q))
     return {
         "kind": kind,
         "question": original,

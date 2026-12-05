@@ -184,9 +184,15 @@ class TestAskParser(unittest.TestCase):
                 "what is the 48h 2x rate for pump.fun pools?",
                 "what is the 5x by 24h rate for pump.fun pools?",
                 "what is the liquidity-lock rate for pump.fun pools?",
+                "what is the rug rate for pump.fun pools?",
                 "how often do pools hit both 2x and 5x by seven days?"):
             with self.assertRaises(UnsupportedQuestion, msg=question):
                 parse_question(question, now=self.NOW)
+
+    def test_mortality_is_a_death_outcome(self):
+        plan = parse_question("what is the mortality rate at 48h for pump.fun pools?",
+                              now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_48h")
 
     def test_metric_and_birth_windows_do_not_change_multiple_horizon(self):
         for question in (
