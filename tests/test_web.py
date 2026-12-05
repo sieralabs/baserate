@@ -138,6 +138,11 @@ def build_registry(path):
         add_pool_row(con, a, f"RARE{i} / SOL", "testpad", birth,
                      base_token=addr("RareMint", i), quote_token=wsol)
         add_cohort_pool(con, a, "testpad", birth, cohort_shape(i))
+    blink_pool = addr("BmkPond", 0)
+    add_pool_row(con, blink_pool, "BLINK / SOL", "pump-fun", COHORT_BIRTH,
+                 base_token="solana_" + addr("BmkMint", 0), quote_token=wsol)
+    add_cohort_pool(con, blink_pool, "pump-fun", COHORT_BIRTH,
+                    hourly(0, 6, 500.0), obs_hours=6)
     for tag, hours_ago, vol in LIVE_POOLS:
         add_pool_row(con, addr(tag, 0), f"{tag.upper()} / SOL", "pump-fun",
                      NOW - hours_ago * HOUR, price=2e-6, fdv=2000.0, vol=vol,
@@ -351,15 +356,15 @@ class TestServerStartup(unittest.TestCase):
                 port = int(m.group(1))
                 break
         self.assertIsNotNone(port, "server did not start:\n" + "".join(log))
-        self.assertIn(f"{N_PUMP + N_RARE} labelled pools", "".join(log))
+        self.assertIn(f"{N_PUMP + N_RARE + 1} labelled pools", "".join(log))
 
         status, _, body = http_get(port, "/api/health")
         self.assertEqual(status, 200)
         health = json.loads(body)
         self.assertTrue(health["ok"])
         self.assertEqual(health["registry_pools"],
-                         N_PUMP + N_RARE + len(LIVE_POOLS) + 1)   # + ANCIENT
-        self.assertEqual(health["cohort_unbiased"], N_PUMP + N_RARE)
+                         N_PUMP + N_RARE + len(LIVE_POOLS) + 2)   # + blink fixture + ANCIENT
+        self.assertEqual(health["cohort_unbiased"], N_PUMP + N_RARE + 1)
 
         status, _, body = http_get(port, "/api/featured")
         self.assertEqual(status, 200)
@@ -376,6 +381,30 @@ class TestServerStartup(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(headers["content-type"].startswith("text/html"))
         self.assertIn(b"Base Rate", body)
+
+        # End-to-end blink fixture: the real server process resolves a mint,
+        # builds a card through the engine and answers the Action POST.
+        mint = addr("BmkMint", 0)
+        status, _, body = http_get(port, f"/api/blink?mint={mint}")
+        self.assertEqual(status, 200)
+        metadata = json.loads(body)
+        self.assertIn("dead@24h: ", metadata["description"])
+        self.assertIn("95% CI", metadata["description"])
+        self.assertRegex(metadata["description"], r"N=3\d\d")
+        con = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+        con.request("POST", f"/api/blink?mint={mint}",
+                    body=json.dumps({"account": NEW_POOL}),
+                    headers={"Content-Type": "application/json"})
+        response = con.getresponse()
+        action = json.loads(response.read())
+        con.close()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(action["type"], "post")
+        completed = action["links"]["next"]["action"]
+        self.assertEqual(completed["type"], "completed")
+        self.assertIn("dead@24h: ", completed["description"])
+        self.assertIn("95% CI", completed["description"])
+        self.assertRegex(completed["description"], r"N=3\d\d")
 
 
 class TestAPI(unittest.TestCase):
@@ -477,7 +506,7 @@ class TestAPI(unittest.TestCase):
         for k in ("n_entry", "entry_hour", "query_traded", "exit"):
             self.assertIn(k, path["exit"])
         prov = card["provenance"]
-        self.assertEqual(prov["launchpad_cohort"], N_PUMP)
+        self.assertEqual(prov["launchpad_cohort"], N_PUMP + 1)  # + blink fixture
         self.assertEqual(prov["model"], "lookalike-v1")
 
     # ---- /api/featured --------------------------------------------------
