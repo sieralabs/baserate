@@ -151,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _forwarded_proto(self):
         """Scheme added by the trusted proxy, preferring explicit headers."""
-        forwarded = (self.headers.get("Forwarded") or "").split(",", 1)[0]
+        forwarded = (self.headers.get("Forwarded") or "").rsplit(",", 1)[-1]
         for part in forwarded.split(";"):
             key, _, value = part.strip().partition("=")
             if key.lower() == "proto":

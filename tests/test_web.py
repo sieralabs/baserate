@@ -760,6 +760,8 @@ class TestAPI(unittest.TestCase):
             cases = [
                 ({}, "https"),
                 ({"Forwarded": "for=203.0.113.1;proto=http"}, "http"),
+                ({"Forwarded": "for=203.0.113.1;proto=http, "
+                               "for=10.0.0.1;proto=https"}, "https"),
                 ({"X-Forwarded-Proto": "http"}, "http"),
                 ({"X-Forwarded-Ssl": "on"}, "https"),
             ]
