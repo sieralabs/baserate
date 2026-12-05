@@ -196,6 +196,12 @@ class TestAskParser(unittest.TestCase):
             plan = parse_question(question, now=self.NOW)
             self.assertEqual(plan["outcome"], "reached_2x_24h", question)
 
+    def test_that_most_often_is_a_comparison_word(self):
+        plan = parse_question("which launchpad has pools that most often reach 2x?",
+                              now=self.NOW)
+        self.assertEqual(plan["kind"], "launchpad_comparison")
+        self.assertEqual(plan["direction"], "desc")
+
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
             "which launchpad has the lowest dead@24h for tokens with mcap at most $100k?",

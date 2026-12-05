@@ -348,7 +348,7 @@ def _comparison_word(q):
     for m in re.finditer(
             r"\b(lowest|smallest|least|highest|largest|most|best|worst)\b", q):
         before = q[:m.start()].rstrip()
-        if m.group(1) in ("least", "most") and before.endswith("at"):
+        if m.group(1) in ("least", "most") and before.split() and before.split()[-1] == "at":
             continue
         return m.group(1)
     return None
