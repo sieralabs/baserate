@@ -76,6 +76,13 @@ web/
                              a 2-minute on-disk cache and a daily call cap
   static/                    the card: index.html, app.js, app.css,
                              favicon.svg, fonts
+bot/
+  bot.py                     the Telegram bot (@baserate_solana_bot):
+                             stdlib long polling over the Bot API, every
+                             reply built by the web card's CardService
+  reply.py                   address extraction, mint -> pool resolution,
+                             the odds reply text and the error messages
+  baserate-bot.service       systemd unit to run the bot as a daemon
 proofs/
   registry_proof.py          pre-register the birth registry on devnet: SHA-256
                              over address,created_at,dex of every pool born in
@@ -180,6 +187,22 @@ plus per-client limits bound the spend (behind a reverse proxy, run it
 with `--trust-proxy`; never without one). Mobile first, standard library only, no build step. Reference:
 docs/web.md.
 
+## Telegram bot
+
+```bash
+python3 bot/bot.py --token-file /root/long-tail/telegram-bot-token
+# or as a daemon: bot/baserate-bot.service
+```
+
+[@baserate_solana_bot](https://t.me/baserate_solana_bot) answers a Solana
+mint (or pool) address with the same card the web product builds: dead
+at 24 hours and 2x cohort odds of the most similar pools on the same
+launchpad, with N and the Wilson 95% interval (hidden below N=300), the
+median path summary and the 24-hour exit check. Standard library only,
+long polling, no webhook; every reply is built by `web/service.py`, so
+the bot adds no odds of its own and no CoinGecko spend beyond the
+cached card reads each chat asks for. Reference: docs/bot.md.
+
 ## Running
 
 ```bash
@@ -210,6 +233,9 @@ python3 odds/heldout_24h.py
 
 # forward logger (systemd timer, every 6 hours)
 systemctl enable --now baserate-forward-logger.timer
+
+# telegram bot (systemd)
+systemctl enable --now baserate-bot.service
 ```
 
 Dependencies: capture, odds and the web card use only the Python standard library;
