@@ -314,11 +314,19 @@ def _normalize_launchpad_name(raw):
     for prefix in ("the ", "a ", "an ", "all ", "any ", "some ", "new ", "live "):
         if raw.startswith(prefix):
             raw = raw[len(prefix):]
+    for descriptor in (" meme", " memecoin"):
+        if raw.endswith(descriptor):
+            raw = raw[:-len(descriptor)]
+            break
     if (not raw or re.fullmatch(r"\d+x", raw) or
             raw in {"tokens", "pools", "the", "a", "an", "all", "any", "some", "solana", "meme", "memecoin", "new", "live",
                     "dead", "death", "die", "died", "mortality", "reach",
                     "reached", "hit"}):
         return None
+    if re.search(
+            r"(?:^|\s)(?:\d+h|\d+\s*(?:hours?|days?)|dead|death|died|mortality)(?:\s|$)",
+            raw):
+        raise UnsupportedQuestion("outcome and time wording must stay outside the launchpad name")
     normalized = re.sub(r"[-\s_.]+", "-", raw).strip("-")
     normalized = LAUNCHPAD_ALIASES.get(normalized, normalized)
     if normalized in {"liquidity-lock", "liquidity-locked", "locked-liquidity"}:
@@ -395,6 +403,8 @@ def _parse_metric_filters(q):
         raise UnsupportedQuestion("trading-history constraints are not stored as metric filters")
     if re.search(r"\b\d\s*(?:sol|solana|eth|btc|usdc|usdt)\b", q):
         raise UnsupportedQuestion("metric filters are USD-denominated; token-currency prices are not stored")
+    if re.search(r"\b\d[\d,]*(?:\.\d+)?\s*(?:k|m|b)?\s*[€£¥]", q):
+        raise UnsupportedQuestion("metric filters are USD-denominated; non-USD currency symbols are not stored")
     confidence = re.search(
         r"\b(\d{1,3})(?:\s*%|\s+percent)\s*(?:confidence\s+interval|confidence|ci)\b", q)
     if confidence and int(confidence.group(1)) != 95:

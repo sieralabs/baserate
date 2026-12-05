@@ -479,6 +479,24 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pools with price below $1/2?",
                 now=self.NOW)
 
+    def test_meme_descriptor_is_not_part_of_launchpad(self):
+        plan = parse_question(
+            "what are the odds for pump.fun meme coins?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pump-fun")
+
+    def test_outcome_words_before_launchpad_fail_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for 48h dead pump.fun tokens?",
+                now=self.NOW)
+
+    def test_nonusd_currency_symbols_fail_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for pools with mcap below 100k€?",
+                now=self.NOW)
+
     def test_comma_before_volume_filter_is_sentence_punctuation(self):
         plan = parse_question(
             "what are the odds for pools with mcap under $100k, 24h volume above $10k?",
