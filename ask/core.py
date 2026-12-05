@@ -404,7 +404,23 @@ def _explicit_date(q):
     return None
 
 
+def _birth_time_constraint_count(q):
+    month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
+    count = len(re.findall(r"\bon\s+\d{4}-\d{2}-\d{2}\b", q))
+    count += len(re.findall(
+        rf"\bon\s+\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{month_names})\s+\d{{4}}\b", q))
+    count += len(re.findall(
+        rf"\bon\s+(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}\b", q))
+    count += len(re.findall(r"\byesterday\b", q))
+    count += len(re.findall(r"\btoday\b", q))
+    count += len(re.findall(r"\b(?:last|past)\s+\d+\s*(?:hours?|days?)\b", q))
+    return count
+
+
 def _parse_time_filter(q, now):
+    if _birth_time_constraint_count(q) > 1:
+        raise UnsupportedQuestion(
+            "birth-time filters cannot be combined; ask for one window at a time")
     explicit = _explicit_date(q)
     if explicit:
         day, label = explicit
