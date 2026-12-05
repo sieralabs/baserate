@@ -244,6 +244,28 @@ class Handler(BaseHTTPRequestHandler):
                           extra=blink.ACTION_HEADERS)
 
     # -- static files ------------------------------------------------------
+    def _redirect(self, location):
+        self._send(302, b"", "text/plain; charset=utf-8",
+                   extra=[("Location", location)])
+
+    def _blink_share(self, path, q):
+        """Browser fallback for share URLs; blink clients use /api/blink."""
+        mint = (q.get("mint") or [""])[0].strip()
+        if path.startswith("/blink/"):
+            tail = unquote(path[len("/blink/"):]).strip().strip("/")
+            if tail:
+                mint = tail
+        if not mint:
+            return self._redirect("/")
+        if not blink.valid_address(mint):
+            return self._error(400, "bad_mint",
+                               "mint is a base58 Solana address")
+        pool, _count = blink.resolve_mint(self.service.registry, mint)
+        if pool is None:
+            return self._error(404, "unknown_mint",
+                               "this mint is not in the Base Rate registry")
+        return self._redirect(f"/?pool={pool['address']}")
+
     def _static(self, path):
         if "\x00" in path:
             return self._error(404, "not_found", "no such asset")
@@ -282,6 +304,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/actions.json":
                 self._json(200, blink.actions_json(), extra=blink.ACTION_HEADERS)
+            elif path == "/blink" or path.startswith("/blink/"):
+                self._blink_share(path, parse_qs(query))
             elif not path.startswith("/api/"):
                 self._static(path)
             elif not self.book.allow(self.client()):

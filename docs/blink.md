@@ -18,7 +18,9 @@ Action API:
 
 The API paths also have idempotent mapping rules, so they can be shared
 directly. Query parameters are preserved by blink clients when they follow the
-mapping rules.
+mapping rules. In an ordinary browser the share URL is the universal fallback:
+`/blink` redirects to the web card and a valid mint-bearing share URL resolves
+the mint, then redirects to `/?pool=<pool>`.
 
 ## GET metadata
 

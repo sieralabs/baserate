@@ -782,6 +782,19 @@ class TestAPI(unittest.TestCase):
         finally:
             server.Handler.trust_proxy = old_trust
 
+    def test_blink_share_urls_are_browser_fallbacks(self):
+        status, headers, _body = self.get("/blink")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], "/")
+        mint = addr("BmkMint", 0)
+        pool = addr("BmkPond", 0)
+        status, headers, _body = self.get(f"/blink/{mint}")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], f"/?pool={pool}")
+        status, headers, _body = self.get(f"/blink?mint={mint}")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["location"], f"/?pool={pool}")
+
     def test_blink_metadata_accepts_a_mint_input(self):
         status, headers, body = self.get("/api/blink")
         d = json.loads(body)
