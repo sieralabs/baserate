@@ -617,6 +617,7 @@ class TestAskParser(unittest.TestCase):
             import_ndjson(con, ndjson, iso(BIRTH + 151 * HOUR))
             quarter = [[BIRTH + (i + 1) * 900, 1e-6, 1e-6, 1e-6, 1e-6, 100.0]
                        for i in range(1000)]
+            quarter[500] = quarter[500][:5]
             self.write_import_record(ndjson, "mixed-pool", iso(BIRTH), quarter)
             import_ndjson(con, ndjson, iso(BIRTH + 152 * HOUR))
             self.assertEqual(con.execute(
