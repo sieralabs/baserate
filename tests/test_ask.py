@@ -187,6 +187,9 @@ class TestAskParser(unittest.TestCase):
     def test_unsupported_outcomes_fail_closed(self):
         for question in (
                 "what is the death rate at 72h for pump.fun pools?",
+                "what share of pump.fun pools died within 24 hours?",
+                "what share of pump.fun pools died by 24h?",
+                "what share of pump.fun pools died in the first 24 hours?",
                 "what is the 72h death rate for pump.fun pools?",
                 "what is the death rate at 2 weeks for pump.fun pools?",
                 "what is the 2 week death rate for pump.fun pools?",

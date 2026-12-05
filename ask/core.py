@@ -164,6 +164,13 @@ def _multiple_horizon(q, multiple):
 
 
 def _parse_outcome(q):
+    if re.search(
+            r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\s*@?\s*"
+            r"(?:within|by|in)\s+(?:the\s+)?(?:first\s+)?(?:exactly\s+)?"
+            r"(?:\d+\s*(?:h|hours?|d|days?|weeks?|months?)|seven\s+days|"
+            r"a\s+week|one\s+week|a\s+month|one\s+month)\b", q):
+        raise UnsupportedQuestion(
+            "death outcomes are point-in-time checks; use at 24h, 48h, or 7d")
     dead = re.search(
         r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\s*@?\s*"
         r"(?:at\s+|within\s+|by\s+|in\s+)?(?:exactly\s+)?(\d+)\s*(h|hours?|d|days?)\b", q)
