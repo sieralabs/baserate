@@ -301,6 +301,12 @@ class TestAskParser(unittest.TestCase):
                               now=self.NOW)
         self.assertEqual(plan["launchpad"], "dead-cat")
         self.assertEqual(plan["outcome"], "reached_2x_7d")
+        plan = parse_question("how many dead-2x tokens?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "dead-2x")
+        self.assertFalse(plan["outcome_explicit"])
+        plan = parse_question("how many dead-2x tokens died at 24h?", now=self.NOW)
+        self.assertEqual(plan["launchpad"], "dead-2x")
+        self.assertTrue(plan["outcome_explicit"])
 
     def test_custom_launchpad_in_count_question(self):
         plan = parse_question("how many testpad tokens launched yesterday?",

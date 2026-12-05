@@ -487,6 +487,10 @@ def parse_question(question, now=None):
         raise UnsupportedQuestion(
             "boolean OR constraints are not supported; ask one constraint at a time")
     launchpad, launchpad_span = _parse_launchpad(q)
+    outcome_scan = q
+    if launchpad_span:
+        start, end = launchpad_span
+        outcome_scan = q[:start] + " " * (end - start) + q[end:]
     outcome = _parse_outcome(q, launchpad_span)
     metric_filters = _parse_metric_filters(q)
     time_filter = _parse_time_filter(q, now)
@@ -524,7 +528,7 @@ def parse_question(question, now=None):
             "lowest/highest launchpad for a supported outcome")
 
     outcome_explicit = bool(re.search(
-        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b|\b[25]x\b", q))
+        r"\b(?:dead|death(?:\s+rate)?|die(?:d)?|mortality(?:\s+rate)?)\b|\b[25]x\b", outcome_scan))
     return {
         "kind": kind,
         "question": original,
