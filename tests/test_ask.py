@@ -292,7 +292,9 @@ class TestAskParser(unittest.TestCase):
     def test_conjoined_metric_filters_before_launchpad_are_allowed(self):
         for question in (
                 "what are the odds for pools with mcap under 100k and volume above 10k for pump.fun tokens?",
-                "what are the odds for pools with reserve above 10k and price below 1 for pump.fun tokens?"):
+                "what are the odds for pools with reserve above 10k and price below 1 for pump.fun tokens?",
+                "what are the odds for pools with mcap under 100k and 1d volume above 10k USD for pump.fun tokens?",
+                "what are the odds for pools with mcap under 100k and 24 hours volume above 10k for pump.fun tokens?"):
             plan = parse_question(question, now=self.NOW)
             self.assertEqual(plan["launchpad"], "pump-fun", question)
             self.assertEqual(len(plan["metric_filters"]), 2, question)
@@ -366,6 +368,7 @@ class TestAskParser(unittest.TestCase):
                 "what share of pools are dead at 24h and 48 hrs?",
                 "what share of pools are dead at both 24 hours and seven days?",
                 "what are the odds for pump.fun and raydium-launchlab tokens?",
+                "what are the odds for pump.fun tokens and for raydium-launchlab tokens?",
                 "what are the odds for pump.fun tokens launched today and in the last 24 hours?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and before 2026-01-01?",
                 "what are the odds for pump.fun tokens launched in the last 30 days and 2 days ago?",
@@ -381,6 +384,7 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pump.fun tokens launched in the last 2 weeks?",
                 "how many pools have exactly 24 hrs of trading history?",
                 "how many pools have mcap under $100k and liquidity locked in their pools?",
+                "what are the odds for liquidity locked tokens?",
                 "what are the odds for pump.fun tokens launched 2 days ago?",
                 "what are the odds for pump.fun tokens with mcap between $100k and $1m?",
                 "what are the odds for pump.fun tokens with mcap exactly $100k?",

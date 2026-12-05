@@ -305,7 +305,10 @@ def _parse_launchpad(q):
                     "dead", "death", "die", "died", "mortality", "reach",
                     "reached", "hit"}):
         return None, None
-    return re.sub(r"[-\s_.]+", "-", raw).strip("-"), m.span(1)
+    normalized = re.sub(r"[-\s_.]+", "-", raw).strip("-")
+    if normalized in {"liquidity-lock", "liquidity-locked", "locked-liquidity"}:
+        raise UnsupportedQuestion("liquidity-lock constraints are not stored in the cohort tables")
+    return normalized, m.span(1)
 
 
 def _amount(number, suffix):
@@ -355,12 +358,13 @@ def _parse_metric_filters(q):
     number = r"(\d[\d,]*(?:\.\d+)?)\s*([kmb])?"
     found = []
     matched_spans = []
+    duration = r"(?:\d+\s*(?:h|hrs?|hours?|d|days?)\s+)?"
     forward = re.compile(
         rf"\b(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
-        rf"\$?\s*{number}\s*(?:usd\s*)?({metric_alt})\b")
+        rf"\$?\s*{number}\s*(?:usd\s*)?{duration}({metric_alt})\b")
     reverse = re.compile(
-        rf"\b({metric_alt})\s*(?:is\s*)?(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
-        rf"\$?\s*{number}\b")
+        rf"\b{duration}({metric_alt})\s*(?:is\s*)?(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
+        rf"\$?\s*{number}(?:\s*usd)?(?=\s|$|[?,;.!])")
     for regex, reverse_order in ((forward, False), (reverse, True)):
         for m in regex.finditer(q):
             if reverse_order:
@@ -539,12 +543,15 @@ def parse_question(question, now=None):
             end -= 3
         outcome_scan = q[:start] + " " * (end - start) + q[end:]
     metric_filters, metric_spans = _parse_metric_filters(outcome_scan)
-    filter_scan = _blank_spans(q, metric_spans)
+    filter_scan = " ".join(_blank_spans(q, metric_spans).split())
     matched_pads = set()
     for alias in LAUNCHPAD_ALIASES:
         if re.search(rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", filter_scan):
             matched_pads.add(LAUNCHPAD_ALIASES[alias])
-    if len(matched_pads) > 1 or re.search(
+    compound_pads = re.search(
+        r"\b(?:tokens?|pools?|coins?)\s+and\s+(?:for|on)\s+[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b",
+        filter_scan)
+    if len(matched_pads) > 1 or compound_pads or re.search(
             r"\band\s+(?!for\s|on\s)[a-z0-9][a-z0-9_. -]{0,40}\s+(?:tokens?|pools?|coins?)\b", filter_scan):
         raise UnsupportedQuestion(
             "launchpad filters cannot be combined; ask for one launchpad at a time")
