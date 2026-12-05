@@ -861,6 +861,39 @@ class TestAPI(unittest.TestCase):
         pool, _ = blink.resolve_mint(db, mint)
         self.assertEqual(pool["address"], liquid)
 
+    def test_blink_quote_side_migration_does_not_override_a_base_pool(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        db = os.path.join(tmp, "registry.db")
+        build_registry(db)
+        mint = addr("SideMint", 0)
+        other = addr("PairedMint", 0)
+        base, quote_src, quote_dest = (addr(tag, 0) for tag in
+                                       ("SideBase", "SideQuote", "SideDest"))
+        con = sqlite3.connect(db)
+        try:
+            con.execute("ALTER TABLE pools ADD COLUMN migrated_pool_address TEXT")
+            birth = NOW - 5 * HOUR
+            add_pool_row(con, base, "SIDE / SOL", "pump-fun", birth,
+                         base_token="solana_" + mint)
+            add_pool_row(con, quote_src, "PAIR / SIDE", "pump-fun", birth,
+                         base_token="solana_" + other,
+                         quote_token="solana_" + mint)
+            add_pool_row(con, quote_dest, "PAIR / SIDE", "pump-fun", birth,
+                         base_token="solana_" + other,
+                         quote_token="solana_" + mint)
+            for pool, reserve in ((base, 100.0), (quote_src, 1.0),
+                                  (quote_dest, 999.0)):
+                con.execute("UPDATE pools SET reserve_usd=? WHERE address=?",
+                            (reserve, pool))
+            con.execute("UPDATE pools SET migrated_pool_address=? WHERE address=?",
+                        (quote_dest, quote_src))
+            con.commit()
+        finally:
+            con.close()
+        pool, count = blink.resolve_mint(db, mint)
+        self.assertEqual((pool["address"], count), (base, 3))
+
     def test_blink_errors_are_action_errors(self):
         mint = addr("LiveMint", 0)
         bad_paths = [

@@ -139,12 +139,13 @@ def resolve_mint(registry, mint):
     if not pools:
         return None, 0
     by_address = {p["address"]: p for p in pools}
-    for pool in pools:
-        migrated = pool.get("migrated_pool_address")
-        if migrated in by_address:
-            return by_address[migrated], len(pools)
     base_matches = [p for p in pools if token_matches(p["base_token"], mint)]
     candidates = base_matches or pools
+    candidate_addresses = {p["address"] for p in candidates}
+    for pool in candidates:
+        migrated = pool.get("migrated_pool_address")
+        if migrated in candidate_addresses:
+            return by_address[migrated], len(pools)
 
     def rank(pool):
         return (pool.get("reserve_usd") or 0.0,
