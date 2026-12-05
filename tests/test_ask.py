@@ -401,6 +401,18 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pools with mcap under $1, 000k?",
                 now=self.NOW)
 
+    def test_em_dash_after_token_noun_preserves_launchpad(self):
+        plan = parse_question(
+            "what are the odds for testpad tokens—today?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "testpad")
+
+    def test_comma_before_volume_filter_is_sentence_punctuation(self):
+        plan = parse_question(
+            "what are the odds for pools with mcap under $100k, 24h volume above $10k?",
+            now=self.NOW)
+        self.assertEqual(len(plan["metric_filters"]), 2)
+
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
             "which launchpad has the lowest dead@24h for tokens with mcap at most $100k?",

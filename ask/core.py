@@ -135,7 +135,7 @@ def _utcnow(now=None):
 
 def _normalize(question):
     q = " ".join(str(question or "").strip().split())
-    q = (q.replace("’", "'").replace("–", "-").replace("—", "-")
+    q = (q.replace("’", "'").replace("–", " - ").replace("—", " - ")
          .replace("‑", "-"))
     return q
 
@@ -383,7 +383,7 @@ def _parse_metric_filters(q):
     month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
     date_commas = [m.span() for m in re.finditer(
         rf"\b(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?,\s+\d{{4}}\b", q)]
-    for comma in re.finditer(r"\d,\s+\d", q):
+    for comma in re.finditer(r"\d,\s+\d{3,}(?:[kmb])?\b", q):
         if not any(start <= comma.start() and comma.end() <= end
                    for start, end in date_commas):
             raise UnsupportedQuestion("thousands separators must not be followed by spaces")
