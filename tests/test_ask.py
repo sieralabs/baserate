@@ -229,6 +229,13 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["metric_filters"][0]["metric"], "volume")
         self.assertEqual(plan["metric_filters"][0]["column"], "vol_h24_usd")
 
+    def test_after_launch_outcome_window_is_not_a_birth_filter(self):
+        plan = parse_question(
+            "what is the 2x rate within 24 hours after launch for pump.fun pools?",
+            now=self.NOW)
+        self.assertEqual(plan["outcome"], "reached_2x_24h")
+        self.assertIsNone(plan["time"])
+
     def test_metric_and_birth_windows_do_not_change_multiple_horizon(self):
         for question in (
                 "what is the 2x rate for pools with 24h volume above $10k?",

@@ -391,7 +391,9 @@ def _parse_time_filter(q, now):
 
 def _reject_unsupported_time_constraint(q, time_filter):
     """Fail closed when the words clearly constrain birth time unsupportedly."""
-    if re.search(r"\b(?:before|after|since|until)\b", q):
+    for m in re.finditer(r"\b(?:before|after|since|until)\b", q):
+        if m.group(0) == "after" and q[m.start():].startswith("after launch"):
+            continue
         raise UnsupportedQuestion(
             "birth-time filters support yesterday, today, last N hours/days, or an exact date")
     if time_filter:
