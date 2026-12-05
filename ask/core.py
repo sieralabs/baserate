@@ -140,13 +140,17 @@ def _normalize(question):
 
     def en_dash(match):
         left, right = match.group(1), match.group(2)
-        if (left.lower() in {"token", "tokens", "pool", "pools", "coin", "coins"} or
+        if (left.lower() in {"tokens", "pools", "coins"} or
                 right.lower() in {"today", "yesterday"}):
             return f"{left} - {right}"
         return f"{left}-{right}"
 
-    q = re.sub(r"\b([a-z][a-z0-9_.]*)–([a-z][a-z0-9_.]*)\b",
-               en_dash, q, flags=re.IGNORECASE)
+    while True:
+        folded = re.sub(r"\b([a-z][a-z0-9_.]*)–([a-z][a-z0-9_.]*)\b",
+                        en_dash, q, flags=re.IGNORECASE)
+        if folded == q:
+            break
+        q = folded
     q = (q.replace("–", " - ").replace("—", " - ")
          .replace("‑", "-"))
     return q
@@ -433,6 +437,11 @@ def _parse_metric_filters(q):
     if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|>|<|=)\s*\$?\s*\d", q):
         raise UnsupportedQuestion("metric comparisons use words such as above, below, at most, or at least")
     if re.search(r"\bbetween\s*\$?\s*\d", q):
+        raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
+    amount = r"\d[\d,]*(?:\.\d+)?\s*[kmb]?"
+    if re.search(
+            rf"(?:\$\s*{amount}|{amount}\s*[kmb])\s*[-–—]\s*\$?\s*\d",
+            q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
     equality = re.compile(
         r"\b(exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*"

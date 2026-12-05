@@ -445,6 +445,19 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["launchpad"], "testpad")
         self.assertEqual(plan["time"]["label"], "born today (UTC)")
 
+    def test_en_dash_compound_launchpads_stay_joined(self):
+        for question, launchpad in (
+                ("what are the odds for meteora–damm–v2 pools?", "meteora-damm-v2"),
+                ("what are the odds for a token–mill pool?", "token-mill")):
+            plan = parse_question(question, now=self.NOW)
+            self.assertEqual(plan["launchpad"], launchpad, question)
+
+    def test_dashed_metric_ranges_fail_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for pools with mcap under $100k–$1m?",
+                now=self.NOW)
+
     def test_raydium_launchlab_is_not_collapsed_to_raydium(self):
         plan = parse_question(
             "what are the odds for raydium launchlab pools?",
