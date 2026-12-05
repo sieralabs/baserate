@@ -105,44 +105,50 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
     if bad:
         print(f"{bad} malformed records skipped in {ndjson_path}")
     ensure_schema(con)
-    ub_cutoff = to_ts(unbiased_from)
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    candles, meta, stale_addresses = [], [], []
-    for rec in recs:
-        addr = rec["address"]
-        created = rec["created_at"]
-        unbiased = 1 if to_ts(created) >= ub_cutoff else 0
-        cl = features.parse_candles(rec["candles"])
-        prior = con.execute(
-            "SELECT created_at, obs_end, candle_count FROM pool_cohort WHERE address=?",
-            (addr,)).fetchone()
-        prior_candles = con.execute(
-            "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
-            "WHERE pool_address=? ORDER BY ts", (addr,)).fetchall()
-        if (prior is None or prior[0] != created or prior[1] != obs_end or
-                prior[2] != len(cl) or prior_candles != [tuple(c) for c in cl]):
-            stale_addresses.append((addr,))
-        meta.append((addr, rec.get("dex") or "unknown", created, unbiased,
-                     os.path.basename(ndjson_path), obs_end,
-                     len(cl), now))
-        for c in cl:
-            candles.append((addr,) + tuple(c))
-    with con:
-        con.executemany("DELETE FROM pool_features WHERE address=?", stale_addresses)
-        con.executemany("DELETE FROM pool_outcomes WHERE address=?", stale_addresses)
-        con.executemany("""INSERT INTO pool_cohort(address, dex, created_at,
-            unbiased, ohlcv_file, obs_end, candle_count, imported_at)
-            VALUES(?,?,?,?,?,?,?,?)
-            ON CONFLICT(address) DO UPDATE SET dex=excluded.dex,
-              created_at=excluded.created_at, unbiased=excluded.unbiased,
-              ohlcv_file=excluded.ohlcv_file,
-              obs_end=CASE WHEN excluded.obs_end > pool_cohort.obs_end
-                    THEN excluded.obs_end ELSE pool_cohort.obs_end END,
-              candle_count=excluded.candle_count""",
-            meta)
-        con.executemany("""INSERT OR REPLACE INTO ohlcv_candles
-            (pool_address, ts, open, high, low, close, volume)
-            VALUES(?,?,?,?,?,?,?)""", candles)
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        ub_cutoff = to_ts(unbiased_from)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        candles, meta, stale_addresses = [], [], []
+        for rec in recs:
+            addr = rec["address"]
+            created = rec["created_at"]
+            unbiased = 1 if to_ts(created) >= ub_cutoff else 0
+            cl = features.parse_candles(rec["candles"])
+            prior = con.execute(
+                "SELECT created_at, obs_end, candle_count FROM pool_cohort WHERE address=?",
+                (addr,)).fetchone()
+            prior_candles = con.execute(
+                "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
+                "WHERE pool_address=? ORDER BY ts", (addr,)).fetchall()
+            if (prior is None or prior[0] != created or obs_end > prior[1] or
+                    prior[2] != len(cl) or
+                    prior_candles != [tuple(c) for c in cl]):
+                stale_addresses.append((addr,))
+            meta.append((addr, rec.get("dex") or "unknown", created, unbiased,
+                         os.path.basename(ndjson_path), obs_end,
+                         len(cl), now))
+            for c in cl:
+                candles.append((addr,) + tuple(c))
+        with con:
+            con.executemany("DELETE FROM pool_features WHERE address=?", stale_addresses)
+            con.executemany("DELETE FROM pool_outcomes WHERE address=?", stale_addresses)
+            con.executemany("""INSERT INTO pool_cohort(address, dex, created_at,
+                unbiased, ohlcv_file, obs_end, candle_count, imported_at)
+                VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(address) DO UPDATE SET dex=excluded.dex,
+                  created_at=excluded.created_at, unbiased=excluded.unbiased,
+                  ohlcv_file=excluded.ohlcv_file,
+                  obs_end=CASE WHEN excluded.obs_end > pool_cohort.obs_end
+                        THEN excluded.obs_end ELSE pool_cohort.obs_end END,
+                  candle_count=excluded.candle_count""",
+                meta)
+            con.executemany("""INSERT OR REPLACE INTO ohlcv_candles
+                (pool_address, ts, open, high, low, close, volume)
+                VALUES(?,?,?,?,?,?,?)""", candles)
+    except Exception:
+        con.rollback()
+        raise
     n_unb = sum(1 for m in meta if m[3])
     print(f"imported {len(meta)} pools ({n_unb} unbiased), "
           f"{len(candles)} candles from {ndjson_path}")

@@ -315,6 +315,12 @@ class TestAskParser(unittest.TestCase):
         self.assertEqual(plan["outcome"], "dead_48h")
         self.assertEqual(plan["time"]["kind"], "rolling")
 
+
+    def test_solana_cohort_descriptor_is_allowed(self):
+        plan = parse_question("how many solana tokens launched yesterday?", now=self.NOW)
+        self.assertIsNone(plan["launchpad"])
+        self.assertEqual(plan["time"]["kind"], "date")
+
     def test_user_launchpad_yesterday_example_parses(self):
         plan = parse_question(
             "what are the odds for pump.fun tokens launched yesterday?",
@@ -517,7 +523,11 @@ class TestAskParser(unittest.TestCase):
             import_ndjson(con, ndjson, iso(BIRTH + 151 * HOUR))
             self.assertEqual(con.execute(
                 "SELECT COUNT(*) FROM pool_features").fetchone()[0], 0)
-            self.assertEqual(con.execute(
+            build_missing(con)
+            import_ndjson(con, ndjson, iso(BIRTH + 150 * HOUR))
+            self.assertGreater(con.execute(
+                "SELECT COUNT(*) FROM pool_features").fetchone()[0], 0)
+            self.assertGreater(con.execute(
                 "SELECT COUNT(*) FROM pool_outcomes").fetchone()[0], 0)
             con.close()
 

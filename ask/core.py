@@ -775,7 +775,7 @@ _RESIDUE_WORDS = {
     "which", "launchpad", "launchpads", "dex", "dexes", "platform", "platforms",
     "compare", "lowest", "highest", "best", "worst", "smallest", "largest",
     "confidence", "interval", "ci", "percent", "usd",
-    "all", "any", "some", "new", "live", "old",
+    "all", "any", "some", "new", "live", "old", "solana",
 } | set(MONTHS)
 
 
