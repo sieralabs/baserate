@@ -135,7 +135,7 @@ def _utcnow(now=None):
 
 def _normalize(question):
     q = " ".join(str(question or "").strip().split())
-    q = (q.replace("’", "'").replace("–", " - ").replace("—", " - ")
+    q = (q.replace("’", "'").replace("–", "-").replace("—", " - ")
          .replace("‑", "-"))
     return q
 
@@ -287,15 +287,15 @@ def _parse_launchpad(q):
     m = re.search(
         rf"\b(?:for|on)\s+({name}-launched-on)\s+"
         rf"\d{{4}}-\d{{2}}-\d{{2}}\s+"
-        r"(?<![a-z0-9-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9-])", q)
+        r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])", q)
     if not m:
         m = re.search(
             rf"\b(?:for|on)\s+({name})\s+"
-            r"(?<![a-z0-9-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9-])", q)
+            r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])", q)
     if not m:
         m = re.search(
             r"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{0,40})\s+"
-            r"(?<![a-z0-9-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9-])", q)
+            r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])", q)
     if not m:
         return None, None
     normalized = _normalize_launchpad_name(m.group(1))
@@ -311,11 +311,11 @@ def _normalize_launchpad_name(raw):
         if raw.endswith(suffix):
             raw = raw[:-len(suffix)]
             break
-    for prefix in ("the ", "a ", "new ", "live "):
+    for prefix in ("the ", "a ", "an ", "all ", "any ", "some ", "new ", "live "):
         if raw.startswith(prefix):
             raw = raw[len(prefix):]
     if (not raw or re.fullmatch(r"\d+x", raw) or
-            raw in {"tokens", "pools", "the", "a", "an", "solana", "meme", "memecoin", "new", "live",
+            raw in {"tokens", "pools", "the", "a", "an", "all", "any", "some", "solana", "meme", "memecoin", "new", "live",
                     "dead", "death", "die", "died", "mortality", "reach",
                     "reached", "hit"}):
         return None
@@ -327,28 +327,48 @@ def _normalize_launchpad_name(raw):
 
 
 def _launchpad_candidates(text):
-    """All distinct launchpad names explicitly attached to token nouns."""
-    candidates = set()
+    """Distinct launchpad mention regions explicitly attached to token nouns."""
+    mentions = []
     for alias in LAUNCHPAD_ALIASES:
-        if re.search(
-                rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])",
-                text):
-            candidates.add(LAUNCHPAD_ALIASES[alias])
-    noun = r"(?<![a-z0-9-])(?:tokens|token|pools|pool|coins|coin)"
+        alias_pattern = re.compile(
+            rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])")
+        for match in alias_pattern.finditer(text):
+            mentions.append((match.start(), match.end(), LAUNCHPAD_ALIASES[alias], True))
+    noun = r"(?<![a-z0-9_-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9_-])"
     word = r"(?!for\b|on\b|and\b|with\b|born\b)[a-z0-9][a-z0-9_.-]*"
     name = rf"{word}(?: {word}){{0,5}}?"
     explicit = re.compile(
-        rf"\b(?:for|on)\s+({name})\s+{noun}(?![a-z0-9-])")
+        rf"\b(?:for|on)\s+({name})\s+{noun}")
     counted = re.compile(
-        rf"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{{0,40}})\s+{noun}(?![a-z0-9-])")
+        rf"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{{0,40}})\s+{noun}")
     conjoined = re.compile(
-        rf"\band\s+({name})\s+{noun}(?![a-z0-9-])")
+        rf"\band\s+({name})\s+{noun}")
+    shared_noun = re.compile(
+        rf"\b({name})\s+and\s+({name})\s+{noun}")
+    for match in shared_noun.finditer(text):
+        for group in (1, 2):
+            normalized = _normalize_launchpad_name(match.group(group))
+            if normalized:
+                mentions.append((match.start(group), match.end(group), normalized, False))
     for pattern in (explicit, counted, conjoined):
         for match in pattern.finditer(text):
             normalized = _normalize_launchpad_name(match.group(1))
             if normalized:
-                candidates.add(normalized)
-    return candidates
+                mentions.append((match.start(1), match.end(1), normalized, False))
+    mentions.sort(key=lambda item: (item[0], item[1]))
+    regions = []
+    for start, end, name, is_alias in mentions:
+        if regions and start < regions[-1][1]:
+            region = regions[-1]
+            region[1] = max(region[1], end)
+            region[2].append((name, is_alias))
+        else:
+            regions.append([start, end, [(name, is_alias)]])
+    canonical = set()
+    for _, _, names in regions:
+        aliased = [name for name, is_alias in names if is_alias]
+        canonical.add(aliased[0] if aliased else names[0][0])
+    return canonical
 
 
 def _amount(number, suffix):
@@ -417,7 +437,7 @@ def _parse_metric_filters(q):
         rf"\$?\s*{number}\s*(?:usd\s*)?{duration}({metric_alt})\b")
     reverse = re.compile(
         rf"\b{duration}({metric_alt})\s*(?:is\s*)?(under|below|less than|at most|no more than|over|above|greater than|more than|at least)\s*"
-        rf"\$?\s*{number}(?:\s*usd)?(?=\s|$|[^\w,]|,(?!\d))")
+        rf"\$?\s*{number}(?:\s*usd)?(?=\s|$|[?).!;:]|,(?!\d))")
     for regex, reverse_order in ((forward, False), (reverse, True)):
         for m in regex.finditer(q):
             if reverse_order:

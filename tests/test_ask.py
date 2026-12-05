@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.join(ROOT, "web"))
 import calendar
 import features                              # noqa: E402
 from ask import UnsupportedQuestion, answer_question, parse_question  # noqa: E402
-from builder import SCHEMA as COHORT_SCHEMA, build_missing  # noqa: E402
+from builder import SCHEMA as COHORT_SCHEMA, build_missing, import_ndjson  # noqa: E402
 from registry import SCHEMA as REGISTRY_SCHEMA  # noqa: E402
 import service as web_service               # noqa: E402
 
@@ -336,6 +336,27 @@ class TestAskParser(unittest.TestCase):
             with self.assertRaises(UnsupportedQuestion, msg=question):
                 parse_question(question, now=self.NOW)
 
+    def test_reimport_invalidates_stale_feature_and_outcome_rows(self):
+        with tempfile.TemporaryDirectory() as td:
+            registry = os.path.join(td, "registry.db")
+            ndjson = os.path.join(td, "pools.ndjson")
+            candles = hourly(BIRTH, 100)
+            record = {"address": "refresh-pool", "dex": "pump-fun",
+                      "created_at": iso(BIRTH), "candles": candles}
+            with open(ndjson, "w") as f:
+                f.write(json.dumps(record) + "\n")
+            con = sqlite3.connect(registry)
+            import_ndjson(con, ndjson, iso(BIRTH + 150 * HOUR))
+            build_missing(con)
+            self.assertGreater(con.execute(
+                "SELECT COUNT(*) FROM pool_outcomes").fetchone()[0], 0)
+            import_ndjson(con, ndjson, iso(BIRTH + 151 * HOUR))
+            self.assertEqual(con.execute(
+                "SELECT COUNT(*) FROM pool_features").fetchone()[0], 0)
+            self.assertEqual(con.execute(
+                "SELECT COUNT(*) FROM pool_outcomes").fetchone()[0], 0)
+            con.close()
+
     def test_max_calendar_date_fails_closed(self):
         with self.assertRaises(UnsupportedQuestion):
             parse_question("what are the odds for tokens on 9999-12-31?", now=self.NOW)
@@ -406,6 +427,38 @@ class TestAskParser(unittest.TestCase):
             "what are the odds for testpad tokens—today?",
             now=self.NOW)
         self.assertEqual(plan["launchpad"], "testpad")
+
+    def test_en_dash_inside_names_and_dates_is_a_hyphen(self):
+        plan = parse_question(
+            "what are the odds for raydium–launchlab tokens on 2026–11–24?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "raydium-launchlab")
+        self.assertEqual(plan["time"]["start"], "2026-11-24T00:00:00Z")
+
+    def test_underscore_launchpad_does_not_use_token_as_pool_noun(self):
+        plan = parse_question(
+            "what are the odds for a token_mill pool?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "token-mill")
+
+    def test_articles_and_quantifiers_do_not_duplicate_aliases(self):
+        for question, launchpad in (
+                ("what are the odds for an orca pool?", "orca"),
+                ("what are the odds for all pump.fun tokens?", "pump-fun")):
+            plan = parse_question(question, now=self.NOW)
+            self.assertEqual(plan["launchpad"], launchpad, question)
+
+    def test_shared_noun_custom_launchpad_conjunction_fails_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for testpad and otherpad tokens?",
+                now=self.NOW)
+
+    def test_arithmetic_amounts_fail_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for pools with price below $1/2?",
+                now=self.NOW)
 
     def test_comma_before_volume_filter_is_sentence_punctuation(self):
         plan = parse_question(

@@ -119,6 +119,9 @@ def import_ndjson(con, ndjson_path: str, obs_end: str,
         for c in cl:
             candles.append((addr,) + tuple(c))
     with con:
+        addresses = [(m[0],) for m in meta]
+        con.executemany("DELETE FROM pool_features WHERE address=?", addresses)
+        con.executemany("DELETE FROM pool_outcomes WHERE address=?", addresses)
         con.executemany("""INSERT INTO pool_cohort(address, dex, created_at,
             unbiased, ohlcv_file, obs_end, candle_count, imported_at)
             VALUES(?,?,?,?,?,?,?,?)
