@@ -205,6 +205,13 @@ class TestAskParser(unittest.TestCase):
                 now=self.NOW)
             self.assertEqual(plan["outcome"], outcome)
             self.assertEqual(plan["metric_filters"], [])
+        plan = parse_question("what is the death rate at exactly 1 week for pump.fun pools?",
+                              now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_7d")
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what is the death rate at exactly 24 hours for pools with mcap exactly $100k?",
+                now=self.NOW)
 
     def test_one_week_is_the_supported_seven_day_death_outcome(self):
         plan = parse_question("what is the death rate at 1 week for pump.fun pools?",

@@ -272,10 +272,12 @@ def _parse_metric_filters(q):
         raise UnsupportedQuestion("metric comparisons use words such as above, below, at most, or at least")
     if re.search(r"\bbetween\s*\$?\s*\d", q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
-    exact_timing = re.search(r"\bexactly\s+\d+\s*(?:h|hours?|d|days?)\b", q)
-    if (not exact_timing and
-            re.search(r"\b(?:exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*\d", q)):
-        raise UnsupportedQuestion("metric filters support only lower and upper bounds")
+    equality = re.compile(
+        r"\b(?:exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*"
+        r"\d[\d,]*(?:\.\d+)?\s*(?:[kmb]\s*)?(h|hours?|d|days?|weeks?|months?)?\b")
+    for m in equality.finditer(q):
+        if not m.group(1):
+            raise UnsupportedQuestion("metric filters support only lower and upper bounds")
     for m in re.finditer(r"\b(\d+)\s*(h|hours?|d|days?)\s+volume\b", q):
         hours = int(m.group(1)) * (24 if m.group(2).startswith("d") else 1)
         if hours != 24:
