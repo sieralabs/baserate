@@ -310,8 +310,12 @@ def _parse_metric_filters(q):
             raise UnsupportedQuestion("outcome and metric filters need exact supported bounds")
         if not m.group(2):
             raise UnsupportedQuestion("metric filters support only lower and upper bounds")
-    for m in re.finditer(r"\b(\d+)\s*(h|hours?|d|days?)\s+volume\b", q):
-        hours = int(m.group(1)) * (24 if m.group(2).startswith("d") else 1)
+    for m in re.finditer(r"\b(\d+)\s*(h|hours?|d|days?|weeks?|months?)\s+volume\b", q):
+        unit = m.group(2)
+        if unit.startswith(("w", "m")):
+            hours = -1
+        else:
+            hours = int(m.group(1)) * (24 if unit.startswith("d") else 1)
         if hours != 24:
             raise UnsupportedQuestion("only birth 24h volume is available as a metric filter")
     metric_alt = "|".join(re.escape(k) for k in sorted(METRICS, key=len, reverse=True))
