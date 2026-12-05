@@ -283,9 +283,15 @@ def _parse_launchpad(q):
             rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])", q)
         if match:
             return LAUNCHPAD_ALIASES[alias], match.span()
+    name = r"[a-z0-9][a-z0-9_.-]*(?: [a-z0-9][a-z0-9_.-]*){0,5}"
     m = re.search(
-        r"\b(?:for|on)\s+([a-z0-9][a-z0-9_. -]{1,40}?)\s+"
+        rf"\b(?:for|on)\s+({name}-launched-on)\s+"
+        rf"\d{{4}}-\d{{2}}-\d{{2}}\s+"
         r"(?:tokens|token|pools|pool|coins|coin)\b", q)
+    if not m:
+        m = re.search(
+            rf"\b(?:for|on)\s+({name})\s+"
+            r"(?:tokens|token|pools|pool|coins|coin)\b", q)
     if not m:
         m = re.search(
             r"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{0,40})\s+"
@@ -329,12 +335,15 @@ def _launchpad_candidates(text):
                 text):
             candidates.add(LAUNCHPAD_ALIASES[alias])
     noun = r"(?:tokens|token|pools|pool|coins|coin)"
-    name = r"[a-z0-9][a-z0-9_.-]*(?: [a-z0-9][a-z0-9_.-]*){0,5}"
+    word = r"(?!for\b|on\b|and\b|with\b|born\b)[a-z0-9][a-z0-9_.-]*"
+    name = rf"{word}(?: {word}){{0,5}}"
     explicit = re.compile(
         rf"\b(?:for|on)\s+({name})\s+{noun}\b")
     counted = re.compile(
         rf"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{{0,40}})\s+{noun}\b")
-    for pattern in (explicit, counted):
+    conjoined = re.compile(
+        rf"\band\s+({name})\s+{noun}\b")
+    for pattern in (explicit, counted, conjoined):
         for match in pattern.finditer(text):
             normalized = _normalize_launchpad_name(match.group(1))
             if normalized:
@@ -365,8 +374,10 @@ def _parse_metric_filters(q):
         raise UnsupportedQuestion("trading-history constraints are not stored as metric filters")
     if re.search(r"\b\d\s*(?:sol|solana|eth|btc|usdc|usdt)\b", q):
         raise UnsupportedQuestion("metric filters are USD-denominated; token-currency prices are not stored")
-    if re.search(r"\b\d[\d,]*(?:\.\d+)?\s*%", q):
+    if re.search(r"\b\d[\d,]*(?:\.\d+)?\s*%(?!\s*(?:confidence|ci)\b)", q):
         raise UnsupportedQuestion("percentage and ratio metric constraints are not stored as dollar fields")
+    if re.search(r"\b\d+,\s+\d", q):
+        raise UnsupportedQuestion("thousands separators must not be followed by spaces")
     if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|>|<|=)\s*\$?\s*\d", q):
         raise UnsupportedQuestion("metric comparisons use words such as above, below, at most, or at least")
     if re.search(r"\bbetween\s*\$?\s*\d", q):

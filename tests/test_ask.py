@@ -340,6 +340,32 @@ class TestAskParser(unittest.TestCase):
         with self.assertRaises(UnsupportedQuestion):
             parse_question("what are the odds for tokens on 9999-12-31?", now=self.NOW)
 
+    def test_date_before_launchpad_is_not_a_second_launchpad(self):
+        plan = parse_question(
+            "what are the odds for tokens born on 2026-11-24 for pump.fun tokens?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "pump-fun")
+        self.assertEqual(plan["time"]["kind"], "date")
+
+    def test_custom_launched_on_date_preserves_time_filter(self):
+        plan = parse_question(
+            "what are the odds for stonkfun-launched-on 2026-11-24 tokens?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "stonkfun")
+        self.assertEqual(plan["time"]["start"], "2026-11-24T00:00:00Z")
+
+    def test_spaced_thousands_separator_fails_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for pools with mcap under $100, 000?",
+                now=self.NOW)
+
+    def test_confidence_interval_wording_is_not_a_metric_threshold(self):
+        plan = parse_question(
+            "what is the dead@24h rate with a 95% confidence interval?",
+            now=self.NOW)
+        self.assertEqual(plan["outcome"], "dead_24h")
+
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
             "which launchpad has the lowest dead@24h for tokens with mcap at most $100k?",
