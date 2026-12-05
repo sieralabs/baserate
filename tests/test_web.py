@@ -795,6 +795,14 @@ class TestAPI(unittest.TestCase):
         self.assertEqual(status, 302)
         self.assertEqual(headers["location"], f"/?pool={pool}")
 
+    def test_blink_share_mint_lookup_is_rate_limited(self):
+        mint = addr("BmkMint", 0)
+        with mock.patch.object(server.Handler.book, "allow",
+                               return_value=False):
+            status, _headers, body = self.get(f"/blink/{mint}")
+        self.assertEqual(status, 429)
+        self.assertEqual(json.loads(body)["error"], "rate_limited")
+
     def test_blink_metadata_accepts_a_mint_input(self):
         status, headers, body = self.get("/api/blink")
         d = json.loads(body)

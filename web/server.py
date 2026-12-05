@@ -305,7 +305,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/actions.json":
                 self._json(200, blink.actions_json(), extra=blink.ACTION_HEADERS)
             elif path == "/blink" or path.startswith("/blink/"):
-                self._blink_share(path, parse_qs(query))
+                if not self.book.allow(self.client()):
+                    self._error(429, "rate_limited",
+                                f"slow down: {BUCKET_PER_MIN} requests a minute")
+                else:
+                    self._blink_share(path, parse_qs(query))
             elif not path.startswith("/api/"):
                 self._static(path)
             elif not self.book.allow(self.client()):
