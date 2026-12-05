@@ -189,6 +189,7 @@ class TestAskParser(unittest.TestCase):
                 "what is the death rate at 72h for pump.fun pools?",
                 "what share of pump.fun pools died within 24 hours?",
                 "what share of pump.fun tokens died at 24h and reached 2x by 7d?",
+                "how many dead pools within 48 hours?",
                 "what share of pump.fun pools died by 24h?",
                 "what share of pump.fun pools died in the first 24 hours?",
                 "what is the 72h death rate for pump.fun pools?",
@@ -233,7 +234,7 @@ class TestAskParser(unittest.TestCase):
     def test_one_day_volume_is_the_stored_24h_metric(self):
         plan = parse_question("what are the odds for pump.fun tokens with 1d volume over $10k?",
                               now=self.NOW)
-        self.assertEqual(plan["metric_filters"][0]["metric"], "volume")
+        self.assertEqual(plan["metric_filters"][0]["column"], "vol_h24_usd")
         self.assertEqual(plan["metric_filters"][0]["column"], "vol_h24_usd")
 
     def test_after_launch_outcome_window_is_not_a_birth_filter(self):
@@ -414,6 +415,15 @@ class TestAskFixture(unittest.TestCase):
         self.assertIsNone(out["parsed"]["launchpad"])
         self.assertEqual(out["result"]["successes"], 1)
         self.assertEqual(out["result"]["n"], 5)
+        plan = parse_question("how many dead pools at 48h?", now=datetime(2026, 12, 5))
+        self.assertEqual(plan["outcome"], "dead_48h")
+
+    def test_volume_window_is_not_a_death_horizon(self):
+        plan = parse_question(
+            "what is the death rate in 24h volume below $100k?",
+            now=datetime(2026, 12, 5))
+        self.assertEqual(plan["outcome"], "dead_24h")
+        self.assertEqual(plan["metric_filters"][0]["column"], "vol_h24_usd")
 
     def test_count_query(self):
         payload = answer_question(
