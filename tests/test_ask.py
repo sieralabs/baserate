@@ -304,6 +304,7 @@ class TestAskParser(unittest.TestCase):
                 "what are the odds for pump.fun tokens launched on 2026-12?",
                 "what are the odds for tokens launched after launchpad migration?",
                 "what is the 2x rate 48 hours after launch for pump.fun pools?",
+                "what is the death rate at approximately 48 hours for pump.fun pools?",
                 "what is the 2x rate at 48h volume below $100k?",
                 "what are the odds for pump.fun tokens launched last week?",
                 "what are the odds for pump.fun tokens launched 2 days ago?",

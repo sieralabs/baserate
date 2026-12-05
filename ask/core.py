@@ -280,10 +280,12 @@ def _parse_metric_filters(q):
     if re.search(r"\bbetween\s*\$?\s*\d", q):
         raise UnsupportedQuestion("range filters are not supported; ask one bound at a time")
     equality = re.compile(
-        r"\b(?:exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*"
+        r"\b(exactly|equal(?:s|\s+to)?|around|approximately)\s*\$?\s*"
         r"\d[\d,]*(?:\.\d+)?\s*(?:[kmb]\s*)?(h|hours?|d|days?|weeks?|months?)?\b")
     for m in equality.finditer(q):
-        if not m.group(1):
+        if m.group(1) in ("around", "approximately"):
+            raise UnsupportedQuestion("outcome and metric filters need exact supported bounds")
+        if not m.group(2):
             raise UnsupportedQuestion("metric filters support only lower and upper bounds")
     for m in re.finditer(r"\b(\d+)\s*(h|hours?|d|days?)\s+volume\b", q):
         hours = int(m.group(1)) * (24 if m.group(2).startswith("d") else 1)
