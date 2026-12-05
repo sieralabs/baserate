@@ -1,0 +1,822 @@
+{
+ "graded_at": "2026-12-05T00:00:24Z",
+ "grades": [
+  {
+   "address": "EDJdCNijPJwEL28mHWQteNDoRC1RfZG1iqB5XezW9bp7",
+   "age_hours_at_issue": 76.08,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "meteora-damm-v2",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.0
+   }
+  },
+  {
+   "address": "5W6CGq7jiewkQke8wjH6iL5ZSFCmJ6ycUxkCbrUSMhVt",
+   "age_hours_at_issue": 9.59,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "H7YSSMLeyUjHQ77TArFt9RDksMMRDo9MwcsrvQPA7hTU",
+   "age_hours_at_issue": 18.78,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "9FQtFpHUzz3jqr6fRax3zkLUmBPcwM3C3fFSCheFxKyA",
+   "age_hours_at_issue": 19.6,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "2SMJZiayW7Lcg8EhGXLPoZNsxX54FecPoc372647bwnD",
+   "age_hours_at_issue": 19.64,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "DwMEKFyroWyYX2TKkYarhU41dBLecwDPFt4x1KuDGmS9",
+   "age_hours_at_issue": 7.67,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "Cq2xtf6UZSHjfa5R8PVFJvntDPJEwdThzmKEXipBDmHM",
+   "age_hours_at_issue": 15.19,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "7ZvhpTSAqw1RQtRHJhtxJE41ZnXGED8S1DUUP65keNny",
+   "age_hours_at_issue": 12.65,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "DbvQ1Nvoxp2bZQkTfP7d2MSwGj93gk6ShQEwqNd4HtSD",
+   "age_hours_at_issue": 25.52,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.9333
+   }
+  },
+  {
+   "address": "4jBym4wk5qTxefYhA1v9TJQhhjQbmi4k5LNDdvHyjg7E",
+   "age_hours_at_issue": 14.52,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "SsPrS5ABTnJzLj2yLZdu7NmiPUWEM8y3BkLqXxovB5g",
+   "age_hours_at_issue": 2.62,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.3333
+   }
+  },
+  {
+   "address": "EaN1K7AkgJc5UeZ5HFifgJeLLY2sVasnieRc3gBRxYB1",
+   "age_hours_at_issue": 14.81,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "6UaT1M6G7eQWMu3j25WPEfNwHMoPVYraUy3y5GnhujDq",
+   "age_hours_at_issue": 18.69,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "eysTx4th1aCK8RKUAVna467tZvZCAZyWgik66LAVb7u",
+   "age_hours_at_issue": 21.09,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "CWH8XgzpC7knaGbSKATGxgbMWkNQ5cNeSH8GLw2JjVzc",
+   "age_hours_at_issue": 9.36,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "J65ijcjzFeXgvhTC1HVsCbHQtHurjBPvmaYrPdCT7Kh9",
+   "age_hours_at_issue": 16.88,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "4sXzFXvW776jFfU8ajPGZJCNa98A2ZDnGk99gYo2L4U3",
+   "age_hours_at_issue": 6.51,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "CUNdrgXiAL4vNEgL1Mi9bviaHs3kioxuczBpS8gVJXeC",
+   "age_hours_at_issue": 2.64,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.3333
+   }
+  },
+  {
+   "address": "FQMNxeGToYtfjTZWh1kpVDXXad9ARFGCVNz6zWdD66hB",
+   "age_hours_at_issue": 8.91,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "2uXsNqPc6UcHg6V5q6EuDwKqWr49H31NX2ASxxwEhE1N",
+   "age_hours_at_issue": 3.39,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.3333
+   }
+  },
+  {
+   "address": "36qAbrxfSQMkqPWWhCY6VXhZ6qpjvyevJCRQciAb2EcS",
+   "age_hours_at_issue": 20.61,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "6er2nYrr3tgEwYELd5wcEoxt184ow3MyAK5J3kqG69F4",
+   "age_hours_at_issue": 15.45,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "2Ugyd8QDJpAX2eJryQJzqDoK8YbgwAxATYkvrP1JmrYk",
+   "age_hours_at_issue": 4.23,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.3333
+   }
+  },
+  {
+   "address": "6wg9CxNFboLRcjyvxQnqwDToim2Jdnqv4BhSfnVruk2j",
+   "age_hours_at_issue": 18.76,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "HNqtHvJKrhMgAtCVEqi7TcMhUkGxzkYsbJbod7sD9XW5",
+   "age_hours_at_issue": 23.12,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "EbB5FRUDWN5QewD9WpEtUr6RVnjbwvNLU6UWUEbFXVLd",
+   "age_hours_at_issue": 19.17,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "H1JHFQFz79CJ4uW1fbfNW1nBF1Po734TRHkAuX4yYhiP",
+   "age_hours_at_issue": 11.76,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "93L5MBRQsurjoj3uhia9MTJXtExoxCXniaYsaaFVCkQV",
+   "age_hours_at_issue": 10.9,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "2GZAWvuxywCuo8jq1qoxb4M9CfS4X234spTs92K1A5Xe",
+   "age_hours_at_issue": 20.97,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "Gqerr5y8bBSJ3TEiSoWVMSqyBa4BDyoTbFR4tsBox4ws",
+   "age_hours_at_issue": 2.81,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.3333
+   }
+  },
+  {
+   "address": "D5A3X1dcLXymos4mvxPk1VjybgESeLXzw3akb7ERhzFo",
+   "age_hours_at_issue": 11.18,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "5QneB7sB1KLuq5C8skiPaioJTK929NX1PnqinvE1LGg3",
+   "age_hours_at_issue": 25.18,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.9333
+   }
+  },
+  {
+   "address": "4FkvS9CcbCPp8odrbM4EfYcPWybpHNWYSw6GCXUZTaB8",
+   "age_hours_at_issue": 16.1,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "5mGBS5MbiXkdodXUG5L1GK4gWW8gjYURFfHRnwrbfWzk",
+   "age_hours_at_issue": 12.72,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "D2zHBw8yWXvkQZ4LNudm9CwsWdcMbwdiv5D8xyjFUebu",
+   "age_hours_at_issue": 20.97,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "CEV48EaiT8UcisJLz8BLPu9QGwEFfopEygF5McS8VKfe",
+   "age_hours_at_issue": 20.48,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "AGywesWxDEVb5gagxut9Xg6ut7UYLVEwrSNsK8XLDPMr",
+   "age_hours_at_issue": 14.31,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "5A28FnrvbwxsXaCHuYzLRdPF4y9fNUdgDZm5joyLDKAY",
+   "age_hours_at_issue": 14.31,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "9no4eh2niuRbsfvCwWXKS3A11sB5663DVbyGa9PMibZt",
+   "age_hours_at_issue": 10.66,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "99Mvfn6g6prssYFobmpAdV8hDKuYXKJu6SFsay2bMF5t",
+   "age_hours_at_issue": 14.24,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "35ewL4PvEwwfByPH7YZCcfbsDqD9Qaky5wRo1sF9GLQR",
+   "age_hours_at_issue": 23.16,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "2sBELpEhKcZ9sDJGcvizF1ij47GaJ1JRfbuYCS1qjUTo",
+   "age_hours_at_issue": 2.14,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 0
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.3333
+   }
+  },
+  {
+   "address": "63JQ4Udk6AsfiWVcGBFphfGAkoRxkBQorWpG8o7Zba4",
+   "age_hours_at_issue": 22.53,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "BjYe9rutnsDdH5Ls1dG3noYbZRcgm7hYfRPzXaU9sngh",
+   "age_hours_at_issue": 23.18,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "5YAo7Fthqm5heAnPbgu5k2YiWxfh2kwgwMpJdQ66kDjw",
+   "age_hours_at_issue": 16.75,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "GPEwCZ6PHzKWZ68uyYYed5xGdDBbkxD8pAMwp9PLWuKR",
+   "age_hours_at_issue": 17.1,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "2Bt917ri8tszTbYqdhVCQVLN9y9FQN259EBoBoh3H3Qi",
+   "age_hours_at_issue": 16.27,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "FynF2GxJgyB4gbGUXU8gz87CU3hX85cimkYzSLQY9hwH",
+   "age_hours_at_issue": 5.37,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.3333
+   }
+  },
+  {
+   "address": "994dEv1hqy4zLD7WD5CwaoujHZSv1cgLRLf3YshHrmqg",
+   "age_hours_at_issue": 7.23,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  },
+  {
+   "address": "G4ePmLEMWxj2YxWPSyNVG5BLBXuCxhqHnMvVVp4dkbcD",
+   "age_hours_at_issue": 19.85,
+   "graded": {
+    "dead_next24h": {
+     "observable": 1,
+     "value": 1
+    }
+   },
+   "launchpad": "pumpswap",
+   "predicted": {
+    "estimate_source": "cohort_same_launchpad",
+    "odds": null,
+    "p_dead_next24h": 0.125
+   }
+  }
+ ],
+ "n_failed": 0,
+ "n_graded": 50,
+ "n_predictions": 50,
+ "outcomes": [
+  "dead_next24h"
+ ],
+ "pass": "24h",
+ "run_id": 2,
+ "run_issued_at": "2026-12-03T20:51:50Z",
+ "run_sha256": "a02cb26904471558dc3b0243312980c6f28790fba633b4a25df67e82871005b2",
+ "run_signature": "4E4VrFtT8AbTHionTDyRTS58ond8j3PgYTwz871qDQ15cEEjr8qjBz8L1x2DEnfGCPBSei5AafMPJRWxx5U6AK2q",
+ "summary": {
+  "dead_next24h": {
+   "actual_rate": 0.9,
+   "n": 50
+  }
+ }
+}
