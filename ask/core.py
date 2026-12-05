@@ -287,15 +287,15 @@ def _parse_launchpad(q):
     m = re.search(
         rf"\b(?:for|on)\s+({name}-launched-on)\s+"
         rf"\d{{4}}-\d{{2}}-\d{{2}}\s+"
-        r"(?:tokens|token|pools|pool|coins|coin)\b", q)
+        r"(?<![a-z0-9-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9-])", q)
     if not m:
         m = re.search(
             rf"\b(?:for|on)\s+({name})\s+"
-            r"(?:tokens|token|pools|pool|coins|coin)\b", q)
+            r"(?<![a-z0-9-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9-])", q)
     if not m:
         m = re.search(
             r"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{0,40})\s+"
-            r"(?:tokens|token|pools|pool|coins|coin)\b", q)
+            r"(?<![a-z0-9-])(?:tokens|token|pools|pool|coins|coin)(?![a-z0-9-])", q)
     if not m:
         return None, None
     normalized = _normalize_launchpad_name(m.group(1))
@@ -334,15 +334,15 @@ def _launchpad_candidates(text):
                 rf"(?<![a-z0-9-]){re.escape(alias)}(?:-launched(?:-on|-by)?)?(?![a-z0-9-])",
                 text):
             candidates.add(LAUNCHPAD_ALIASES[alias])
-    noun = r"(?:tokens|token|pools|pool|coins|coin)"
+    noun = r"(?<![a-z0-9-])(?:tokens|token|pools|pool|coins|coin)"
     word = r"(?!for\b|on\b|and\b|with\b|born\b)[a-z0-9][a-z0-9_.-]*"
     name = rf"{word}(?: {word}){{0,5}}?"
     explicit = re.compile(
-        rf"\b(?:for|on)\s+({name})\s+{noun}\b")
+        rf"\b(?:for|on)\s+({name})\s+{noun}(?![a-z0-9-])")
     counted = re.compile(
-        rf"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{{0,40}})\s+{noun}\b")
+        rf"\bhow\s+many\s+([a-z0-9][a-z0-9_.-]{{0,40}})\s+{noun}(?![a-z0-9-])")
     conjoined = re.compile(
-        rf"\band\s+({name})\s+{noun}\b")
+        rf"\band\s+({name})\s+{noun}(?![a-z0-9-])")
     for pattern in (explicit, counted, conjoined):
         for match in pattern.finditer(text):
             normalized = _normalize_launchpad_name(match.group(1))
@@ -380,8 +380,13 @@ def _parse_metric_filters(q):
         raise UnsupportedQuestion("rate answers include a fixed 95% confidence interval")
     if re.search(r"\b\d[\d,]*(?:\.\d+)?\s*%(?!\s*(?:confidence|ci)\b)", q):
         raise UnsupportedQuestion("percentage and ratio metric constraints are not stored as dollar fields")
-    if re.search(r"\b\d{1,3},\s+\d{3}\b", q):
-        raise UnsupportedQuestion("thousands separators must not be followed by spaces")
+    month_names = "|".join(sorted(MONTHS, key=len, reverse=True))
+    date_commas = [m.span() for m in re.finditer(
+        rf"\b(?:{month_names})\s+\d{{1,2}}(?:st|nd|rd|th)?,\s+\d{{4}}\b", q)]
+    for comma in re.finditer(r"\d,\s+\d", q):
+        if not any(start <= comma.start() and comma.end() <= end
+                   for start, end in date_commas):
+            raise UnsupportedQuestion("thousands separators must not be followed by spaces")
     if re.search(r"\b[a-z][a-z0-9 -]{0,30}\s*(?:>=|<=|>|<|=)\s*\$?\s*\d", q):
         raise UnsupportedQuestion("metric comparisons use words such as above, below, at most, or at least")
     if re.search(r"\bbetween\s*\$?\s*\d", q):

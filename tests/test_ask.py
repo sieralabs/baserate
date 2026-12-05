@@ -389,6 +389,18 @@ class TestAskParser(unittest.TestCase):
             now=self.NOW)
         self.assertEqual(plan["launchpad"], "stonkfun")
 
+    def test_hyphenated_launchpad_does_not_use_token_as_pool_noun(self):
+        plan = parse_question(
+            "what are the odds for a token-mill pool?",
+            now=self.NOW)
+        self.assertEqual(plan["launchpad"], "token-mill")
+
+    def test_suffixed_spaced_thousands_separator_fails_closed(self):
+        with self.assertRaises(UnsupportedQuestion):
+            parse_question(
+                "what are the odds for pools with mcap under $1, 000k?",
+                now=self.NOW)
+
     def test_metric_operator_words_do_not_reverse_comparison(self):
         plan = parse_question(
             "which launchpad has the lowest dead@24h for tokens with mcap at most $100k?",
