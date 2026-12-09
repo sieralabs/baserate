@@ -72,11 +72,14 @@ EOF
   esac
 done
 
-# 1. systemd service (run from the repo root on the droplet)
+# 1. systemd service (run from the repo root on the droplet). restart, not
+#    start: a rerun of this block must replace an already-running process,
+#    or an edited unit file (for example a changed bind address) would
+#    never take effect — start is a no-op on an active unit.
 cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service
 systemctl daemon-reload
 systemctl enable baserate-web.service
-systemctl start baserate-web.service
+systemctl restart baserate-web.service
 
 # 2. the managed process must own the port: wait for the listener (the
 #    warm-up binds only after the engine and featured cards are built),
@@ -90,7 +93,10 @@ systemctl show -p MainPID --value baserate-web.service
 # 2. firewall: allow the Coolify proxy network to reach port 3000
 ufw allow in from 172.18.0.0/16 to any port 3000 proto tcp
 
-# 3. Traefik dynamic route (picked up automatically, no proxy restart)
+# 3. Traefik dynamic route (picked up automatically, no proxy restart).
+#    The validation needs PyYAML (apt install python3-yaml, or
+#    pip install pyyaml); without it, skip the check and watch the proxy
+#    logs: Traefik reports an invalid route file when it picks it up.
 cp deploy/baserate.yaml /data/coolify/proxy/dynamic/baserate.yaml
 python3 -c "import yaml; yaml.safe_load(open('/data/coolify/proxy/dynamic/baserate.yaml'))"
 ```
