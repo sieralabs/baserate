@@ -35,13 +35,14 @@ as it holds `127.0.0.1:3000`, the unit's bind retries and the loopback checks
 below keep passing against the old process, which Traefik cannot reach.
 
 ```bash
-# 0. cutover: stop every web/server.py process the unit does not own.
-#    On a fresh install no unit exists yet, so every match is hand-started.
-#    Match the script, not the port flag: a hand-started
-#    `python3 web/server.py` listens on port 3000 by default.
+# 0. cutover: if a process other than the unit's own holds port 3000, stop
+#    it — a hand-started instance there blocks the unit's bind. Only the
+#    port's actual listener is signalled: unrelated web/server.py
+#    processes on other ports (e.g. a test instance) are left alone.
 unit_pid=$(systemctl show -p MainPID --value baserate-web.service \
            2>/dev/null || echo 0)
-for pid in $(pgrep -f 'web/server\.py' || true); do
+for pid in $(ss -tlnpH 'sport = :3000' \
+             | sed -n 's/.*pid=\([0-9]\+\).*/\1/p'); do
   [ "$pid" != "$unit_pid" ] && kill "$pid"
 done
 
