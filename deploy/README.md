@@ -46,7 +46,10 @@ unit_pid=$(systemctl show -p MainPID --value baserate-web.service \
 for pid in $(ss -tlnpH 'sport = :3000' \
              | sed -n 's/.*pid=\([0-9]\+\).*/\1/p'); do
   [ "$pid" = "$unit_pid" ] && continue
-  script=$(tr '\0' ' ' < "/proc/$pid/cmdline" | cut -d' ' -f2)
+  # the script argument: interpreter options like -u come and go, and
+  # the resolved-path check below is what actually decides
+  script=$(tr '\0' '\n' < "/proc/$pid/cmdline" \
+           | sed -n '/web\/server\.py$/{p;q}')
   case "$script" in
     /*) full=$script ;;
     *)  full=$(readlink -f "/proc/$pid/cwd/$script" 2>/dev/null) ;;
