@@ -46,10 +46,21 @@ unit_pid=$(systemctl show -p MainPID --value baserate-web.service \
 for pid in $(ss -tlnpH 'sport = :3000' \
              | sed -n 's/.*pid=\([0-9]\+\).*/\1/p'); do
   [ "$pid" = "$unit_pid" ] && continue
-  # the script argument: interpreter options like -u come and go, and
-  # the resolved-path check below is what actually decides
-  script=$(tr '\0' '\n' < "/proc/$pid/cmdline" \
-           | sed -n '/web\/server\.py$/{p;q}')
+  # the script the interpreter runs: the first argv after the
+  # interpreter, skipping valueless options (-u, -B, ...). An
+  # interpreter flag that takes a value (-c, -m, -W, -X) means this is
+  # not a plain script run: it stays a conflict for the operator rather
+  # than risking a signal to a process that merely mentions the path.
+  script=
+  while IFS= read -r a; do
+    case "$a" in
+      -c|-m|-W|-X) script=; break ;;
+      -*) ;;
+      *) script=$a; break ;;
+    esac
+  done <<EOF
+$(tr '\0' '\n' < "/proc/$pid/cmdline" | tail -n +2)
+EOF
   case "$script" in
     /*) full=$script ;;
     *)  full=$(readlink -f "/proc/$pid/cwd/$script" 2>/dev/null) ;;
