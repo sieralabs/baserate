@@ -30,12 +30,22 @@ server with `--host 0.0.0.0 --port 3000 --trust-proxy`:
 
 ## Install
 
+If the server was started by hand (nohup), stop that process first — as long
+as it holds `127.0.0.1:3000`, the unit's bind retries and the loopback checks
+below keep passing against the old process, which Traefik cannot reach.
+
 ```bash
+# 0. cutover from a hand-started instance
+pkill -f "web/server.py.*--port 3000" || true
 # 1. systemd service (run from the repo root on the droplet)
 cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service
 systemctl daemon-reload
 systemctl enable baserate-web.service
 systemctl start baserate-web.service
+# the managed process must own the port: the pid in ss output belongs to
+# the unit's MainPID, not to a leftover hand-started process
+ss -tlnp | grep :3000
+systemctl show -p MainPID --value baserate-web.service
 
 # 2. firewall: allow the Coolify proxy network to reach port 3000
 ufw allow in from 172.18.0.0/16 to any port 3000 proto tcp

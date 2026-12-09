@@ -17,6 +17,7 @@ Run:  python3 tests/test_web.py
 
 import calendar
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -1175,12 +1176,24 @@ class TestAPI(unittest.TestCase):
             server.Handler.book, server.Handler.trust_proxy = old_book, old_trust
 
     def test_cloudflare_hop_matches_published_ranges(self):
-        inside = ["173.245.48.1", "104.16.1.1", "162.158.1.1", "172.64.1.1",
-                  "2400:cb00::1", "2606:4700::1", "2405:b500::1",
-                  "2405:8100::1", "2a06:98c0::1"]
+        # Cloudflare's published list (https://www.cloudflare.com/ips/):
+        # every range must be present, so removing one fails here.
+        published = [
+            "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22",
+            "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+            "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22",
+            "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+            "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+            "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
+            "240f:c000::/32", "2405:b500::/32", "2405:8100::/32",
+            "2a06:98c0::/29", "2c0f:f248::/32",
+        ]
+        self.assertEqual(sorted(str(n) for n in server.CLOUDFLARE_NETS),
+                         sorted(published))
+        for net in published:
+            addr = ipaddress.ip_network(net).network_address + 1
+            self.assertTrue(server._cloudflare_hop(str(addr)), net)
         outside = ["203.0.113.1", "10.0.0.1", "not-an-ip", "", "104.15.1.1"]
-        for addr in inside:
-            self.assertTrue(server._cloudflare_hop(addr), addr)
         for addr in outside:
             self.assertFalse(server._cloudflare_hop(addr), addr)
 
