@@ -21,6 +21,7 @@ See docs/web.md for the payload and the caching rules.
 import argparse
 import gzip
 import io
+import ipaddress
 import json
 import math
 import mimetypes
@@ -45,6 +46,28 @@ BUCKET_PER_MIN = 60
 RETRY_AFTER = {429: "60", 503: "60"}
 BLINK_BODY_LIMIT = 16384
 HOST_RE = re.compile(r"^[A-Za-z0-9.:\[\]-]+$")
+
+# Cloudflare's published ranges (https://www.cloudflare.com/ips/). When the
+# hop the proxy appended is one of these, the request came through
+# Cloudflare and CF-Connecting-IP names the visitor the edge saw.
+CLOUDFLARE_NETS = tuple(ipaddress.ip_network(n) for n in (
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22",
+    "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+    "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22",
+    "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
+    "240f:c000::/32", "2c0f:f248::/32", "2a06:98c0::/29",
+))
+
+
+def _cloudflare_hop(addr):
+    """True when addr is one of Cloudflare's published addresses."""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return any(ip in net for net in CLOUDFLARE_NETS)
 
 
 class RateBook:
@@ -125,13 +148,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def client(self):
         """The caller's address: the socket peer, or with --trust-proxy
-        the address the proxy appended to X-Forwarded-For."""
+        the address the proxy appended to X-Forwarded-For. Behind
+        Cloudflare that appended hop is the shared edge address, not the
+        visitor; then CF-Connecting-IP (set by the edge the visitor hit,
+        and only honored when that edge is the appended hop) names it."""
         if self.trust_proxy:
             # every header line, in order: a proxy may add its own line
             # after the one the client sent, and only its hop is trusted
             lines = self.headers.get_all("X-Forwarded-For") or []
             last = lines[-1].rsplit(",", 1)[-1].strip() if lines else ""
             if last:
+                if _cloudflare_hop(last):
+                    cf = (self.headers.get("CF-Connecting-IP") or "").strip()
+                    if cf:
+                        return cf
                 return last
         return self.client_address[0]
 

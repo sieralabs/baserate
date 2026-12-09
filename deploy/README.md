@@ -49,19 +49,29 @@ DNS is the existing `*.sieralabs.com` wildcard — no DNS change is needed.
 
 ## Verify
 
+The server binds its port only after the engine and featured cards are
+built (~25 s on the droplet), so wait for readiness instead of curling
+immediately:
+
 ```bash
 systemctl is-active baserate-web.service        # active
+for i in $(seq 1 20); do
+  curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 3
+done
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/   # 200
 curl -s http://127.0.0.1:3000/api/health          # ok:true, registry_pools
 curl -s -o /dev/null -w '%{http_code}\n' https://baserate.sieralabs.com/  # 200
 curl -s -o /dev/null -w '%{http_code}\n' http://baserate.sieralabs.com/    # 301
 ```
 
-Kill-test (restart resilience):
+Kill-test (automatic recovery — `systemctl stop` suppresses `Restart=always`,
+so crash the main process instead and let systemd replace it):
 
 ```bash
-systemctl stop baserate-web.service
-ss -tlnp | grep :3000                            # empty: the port is down
-systemctl start baserate-web.service
+kill -9 $(systemctl show -p MainPID --value baserate-web.service)
+systemctl is-active baserate-web.service        # active again (restarting->active)
+for i in $(seq 1 20); do
+  curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 3
+done
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/   # 200 again
 ```
