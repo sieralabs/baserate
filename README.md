@@ -1,259 +1,276 @@
-# Base Rate
+<div align="center">
 
-Calibrated survival odds for any Solana token at its current age.
+<h1>Base Rate</h1>
 
-> This token is 9 hours old on PumpSwap. Of the 500 pools most like it at 9
-> hours old, 71% were dead 7 days later (95% CI 67 to 75%), 4% reached 2x.
+<p><strong>Empirical survival oracle for Solana tokens — calibrated <code>dead@24h</code> and <code>dead@7d</code> odds at the exact age you meet a pool.</strong></p>
 
-N and the confidence interval are always shown. Odds are hidden when the
-cohort has fewer than 300 comparable pools.
+<p>
+  <a href="https://baserate.sieralabs.com"><img src="https://img.shields.io/badge/Live_App-baserate.sieralabs.com-5eead4?style=for-the-badge" alt="Live App" /></a>
+  <a href="https://baserate.sieralabs.com/dashboard"><img src="https://img.shields.io/badge/Console-Solflare_%2B_USDC_Billing-9945FF?style=for-the-badge" alt="Developer Console" /></a>
+  <a href="https://t.me/baserate_solana_bot"><img src="https://img.shields.io/badge/Telegram-@baserate__solana__bot-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram Bot" /></a>
+</p>
 
-## Why this exists
+<p>
+  <a href="https://www.coingecko.com/en/api"><img src="https://img.shields.io/badge/Data-CoinGecko_Pro_API-8DC63F?style=flat-square&logo=coingecko&logoColor=white" alt="CoinGecko Pro API" /></a>
+  <a href="https://solana.com"><img src="https://img.shields.io/badge/Solana-Mainnet_USDC_%2B_Devnet_Memo-9945FF?style=flat-square&logo=solana&logoColor=white" alt="Solana" /></a>
+  <a href="#verify--tests"><img src="https://img.shields.io/badge/Core_Tests-262%2F262_Passing-10b981?style=flat-square" alt="Tests Passing" /></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12_(Stdlib_%2B_PyNaCl)-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License: MIT" /></a>
+</p>
 
-Most screeners and dashboards only show tokens that still trade. CoinGecko's
-pool screener lists every new Solana pool for its first 7 days, then drops the
-pools that stopped trading. Any survival study that samples pools *after*
-day 7 therefore over-represents survivors — it measures the living, not the
-cohort. Base Rate fixes this by recording every Solana pool **at birth** and
-following each one by address, so dead pools count in the base rates.
+<p>
+  <a href="#why-base-rate">Why Base Rate</a> ·
+  <a href="#how-coingecko-api-is-used">How CoinGecko API is used</a> ·
+  <a href="#how-solana-is-used">How Solana is used</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#business-model--api-tiers">API &amp; Pricing</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#setup-from-zero">Setup from Zero</a>
+</p>
+
+</div>
+
+---
+
+> *"This token is 6h 41m old on `pump-fun`. Of the **500** same-launchpad pools closest to its age and closed-candle readings, **33%** were dead 24 hours later (95% Wilson CI `29%–37%`, `N = 500`), and **92%** were dead 7 days later."*
+
+Built by **SIERA Labs** for the **Superteam × CoinGecko Trading Track**, **Base Rate** pairs continuous CoinGecko on-chain birth capture with Solana Actions/Blinks, cryptographic Solflare SIWS authentication, Mainnet USDC metered API billing, and pre-registered Solana Devnet Memo audit proofs.
+
+| Benchmark & Dataset Metric | Live Verified Value | Scope & Source |
+| :--- | :--- | :--- |
+| **Birth Registry** | `616,600+` Solana pools recorded at birth | Continuous 5-min CoinGecko capture (`capture/capture_daemon.py` → `registry.db`) |
+| **Survivorship-Free Cohort** | `48,038` labelled pools with full 15m OHLCV | Closed-candle lookback without survivorship pruning |
+| **Held-Out Brier Score** | `0.07363` vs `0.08211` baseline (**`+10.3%` skill**) | `1,483` unseen out-of-sample test births ([`docs/heldout-24h.json`](docs/heldout-24h.json)) |
+| **Calibration Accuracy** | `< 3 pts` error across every bin with `N ≥ 100` | Explicit `N < 300` censorship avoids thin-sample false confidence |
+| **Deterministic Execution** | Zero-lookahead 15m candles + Wilson 95% CIs | Public JSON endpoints, NL-SQL explorer, Blinks, Telegram bot & SDK billing |
+
+---
+
+## Live Surfaces
+
+| Surface | URL | Purpose |
+| :--- | :--- | :--- |
+| **Live Pool Scorer & Ask SQL** | [baserate.sieralabs.com](https://baserate.sieralabs.com) | Three.js risk observatory, live pool scorer, life curves, median paths & cohort SQL explorer |
+| **Developer Console (`/dashboard`)** | [baserate.sieralabs.com/dashboard](https://baserate.sieralabs.com/dashboard) | Solflare Ed25519 SIWS login, Free Sandbox keys, 14-day Pro Trial & Mainnet USDC checkout |
+| **Solana Actions / Blinks** | [baserate.sieralabs.com/actions.json](https://baserate.sieralabs.com/actions.json) | Token-mint odds preview (`GET/POST /api/blink`) for Blink-compatible Solana clients |
+| **Live Health & Proof Telemetry** | [baserate.sieralabs.com/api/health](https://baserate.sieralabs.com/api/health) | Real-time registry SQLite row counts + out-of-sample held-out Brier stats |
+| **Telegram Bot** | [@baserate_solana_bot](https://t.me/baserate_solana_bot) | Instant mobile lookup for any Solana token mint or pool address |
+
+---
+
+## Why Base Rate
+
+- **The Trader & Agent Problem:** Most on-chain screeners only retain actively trading tokens after day 7, creating structural survivorship bias. When a trading bot or retail trader buys a 3-hour-old meme pool, they have no statistically grounded base rate for whether comparable launches survived the next 24 hours—or whether they are entering the worst-decaying decile of that launchpad.
+- **Age-Normalized Lookalike Oracle:** Rather than guessing tomorrow's price, Base Rate compares every pool strictly against **up to 500 nearest historical pools on the exact same launchpad** measured at the **exact same age** from **already-closed 15-minute candles** (zero future leakage) across six features: cumulative volume, 1h volume, 6h volume, first-trade price multiple, drawdown from peak, and active trading hours.
+- **Honest Scientific Guardrails:** Every output publishes exact sample size `N` and a **Wilson 95% confidence interval**. Whenever fewer than **300** comparable pools have observed outcomes, or closed candles do not yet cover a specific outcome horizon (`24h`, `7d`, etc.), that horizon's odds stay hidden (`insufficient_data`) while covered shorter horizons can still publish.
+
+---
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%">
+      <a href="docs/screenshots/01-hero-benchmark.png"><img src="docs/screenshots/01-hero-benchmark.png" alt="Base Rate Hero and Held-Out Benchmark" /></a>
+      <br /><sub><strong>1. Live Observatory &amp; Out-of-Sample Proof</strong> — Live registry scale (<code>/api/health</code>), held-out <code>+10.3%</code> Brier skill, and CoinGecko × Solana ecosystem attribution.</sub>
+    </td>
+    <td width="50%">
+      <a href="docs/screenshots/02-live-pool-scorer.png"><img src="docs/screenshots/02-live-pool-scorer.png" alt="Live Pool Scorer and Cohort Survival Curves" /></a>
+      <br /><sub><strong>2. Live Pool Scorer &amp; Cohort Exit Check</strong> — Real-time <code>dead@24h</code> odds, 95% Wilson CIs, six point-in-time feature readings, and interactive launchpad survival curves.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <a href="docs/screenshots/03-pricing-and-blinks.png"><img src="docs/screenshots/03-pricing-and-blinks.png" alt="API Pricing Tiers and Business Model" /></a>
+      <br /><sub><strong>3. SaaS Pricing &amp; Business Model</strong> — Clear self-serve entry from Free Sandbox (<code>0 USDC</code>) and 14-day Pro Trial (<code>0 USDC</code>) to Pro (<code>10 USDC</code>) and Institutional Feed (<code>50 USDC</code>).</sub>
+    </td>
+    <td width="50%">
+      <a href="docs/screenshots/04-developer-console.png"><img src="docs/screenshots/04-developer-console.png" alt="Solflare Developer Console and Mainnet USDC Checkout" /></a>
+      <br /><sub><strong>4. Solflare SIWS Auth &amp; Mainnet USDC Console</strong> — Passwordless Ed25519 wallet login, 1-click 14-day trial activation, SPL Mainnet USDC settlement, and SQLite per-key usage metering.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## How CoinGecko API is used
+
+CoinGecko Pro On-chain API and GeckoTerminal are the core market-discovery and candle infrastructure behind Base Rate. Rather than replacing screeners, Base Rate turns CoinGecko's real-time Solana pool and OHLCV streams into an unbiased, age-normalized pre-trade risk oracle:
+
+| Pipeline Stage | CoinGecko Endpoint | Purpose & Module |
+| :--- | :--- | :--- |
+| **1. Continuous Birth Discovery** | `GET /api/v3/onchain/pools/megafilter` (`networks=solana`, 5m creation windows) | Captures every new Solana DEX pool within minutes of creation, before attrition biases the sample ([`capture/sweep_e2b.py`](capture/sweep_e2b.py), [`capture/capture_daemon.py`](capture/capture_daemon.py)). |
+| **2. Batched Birth & Live Metadata** | `GET /api/v3/onchain/networks/solana/pools/multi/{csv}` (up to 50 pools/call) | Enriches pool creation timestamps, DEX/launchpad IDs, FDV, reserves, and 24h volume; refreshes all 6 featured pools in one batched call every 15 minutes ([`capture/cgapi.py`](capture/cgapi.py), [`web/live.py`](web/live.py)). |
+| **3. Explicit Closed-Candle OHLCV** | `GET /api/v3/onchain/networks/solana/pools/{address}/ohlcv/minute?aggregate=15&limit=1000&include_empty_intervals=true` | Pulls 10.4 days of 15-minute buckets per pool with explicit zero-volume intervals so inactive hours are never skipped ([`ohlcv/pull_ohlcv.py`](ohlcv/pull_ohlcv.py), [`web/live.py`](web/live.py)). |
+| **4. Quota & Spend Protection** | 2-minute on-disk cache + UTC daily budget cap | Keeps CoinGecko spend strictly bounded via `--max-calls-per-day` with graceful cache fallback when limits are hit ([`web/live.py`](web/live.py)). |
+
+---
+
+## How Solana is used
+
+Solana serves four native production roles across settlement, distribution, authentication, and cryptographic auditability:
+
+1. **Solflare SIWS Auth & Mainnet-Beta USDC Billing ([`web/keys.py`](web/keys.py), [`web/static/dashboard.js`](web/static/dashboard.js)):**
+   - **Ed25519 Authentication:** Developers sign a cryptographic nonce challenge in **Solflare** (`POST /api/auth/challenge` → `POST /api/auth/verify`), verified server-side via `PyNaCl` (`VerifyKey`) without passwords, emails, or gas fees.
+   - **On-Chain SPL USDC Settlement:** Upgrading to **Pro (`10 USDC`)** or **Enterprise (`50 USDC`)** builds a browser-signed Solana Mainnet-Beta transaction (`TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA` + `CreateAssociatedTokenAccountIdempotent` + `TransferChecked` + `Memo`) for **Mainnet USDC (`EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`)** paid directly to treasury [`283KaftTNJVVi1SX8JzGhK61L6e5AiUGXvdzte4mafsK`](https://solscan.io/account/283KaftTNJVVi1SX8JzGhK61L6e5AiUGXvdzte4mafsK).
+   - **Server-Side Verification & RPC Relay:** Helius Mainnet RPC calls stay server-side behind `/api/solana/context` and `/api/solana/send` (no private RPC keys exposed to browsers), and `/api/billing/confirm` verifies transaction signer, net treasury USDC credit delta, and single-use replay protection before issuing the API key.
+
+2. **Native Solana Actions / Blinks ([`web/blink.py`](web/blink.py), [`/actions.json`](https://baserate.sieralabs.com/actions.json)):**
+   - Any Solana Action client resolving `/api/blink` can pass a token mint and immediately display `dead@24h`, `reached_2x@7d`, and `24h` exit survival context inline before a user signs a swap.
+
+3. **Tamper-Evident Solana Devnet Memo Audit Trail ([`forward/memo.py`](forward/memo.py), [`forward/logger.py`](forward/logger.py), [`proof/registry_proof.py`](proof/registry_proof.py)):**
+   - **Forward Calibration Commitments:** Every 6 hours, Base Rate scores ~500 pools, writes the prediction JSON to [`docs/forward/runs/`](docs/forward/runs/), and anchors its `SHA-256` hash to the Solana Devnet Memo program *before* future outcomes occur.
+   - **Daily Birth-Registry Proofs:** Compressed daily pool snapshots in [`proofs/registry/`](proofs/registry/index.json) carry deterministic `SHA-256` digests and verifiable Devnet signatures (e.g., [`4g54uge433...SKAJZPt`](https://explorer.solana.com/tx/4g54uge433LkrxCwrn9DBKFVoSsxkG5LAEcCrqL5EANyRuPTQdWZa2XB5w4uzF1ieuJfFQHEaEq28MNGXSkAJZPt?cluster=devnet) for `319,893` pools and [`3RLzSKea6Y...KKhR`](https://explorer.solana.com/tx/3RLzSKea6YSX4SWfj25c3g77k2rvswDbAyu3Gx5HdcuE5FCeY73pcTLcho3jBnyLB1kWKShmVZqT2MPF1AeKKKhR?cluster=devnet) for `48,035` Dec 4 births).
+
+4. **Infrastructure & Sponsors:**
+   - **Superteam × CoinGecko Trading Track:** Designed end-to-end as real pre-trade Solana infrastructure bridging CoinGecko market data and on-chain execution.
+   - **Helius RPC:** Low-latency Mainnet-Beta blockhash/balance context & confirmed tx verification (`web/keys.py`), plus Devnet Memo submission.
+   - **Solflare Wallet:** First-class Sign-In With Solana and SPL Mainnet USDC checkout (`web/static/dashboard.js`).
+   - **E2B Cloud Sandboxes:** Sandboxed historical 7-day birth-registry backfill (`capture/sweep_e2b.py`, `capture/sweep_driver.py`).
+
+---
+
+## Business Model & API Tiers
+
+Public web cards and Blinks serve as an open distribution wedge; trading bots, copy-trading terminals, DEX frontends, and quant teams pay directly via Solflare Mainnet USDC:
+
+| Tier | Price | Daily Quota | Rate Limit | Activation Method |
+| :--- | :--- | :--- | :--- | :--- |
+| **Explorer Sandbox (`free`)** | `0 USDC` | `500 req/day` | `60 RPM` | Self-serve via Solflare SIWS (up to 3 active keys/wallet) |
+| **Pro 14-Day Trial (`pro_trial`)** | `0 USDC` (14d) | `50,000 req/day` | `300 RPM` | 1× wallet-gated instant trial via Solflare |
+| **Pro Agent API (`pro`)** | `10 USDC` | `50,000 req/day` | `300 RPM` | Instant Mainnet USDC transfer verified on-chain |
+| **Institutional Feed (`enterprise`)** | `50 USDC` | `500,000 req/day` | `1,200 RPM` | Instant Mainnet USDC transfer + high-volume cohort access |
+
+### Metered & Public REST Endpoints
+
+```bash
+# Public health & live SQLite/proof counts
+curl -sS "https://baserate.sieralabs.com/api/health"
+
+# Score any Solana DEX pool (with optional API key metering headers)
+curl -sS -H "X-API-Key: br_live_YOUR_KEY" \
+  "https://baserate.sieralabs.com/api/score?address=3W7gugHENhZdMQZNXreqceS1aSZrcyxT4wfkcLqhqJG5m"
+
+# Deterministic Natural-Language -> Read-Only SQL Cohort Query
+curl -sS -H "X-API-Key: br_live_YOUR_KEY" \
+  "https://baserate.sieralabs.com/api/ask?q=compare%20launchpads%20by%20worst%20dead%407d"
+```
+
+---
 
 ## Architecture
 
-```
-capture/                     birth registry (every Solana pool, recorded at birth)
-  sweep_e2b.py               one-off 7-day backfill sweep; runs inside an E2B
-                             sandbox, 5-minute creation windows, oldest first
-  sweep_driver.py            drives the sandbox, pulls window batches into SQLite
-  capture_daemon.py          persistent capture: every 5 minutes, sweeps the
-                             window that just closed (runs under systemd);
-                             stores the full megafilter row (raw_megafilter)
-                             and enriches every new pool's birth snapshot
-                             from pools/multi (launchpad graduation details,
-                             fees, locked liquidity, net buy volume)
-  registry.py                SQLite schema + import helpers
-ohlcv/
-  pull_ohlcv.py              15-minute OHLCV for registry pools (one
-                             CoinGecko call per pool, aggregate=15,
-                             limit=1000, include_empty_intervals=true:
-                             10.4 days of coverage, zero-volume buckets
-                             recorded explicitly)
-features/
-  features.py                point-in-time features and outcomes from candle
-                             data (15-minute or hourly) - no look-ahead, only
-                             complete buckets
-  builder.py                 imports the labelled cohort into the registry DB
-                             and builds the feature grid + outcome labels
-engine/
-  lookalike.py               lookalike engine v1: cohort odds from the 500
-                             nearest labelled pools in the same launchpad
-ask/
-  core.py                    deterministic plain-English cohort questions:
-                             fixed-rule parsing, read-only parameterized SQL,
-                             grounded aggregate answers with N and Wilson CIs
-odds/
-  v0_odds.py                 v0 odds: launchpad-by-age base rates with Wilson
-                             95% intervals, from the labelled cohort
-  heldout_24h.py             24-hour held-out calibration table (fit on births
-                             of 27-28 Nov, test on 29 Nov births)
-forward/
-  logger.py                  every 6 hours: select ~500 pools by quota
-                             (top 50 by volume, per launchpad x age band,
-                             100 random registry pools), score all four
-                             odds with the lookalike engine, grade previous
-                             runs, write the prediction JSON, commit its
-                             SHA-256 to the Solana devnet Memo program,
-                             publish the run JSON to docs/forward/
-  grader.py                  grades past runs at +25h (dead_next24h) and
-                             +7d+1h (all four odds) with candles - a
-                             429-graded "not found" would be ambiguous
-  memo.py                    devnet Memo sender (solders, public devnet RPC)
-web/
-  server.py                  the product card and its JSON API: stdlib HTTP
-                             server for /api/score, /api/featured,
-                             /api/health, the Solana blink and the static card
-  blink.py                   Solana Actions glue: actions.json, mint-to-pool
-                             resolution, blink metadata and no-signature
-                             action responses built from the same card
-  service.py                 builds one card: engine odds + path stats +
-                             live CoinGecko candles and pool data
-  pathstats.py               life curve, median price path and exit check
-                             over the launchpad's labelled cohort
-  live.py                    CoinGecko reads (15-minute OHLCV as the forward
-                             logger pulls it, pool data, pools/multi) behind
-                             a 2-minute on-disk cache and a daily call cap
-  static/                    the card: index.html, app.js, app.css,
-                             favicon.svg, fonts
-bot/
-  bot.py                     the Telegram bot (@baserate_solana_bot):
-                             stdlib long polling over the Bot API, every
-                             reply built by the web card's CardService
-  reply.py                   address extraction, mint -> pool resolution,
-                             the odds reply text and the error messages
-  baserate-bot.service       systemd unit to run the bot as a daemon
-proofs/
-  registry_proof.py          pre-register the birth registry on devnet: SHA-256
-                             over address,created_at,dex of every pool born in
-                             scope, one memo per proof, CSV committed so anyone
-                             can recompute the hash (daily timer at 00:15 UTC)
-  engine_proof.py            pre-register the scored engine config (K, features,
-                             distance, age grid, held-out test definition)
-                             before any held-out scoring
-tests/                       unit + cohort tests (synthetic no-look-ahead
-                             checks, stored-vs-raw recomputation, engine
-                             behavior, 100 held-out cohort scores, web card
-                             server, API and path statistics)
-docs/
-  v0-odds.md                 published v0 base rates (real data)
-  lookalike-v1.md            engine v1: features, distance, outcomes, tests
-  heldout-24h.md             24-hour held-out calibration table
-  web.md                     web card: what it shows, how a card is built,
-                             caching, API reference
-  blink.md                   Solana blink: actions.json, metadata, POST action,
-                             mint resolution and hiding rules
+```text
+baserate/
+├── capture/                  # CoinGecko megafilter & pools/multi Solana birth capture + SQLite schema
+├── ohlcv/                    # 15-minute closed-candle CoinGecko OHLCV puller (include_empty_intervals=true)
+├── features/                 # Zero-lookahead point-in-time feature builder (percentile ranks & dead labels)
+├── engine/                   # Lookalike v1 engine (500 nearest Euclidean neighbors on same launchpad & age)
+├── ask/                      # Deterministic NL-to-SQL cohort parser (read-only parameterized SQLite + Wilson CIs)
+├── odds/                     # Out-of-sample held-out calibration evaluator & launchpad base-rate tables
+├── forward/                  # 6h automated forward scorer, +25h/+7d grader & Solana Devnet Memo commitments
+├── proof/ & proofs/          # Verifiable gzipped registry snapshots, SHA-256 index & Devnet tx signatures
+├── bot/                      # Standard-library Telegram bot (@baserate_solana_bot) backed by web/service.py
+├── web/
+│   ├── server.py             # Stdlib HTTP/JSON API server, reverse-proxy rate limiter & CORS/security headers
+│   ├── service.py            # Live card assembly, 30s SQLite/proof stats TTL & feature-cohort cache
+│   ├── keys.py               # SQLite KeyStore: PyNaCl SIWS auth, key hashing, usage metering & USDC verifier
+│   ├── blink.py              # Solana Actions metadata & token-mint resolution (/actions.json, /api/blink)
+│   ├── live.py               # 2-minute cached CoinGecko Pro reads with daily UTC spend budget
+│   ├── pathstats.py          # Cohort survival life curves, median price paths & next-24h exit stats
+│   └── static/               # WebGL Three.js observatory, scorer UI, Solflare /dashboard & self-hosted vendor JS
+└── tests/                    # End-to-end API, NL-SQL, Telegram bot, engine & Playwright responsive browser tests
 ```
 
-Data lives outside the repo: SQLite registry, OHLCV NDJSON, forward-test runs.
-The CoinGecko API key is read from a file and never logged or committed.
+---
 
-## Model
+## Setup from Zero
 
-- **v0** — launchpad-by-age base rates from the labelled cohort
-  (docs/v0-odds.md).
-- **v1** — the lookalike engine: the 500 nearest labelled pools in the
-  same launchpad, scored at the pool's exact age with point-in-time
-  features, cohort odds with N and a Wilson 95% interval
-  (docs/lookalike-v1.md). Odds below N=300 return "insufficient data"
-  instead of a number; horizons that have not fully elapsed are
-  censored, never extrapolated. The forward logger and the calibration
-  table (docs/heldout-24h.md) grade v1 out of sample.
+### 1. Prerequisites & Installation
 
-## Outcomes (definitions)
-
-- **dead at the age-A check**: no trade volume in the 24 hours ending at age
-  A, or price at the check at or below 10% of the maximum price to date
-- **2x by age A**: maximum high up to age A at least 2x the first trade price
-- **censoring**: outcomes are computed only for pools whose outcome window
-  has fully elapsed; the counts of censored pools are reported, never imputed
-
-Every published number carries its N and a Wilson 95% confidence interval.
-If a bin misses or a number is uncertain, the real number is published and
-the band widened.
-
-## Survivorship proof (on devnet, before the evidence disappears)
-
-The registry's integrity is only provable if it is hashed *before*
-CoinGecko's day-7 screener drop erases the pools that died. Two memos on
-the Solana devnet Memo program make that checkable:
-
-- **registry** — `baserate:registry:v1:<first>:<last>:<rows>:<sha256>`:
-  SHA-256 over the committed CSV (`proofs/registry/`, one line per pool
-  `address,created_at,dex`, sorted). The full survivorship-free stratum
-  (births from 27 Nov 2026 18:00 UTC) was committed on 4 Dec 2026, before
-  the first of its births turned 7 days old; every UTC day since is
-  committed at 00:15 UTC by a systemd timer. Verify with
-  `gunzip -c proofs/registry/registry-full.csv.gz | sha256sum` and match
-  it against the memo (see `proofs/registry/index.json` for signatures).
-  The CSVs are committed gzip-compressed because GitHub's push protection
-  false-positives on Solana pool addresses that collide with API-key
-  patterns (base58 addresses can start with AKTP/AKLT/...); the hash is
-  over the uncompressed bytes.
-- **engine** — `baserate:engine:v1:<sha256>`: the scored configuration
-  (K, features, transforms, distance, age grid, held-out test-day
-  definition), committed before any held-out scoring.
-
-## Forward test
-
-Every 6 hours the logger scores ~500 pools selected by quota - the top 50
-by 24h volume, a fixed quota per launchpad x age band (so every launchpad
-is covered at every age, not just the high rollers), and 100 random
-registry pools as a population check - and writes the SHA-256 of the
-prediction JSON to the Solana devnet Memo program *before the outcomes
-exist*. All four odds (dead at 24h, dead at 7d, reached 2x, reached 5x)
-are pre-registered with N and a Wilson 95% interval, hidden below N=300
-on the product card but still graded. Each run is graded at +25 h and
-+7 d + 1 h against the same candle-based definitions, so the calibration
-claim is checkable by anyone with a CoinGecko key and the signatures on
-devnet. Run JSONs and grades are published under docs/forward/.
-
-## Web card
+- **Python `3.10+`** (tested on Python `3.12`)
+- Optional for Devnet backfill sandboxes or Browser tests: `E2B` API key, `Playwright`
 
 ```bash
-python3 web/server.py --port 3000    # then open http://127.0.0.1:3000/
+git clone https://github.com/sieralabs/baserate.git
+cd baserate
+
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+cp .env.example .env
+# Edit `.env` with your CoinGecko Pro key and Solana RPC URLs (`web/server.py`
+# auto-loads `.env` on startup, and systemd loads it via EnvironmentFile).
+set -a && source .env && set +a
 ```
 
-Paste any Solana pool address, or open `?pool=<address>`. A Solana blink is
-also served at `/blink` (action API `/api/blink`): paste a token mint and the
-compatible client shows the same dead@24h and 2x cohort odds as a
-no-signature action. Reference: docs/blink.md. The card shows
-the share of the 500 most similar pools on the same launchpad that were
-dead 24 hours after the same age, with N and the Wilson 95% interval (no
-number below N=300); the six readings the lookalikes were matched on; the
-7-day block, locked until 300 lookalikes have a full week of candles; the
-launchpad's life curve and median price path with a "you are here"
-marker; an exit check for the next 24 hours; a share PNG; and the API call
-behind every number (`GET /api/score?address=<pool>`). Live pools are read
-from CoinGecko through a 2-minute on-disk cache and one `pools/multi` call
-covers the featured pools: a demo costs a handful of calls per pool on top
-of about 700 a day for the background featured refresh, and a daily cap
-plus per-client limits bound the spend (behind a reverse proxy, run it
-with `--trust-proxy`; never without one). Mobile first, standard library only, no build step. Reference:
-docs/web.md.
+### 2. Initialize Sample Registry or Real Data
 
-## Telegram bot
+If you already built or pulled a `registry.db` (or synthetic fixture via the test suite):
 
 ```bash
-python3 bot/bot.py --token-file /root/long-tail/telegram-bot-token
-# or as a daemon: bot/baserate-bot.service
+# Write a local key file from CG_API_KEY inside git-ignored `./data/`, then backfill recent
+# Solana births from CoinGecko (via E2B sandbox, last 168h)
+mkdir -p ./data
+(umask 077 && printf '%s\n' "$CG_API_KEY" > ./data/coingecko-api-key)
+python3 capture/sweep_driver.py --key-file ./data/coingecko-api-key --registry ./data/registry.db --hours 168
+
+# Pull 15-minute OHLCV candles for a UTC day seeded by the sweep above (~48h ago so every birth has
+# 30h+ of observation for 24h@6h outcomes), then build features using the pull completion time
+DAY=$(python3 -c "from datetime import datetime, timezone, timedelta; print((datetime.now(timezone.utc) - timedelta(days=2)).strftime('%Y-%m-%d'))")
+python3 ohlcv/pull_ohlcv.py --day "$DAY" --sample 5000 --registry ./data/registry.db --out ./data/ohlcv --key-file ./data/coingecko-api-key
+OBS_END=$(python3 -c "from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))")
+python3 features/builder.py import --ndjson "./data/ohlcv/day-$DAY.ndjson" --registry ./data/registry.db --obs-end "$OBS_END"
+python3 features/builder.py build --registry ./data/registry.db
 ```
 
-[@baserate_solana_bot](https://t.me/baserate_solana_bot) answers a Solana
-mint (or pool) address with the same card the web product builds: dead
-at 24 hours and 2x cohort odds of the most similar pools on the same
-launchpad, with N and the Wilson 95% interval (hidden below N=300), the
-median path summary and the 24-hour exit check. Standard library only,
-long polling, no webhook; every reply is built by `web/service.py`, so
-the bot adds no odds of its own and no CoinGecko spend beyond the
-cached card reads each chat asks for. Reference: docs/bot.md.
-
-## Running
+### 3. Run the Web Server, Developer Console & Blinks
 
 ```bash
-# birth registry backfill (E2B sandbox, ~1 hour for 7 days)
-python3 capture/sweep_driver.py --key-file <coingecko-key-file> \
-        --registry <path>/registry.db
-
-# persistent capture (systemd)
-systemctl enable --now baserate-capture.service
-
-# labelled cohort + features/outcomes + odds
-python3 ohlcv/pull_ohlcv.py --day 2026-11-27 --sample 5000
-python3 features/builder.py import --ndjson data/ohlcv/day-2026-11-27.ndjson \
-        --obs-end <pull-completion-instant>
-python3 features/builder.py build
-python3 odds/v0_odds.py --ohlcv data/ohlcv/day-2026-11-27.ndjson
-
-# engine + tests
-python3 engine/lookalike.py --address <pool-address> --age-hours 6
-python3 tests/test_features.py && python3 tests/test_engine.py
-python3 tests/test_web.py
-
-# web card + blink (http://127.0.0.1:3000, action at /api/blink)
-python3 web/server.py --port 3000
-
-# held-out calibration table (needs fit + test days imported)
-python3 odds/heldout_24h.py
-
-# forward logger (systemd timer, every 6 hours)
-systemctl enable --now baserate-forward-logger.timer
-
-# telegram bot (systemd)
-systemctl enable --now baserate-bot.service
+# Development server (local HTTP)
+python3 web/server.py --registry ./data/registry.db --key-file ./data/coingecko-api-key --port 3000
 ```
 
-Dependencies: capture, odds and the web card use only the Python standard library;
-`sweep_driver.py` needs `e2b`, `forward/` needs `solders`
-(`pip install -r requirements.txt`).
+For production deployment with systemd, origin TLS (`--tls-cert` / `--tls-key`), Traefik (`--trust-proxy`), and UFW proxy isolation matching the supplied `deploy/baserate.yaml` route, follow [`deploy/README.md`](deploy/README.md).
 
-CoinGecko Pro API (Analyst) supplies the pool data: the pool megafilter,
-per-pool 15-minute OHLCV, and batched multi-pool snapshots
-(`pools/multi`, 50 addresses per call).
+Open **`http://127.0.0.1:3000/`** for the Live Pool Scorer, and **`http://127.0.0.1:3000/dashboard`** for the Solflare Developer Console & Mainnet USDC Billing.
+
+### 4. Optional Daemons (Birth Capture, Forward Logger & Telegram Bot)
+
+```bash
+python3 capture/capture_daemon.py --key-file /path/to/coingecko-api-key --registry ./data/registry.db
+python3 forward/logger.py
+python3 bot/bot.py --token-file /path/to/telegram-bot-token
+```
+
+---
+
+## Verify & Tests
+
+Run the core web, billing, NL-SQL, Telegram bot, and lookalike engine test suites (creates isolated throwaway SQLite registries in temp directories — zero network required):
+
+```bash
+python3 -m unittest tests.test_web tests.test_ask tests.test_bot tests.test_engine
+```
+
+Latest verification run on the host with headless Chromium and Playwright installed: **`Ran 262 tests ... OK`** (covers PyNaCl Ed25519 SIWS auth, Mainnet USDC settlement verification, API quota enforcement, 14-day Pro trial guards, `/api/score`, `/api/ask`, `/api/blink`, Telegram formatting, and Playwright `TestBrowser`; note that `TestBrowser` skips automatically when Playwright or Chromium is unavailable). You can run the Playwright UI suite explicitly with:
+
+```bash
+python3 -m unittest tests.test_web.TestBrowser
+```
+
+---
+
+## Security & Honesty Boundaries
+
+- **Non-Custodial Signing Only:** Users authenticate with off-chain Solflare signatures and construct USDC transfers client-side in their own wallet; the server never sees user private keys.
+- **On-Chain Settlement Verification:** Paid API keys are minted only after `/api/billing/confirm` verifies on Solana Mainnet-Beta (`getTransaction` with `commitment="confirmed"`) that the authenticated wallet signed the transaction, treasury-owned token accounts received a net USDC increase `>= tier_amount` (checking token-balance `owner` metadata first, with the derived canonical treasury ATA used as fallback only when `owner` metadata is omitted), and both `tx_signature` and the `baserate:<intent_id>` memo have never been used before.
+- **No Unbacked Odds or Private RPC Leaks:** Lookalikes below `N = 300` display `insufficient_data`, private Helius RPC URLs stay server-side behind `/api/solana/*`, and every metric ties strictly to its database row count or published JSON proof artifact.
+- **Informational Only:** Survival odds describe historical labelled cohorts for pre-trade risk sizing and bot gating; they are not financial advice.
+
+---
+
+<p align="center">
+  Built by <a href="https://github.com/sieralabs"><strong>SIERA Labs</strong></a> · Powered by <a href="https://www.coingecko.com/en/api"><strong>CoinGecko API</strong></a> &amp; <a href="https://solana.com"><strong>Solana</strong></a> · Released under the <a href="LICENSE">MIT License</a>.
+</p>

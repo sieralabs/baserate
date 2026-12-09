@@ -19,6 +19,7 @@ pool.market_source. Nothing is invented.
 
 import calendar
 import html
+import json
 import math
 import os
 import sqlite3
@@ -191,7 +192,9 @@ class CardService:
         self._cache_lock = threading.Lock()
         self._featured = {"at": 0, "items": []}
         self._featured_lock = threading.Lock()
-        self._stats = None
+        self._stats_snap = None
+        self._stats_lock = threading.Lock()
+        self._proof = None
         self.budget = ClientBudget()
 
     # ---- engine + cohort ---------------------------------------------
@@ -208,21 +211,83 @@ class CardService:
                     self.engine(), launchpad)
             return self._pop[launchpad]
 
+    @staticmethod
+    def _finite_float(val):
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            f = float(val)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return f if math.isfinite(f) else None
+
+    def _load_proof(self):
+        if self._proof is not None:
+            return self._proof
+        out = {}
+        proof_path = os.path.join(ROOT, "docs", "heldout-24h.json")
+        try:
+            with open(proof_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                brier = self._finite_float(raw.get("brier"))
+                base = self._finite_float(raw.get("brier_baseline_launchpad_rate"))
+                skill = self._finite_float(raw.get("brier_skill_vs_launchpad_rate"))
+                n_raw = raw.get("n_test_scored")
+                n_ok = isinstance(n_raw, int) and not isinstance(n_raw, bool) and n_raw >= 0
+                scaled_skill = None
+                if skill is not None:
+                    try:
+                        cand = round(skill * 100, 1)
+                        if math.isfinite(cand):
+                            scaled_skill = cand
+                    except (TypeError, ValueError, OverflowError):
+                        scaled_skill = None
+                out = {
+                    "heldout_brier": brier,
+                    "heldout_baseline_brier": base,
+                    "heldout_skill_pct": scaled_skill,
+                    "heldout_n": n_raw if n_ok else None,
+                }
+        except (OSError, ValueError, TypeError):
+            out = {}
+        self._proof = out
+        return out
+
     def stats(self):
-        if self._stats is None:
-            con = sqlite3.connect(f"file:{self.registry}?mode=ro", uri=True)
+        now_mono = time.monotonic()
+        snap = self._stats_snap
+        if snap is not None and (now_mono - snap[1]) < 30.0:
+            return snap[0]
+        with self._stats_lock:
+            now_mono = time.monotonic()
+            snap = self._stats_snap
+            if snap is not None and (now_mono - snap[1]) < 30.0:
+                return snap[0]
             try:
-                pools = con.execute(
-                    "SELECT COUNT(*) FROM pools").fetchone()[0]
-                cohort = con.execute(
-                    "SELECT COUNT(*), SUM(unbiased) FROM pool_cohort "
-                    "WHERE candle_count > 0").fetchone()
-            finally:
-                con.close()
-            self._stats = {"registry_pools": pools,
-                           "cohort_pools": cohort[0],
-                           "cohort_unbiased": cohort[1] or 0}
-        return self._stats
+                con = sqlite3.connect(f"file:{self.registry}?mode=ro", uri=True)
+                try:
+                    con.execute("BEGIN")
+                    pools = con.execute(
+                        "SELECT COUNT(*) FROM pools").fetchone()[0]
+                    cohort = con.execute(
+                        "SELECT COUNT(*), SUM(unbiased) FROM pool_cohort "
+                        "WHERE candle_count > 0").fetchone()
+                finally:
+                    con.close()
+                st = {
+                    "registry_pools": pools,
+                    "cohort_pools": cohort[0],
+                    "cohort_unbiased": cohort[1] or 0,
+                }
+                st.update(self._load_proof())
+                self._stats_snap = (st, time.monotonic())
+                return st
+            except Exception:
+                if snap is None:
+                    raise
+                self._stats_snap = (snap[0], time.monotonic() - 25.0)
+                return snap[0]
 
     def ask_head(self, question):
         """Validate an ask question for HEAD without scanning the cohort."""
@@ -263,11 +328,18 @@ class CardService:
                               "no answer is computed"}, 503
 
     def _provenance(self, launchpad):
-        by_dex = self.engine().by_dex
-        return dict(self.stats(), model="lookalike-v1",
-                    engine_doc="docs/lookalike-v1.md",
-                    launchpad_cohort=len(by_dex.get(launchpad, [])),
-                    launchpad_known=launchpad in by_dex)
+        eng = self.engine()
+        by_dex = eng.by_dex
+        snap = dict(self.stats())
+        snap.update({
+            "cohort_unbiased": len(eng.pools),
+            "cohort_snapshot_source": "engine",
+            "model": "lookalike-v1",
+            "engine_doc": "docs/lookalike-v1.md",
+            "launchpad_cohort": len(by_dex.get(launchpad, [])),
+            "launchpad_known": launchpad in by_dex,
+        })
+        return snap
 
     def _path(self, launchpad, age_s, candles, birth):
         pop = self.population(launchpad)
