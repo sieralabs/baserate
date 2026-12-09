@@ -17,6 +17,7 @@ Run:  python3 tests/test_web.py
 
 import calendar
 import http.client
+import ipaddress
 import json
 import os
 import re
@@ -1140,6 +1141,61 @@ class TestAPI(unittest.TestCase):
         finally:
             server.Handler.book, server.Handler.trust_proxy = old_book, old_trust
         self.assertEqual(codes, [200, 429, 200, 200, 429])
+
+    def test_trust_proxy_prefers_cloudflare_connecting_ip(self):
+        old_book, old_trust = server.Handler.book, server.Handler.trust_proxy
+        server.Handler.book = server.RateBook(1)
+        server.Handler.trust_proxy = True
+        try:
+            def get(xff, cf=None):
+                headers = {"X-Forwarded-For": xff}
+                if cf is not None:
+                    headers["CF-Connecting-IP"] = cf
+                con = http.client.HTTPConnection("127.0.0.1", self.port,
+                                                timeout=30)
+                con.request("GET", "/api/health", headers=headers)
+                r = con.getresponse()
+                r.read()
+                con.close()
+                return r.status
+
+            # the proxy's appended hop is a Cloudflare edge: every visitor
+            # behind that edge shares it, so the bucket must follow
+            # CF-Connecting-IP instead of the shared edge address
+            edge = "104.16.1.1"     # inside 104.16.0.0/13
+            codes = [get(edge, cf="203.0.113.9"),
+                     get(edge, cf="203.0.113.9"),
+                     get(edge, cf="198.51.100.7")]
+            self.assertEqual(codes, [200, 429, 200])
+
+            # without the Cloudflare hop in front, a client-sent
+            # CF-Connecting-IP must not buy a fresh bucket
+            codes = [get("10.0.0.9"), get("10.0.0.9", cf="203.0.113.9")]
+            self.assertEqual(codes, [200, 429])
+        finally:
+            server.Handler.book, server.Handler.trust_proxy = old_book, old_trust
+
+    def test_cloudflare_hop_matches_published_ranges(self):
+        # Cloudflare's published list (https://www.cloudflare.com/ips/):
+        # every range must be present, so removing one fails here.
+        published = [
+            "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22",
+            "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+            "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22",
+            "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+            "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+            "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
+            "240f:c000::/32", "2405:b500::/32", "2405:8100::/32",
+            "2a06:98c0::/29", "2c0f:f248::/32",
+        ]
+        self.assertEqual(sorted(str(n) for n in server.CLOUDFLARE_NETS),
+                         sorted(published))
+        for net in published:
+            addr = ipaddress.ip_network(net).network_address + 1
+            self.assertTrue(server._cloudflare_hop(str(addr)), net)
+        outside = ["203.0.113.1", "10.0.0.1", "not-an-ip", "", "104.15.1.1"]
+        for addr in outside:
+            self.assertFalse(server._cloudflare_hop(addr), addr)
 
     def test_rate_limit_answers_429(self):
         old = server.Handler.book
