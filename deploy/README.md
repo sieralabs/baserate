@@ -1,0 +1,67 @@
+# Base Rate public web deployment
+
+`https://baserate.sieralabs.com/` is served by `web/server.py` (stdlib-only
+HTTP server) running as a systemd service on the droplet, published through
+the Coolify Traefik proxy. This directory holds the two deployment files so
+the setup is reproducible from the repo.
+
+Files:
+
+- `baserate-web.service` — systemd unit, installed at
+  `/etc/systemd/system/baserate-web.service`
+- `baserate.yaml` — Traefik dynamic route, installed at
+  `/data/coolify/proxy/dynamic/baserate.yaml`
+
+## Why the server binds 0.0.0.0:3000
+
+The Traefik container (Coolify `coolify-proxy`, docker network 172.18.0.0/16)
+reaches host backends at `http://172.18.0.1:PORT`. A socket bound to
+`127.0.0.1` only is not reachable from the container, so the unit starts the
+server with `--host 0.0.0.0 --port 3000 --trust-proxy`:
+
+- `0.0.0.0` accepts both local health checks (`127.0.0.1:3000`) and the
+  proxy (`172.18.0.1:3000`). The droplet firewall (ufw, default deny
+  incoming) keeps port 3000 closed to the public internet; only the Coolify
+  network may connect:
+  `ufw allow in from 172.18.0.0/16 to any port 3000 proto tcp`
+- `--trust-proxy` makes the per-client rate limiter use the last
+  `X-Forwarded-For` hop instead of the Traefik container's own address.
+  Only use it behind exactly one reverse proxy.
+
+## Install
+
+```bash
+# 1. systemd service (run from the repo root on the droplet)
+cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service
+systemctl daemon-reload
+systemctl enable baserate-web.service
+systemctl start baserate-web.service
+
+# 2. firewall: allow the Coolify proxy network to reach port 3000
+ufw allow in from 172.18.0.0/16 to any port 3000 proto tcp
+
+# 3. Traefik dynamic route (picked up automatically, no proxy restart)
+cp deploy/baserate.yaml /data/coolify/proxy/dynamic/baserate.yaml
+python3 -c "import yaml; yaml.safe_load(open('/data/coolify/proxy/dynamic/baserate.yaml'))"
+```
+
+DNS is the existing `*.sieralabs.com` wildcard — no DNS change is needed.
+
+## Verify
+
+```bash
+systemctl is-active baserate-web.service        # active
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/   # 200
+curl -s http://127.0.0.1:3000/api/health          # ok:true, registry_pools
+curl -s -o /dev/null -w '%{http_code}\n' https://baserate.sieralabs.com/  # 200
+curl -s -o /dev/null -w '%{http_code}\n' http://baserate.sieralabs.com/    # 301
+```
+
+Kill-test (restart resilience):
+
+```bash
+systemctl stop baserate-web.service
+ss -tlnp | grep :3000                            # empty: the port is down
+systemctl start baserate-web.service
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/   # 200 again
+```
