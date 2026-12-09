@@ -35,15 +35,28 @@ as it holds `127.0.0.1:3000`, the unit's bind retries and the loopback checks
 below keep passing against the old process, which Traefik cannot reach.
 
 ```bash
-# 0. cutover from a hand-started instance
-pkill -f "web/server.py.*--port 3000" || true
+# 0. cutover: stop every web/server.py process the unit does not own.
+#    On a fresh install no unit exists yet, so every match is hand-started.
+#    Match the script, not the port flag: a hand-started
+#    `python3 web/server.py` listens on port 3000 by default.
+unit_pid=$(systemctl show -p MainPID --value baserate-web.service \
+           2>/dev/null || echo 0)
+for pid in $(pgrep -f 'web/server\.py' || true); do
+  [ "$pid" != "$unit_pid" ] && kill "$pid"
+done
+
 # 1. systemd service (run from the repo root on the droplet)
 cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service
 systemctl daemon-reload
 systemctl enable baserate-web.service
 systemctl start baserate-web.service
-# the managed process must own the port: the pid in ss output belongs to
-# the unit's MainPID, not to a leftover hand-started process
+
+# 2. the managed process must own the port: wait for the listener (the
+#    warm-up binds only after the engine and featured cards are built),
+#    then compare the pid in ss output with the unit's MainPID
+for i in $(seq 1 20); do
+  ss -tln | grep -q ':3000 ' && break; sleep 3
+done
 ss -tlnp | grep :3000
 systemctl show -p MainPID --value baserate-web.service
 
