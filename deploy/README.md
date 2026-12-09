@@ -35,15 +35,20 @@ as it holds `127.0.0.1:3000`, the unit's bind retries and the loopback checks
 below keep passing against the old process, which Traefik cannot reach.
 
 ```bash
-# 0. cutover: if a process other than the unit's own holds port 3000, stop
-#    it — a hand-started instance there blocks the unit's bind. Only the
-#    port's actual listener is signalled: unrelated web/server.py
-#    processes on other ports (e.g. a test instance) are left alone.
+# 0. cutover: if the legacy hand-started server holds port 3000, stop it —
+#    it blocks the unit's bind. Only a positively identified Base Rate
+#    listener (web/server.py in its command line) is signalled; anything
+#    else on the port is reported as a conflict instead of killed.
 unit_pid=$(systemctl show -p MainPID --value baserate-web.service \
            2>/dev/null || echo 0)
 for pid in $(ss -tlnpH 'sport = :3000' \
              | sed -n 's/.*pid=\([0-9]\+\).*/\1/p'); do
-  [ "$pid" != "$unit_pid" ] && kill "$pid"
+  [ "$pid" = "$unit_pid" ] && continue
+  case "$(tr '\0' ' ' < /proc/$pid/cmdline)" in
+    *web/server.py*) kill "$pid" ;;
+    *) echo "port 3000 is held by pid $pid, which is not the Base Rate" \
+         "server; resolve it by hand before starting the unit" ;;
+  esac
 done
 
 # 1. systemd service (run from the repo root on the droplet)
