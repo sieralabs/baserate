@@ -35,19 +35,26 @@ as it holds `127.0.0.1:3000`, the unit's bind retries and the loopback checks
 below keep passing against the old process, which Traefik cannot reach.
 
 ```bash
-# 0. cutover: if the legacy hand-started server holds port 3000, stop it —
-#    it blocks the unit's bind. Only a positively identified Base Rate
-#    listener (web/server.py in its command line) is signalled; anything
-#    else on the port is reported as a conflict instead of killed.
+# 0. cutover: if the legacy hand-started Base Rate server holds port 3000,
+#    stop it — it blocks the unit's bind. The listener's script argument
+#    is resolved against its own working directory, so only this
+#    installation's server is signalled, however it was started. Any
+#    other listener is a conflict and stops the install: routing the
+#    public hostname at an unknown service would expose it.
 unit_pid=$(systemctl show -p MainPID --value baserate-web.service \
            2>/dev/null || echo 0)
 for pid in $(ss -tlnpH 'sport = :3000' \
              | sed -n 's/.*pid=\([0-9]\+\).*/\1/p'); do
   [ "$pid" = "$unit_pid" ] && continue
-  case "$(tr '\0' ' ' < /proc/$pid/cmdline)" in
-    *web/server.py*) kill "$pid" ;;
-    *) echo "port 3000 is held by pid $pid, which is not the Base Rate" \
-         "server; resolve it by hand before starting the unit" ;;
+  script=$(tr '\0' ' ' < "/proc/$pid/cmdline" | cut -d' ' -f2)
+  case "$script" in
+    /*) full=$script ;;
+    *)  full=$(readlink -f "/proc/$pid/cwd/$script" 2>/dev/null) ;;
+  esac
+  case "$full" in
+    /root/long-tail/baserate/web/server.py) kill "$pid" ;;
+    *) echo "port 3000 is held by pid $pid ($full), which is not this" \
+         "installation's server; resolve the conflict and rerun"; exit 1 ;;
   esac
 done
 
