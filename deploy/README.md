@@ -65,13 +65,19 @@ curl -s -o /dev/null -w '%{http_code}\n' http://baserate.sieralabs.com/    # 301
 ```
 
 Kill-test (automatic recovery — `systemctl stop` suppresses `Restart=always`,
-so crash the main process instead and let systemd replace it):
+so crash the main process instead and let systemd replace it; MainPID is 0
+while the unit is down or between restarts, and `kill -9 0` would kill the
+shell, so check it first):
 
 ```bash
-kill -9 $(systemctl show -p MainPID --value baserate-web.service)
-systemctl is-active baserate-web.service        # active again (restarting->active)
+pid=$(systemctl show -p MainPID --value baserate-web.service)
+case $pid in ''|0|*[!0-9]*) echo "no main process: $pid"; exit 1;; esac
+kill -9 "$pid"
 for i in $(seq 1 20); do
   curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 3
 done
+systemctl is-active baserate-web.service        # active (after the wait:
+                                                 # "activating" is normal
+                                                 # during the restart delay)
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/   # 200 again
 ```

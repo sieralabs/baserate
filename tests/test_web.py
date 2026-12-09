@@ -1174,6 +1174,16 @@ class TestAPI(unittest.TestCase):
         finally:
             server.Handler.book, server.Handler.trust_proxy = old_book, old_trust
 
+    def test_cloudflare_hop_matches_published_ranges(self):
+        inside = ["173.245.48.1", "104.16.1.1", "162.158.1.1", "172.64.1.1",
+                  "2400:cb00::1", "2606:4700::1", "2405:b500::1",
+                  "2405:8100::1", "2a06:98c0::1"]
+        outside = ["203.0.113.1", "10.0.0.1", "not-an-ip", "", "104.15.1.1"]
+        for addr in inside:
+            self.assertTrue(server._cloudflare_hop(addr), addr)
+        for addr in outside:
+            self.assertFalse(server._cloudflare_hop(addr), addr)
+
     def test_rate_limit_answers_429(self):
         old = server.Handler.book
         server.Handler.book = server.RateBook(2)
