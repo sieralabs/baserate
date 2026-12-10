@@ -14,5 +14,101 @@
   "committed_at": "2026-12-04T11:15:00Z",
   "csv_format": "header 'address,created_at,dex'; one line per pool 'address,created_at,dex'; sorted by (created_at, address); LF; UTF-8; committed as deterministic gzip (mtime 0); the sha256 is over the UNCOMPRESSED bytes: gunzip -c registry-full.csv.gz | sha256sum",
   "csv_gzip": "proofs/registry/registry-full.csv.gz"
+ },
+ {
+  "scope": "day 2026-12-04",
+  "csv_gzip": "proofs/registry/registry-day-2026-12-04.csv.gz",
+  "rows": 48035,
+  "birth_range": [
+   "2026-12-04T00:00:00Z",
+   "2026-12-04T23:59:57Z"
+  ],
+  "first_address": "ATMdkpQ2UHBrW7fpgbSiLVpoVVWGsx2cUuptpzyC6SLx",
+  "last_address": "9CNqtv9FgqJqZUJsAqFPFsBwJeKsGXg2jQEXK1i4AwjG",
+  "sha256": "819b168c260503a0ecb35dfab8f4dd31c77fb39272d827b515c682b206e4abc3",
+  "memo": "baserate:registry:v1:ATMdkpQ2UHBrW7fpgbSiLVpoVVWGsx2cUuptpzyC6SLx:9CNqtv9FgqJqZUJsAqFPFsBwJeKsGXg2jQEXK1i4AwjG:48035:819b168c260503a0ecb35dfab8f4dd31c77fb39272d827b515c682b206e4abc3",
+  "signature": "3RLzSKea6YSX4SWfj25c3g77k2rvswDbAyu3Gx5HdcuE5FCeY73pcTLcho3jBnyLB1kWKShmVZqT2MPF1AeKKKhR",
+  "committed_at": "2026-12-05T00:15:04Z",
+  "csv_format": "header 'address,created_at,dex'; one line per pool 'address,created_at,dex'; sorted by (created_at, address); LF; UTF-8; committed as deterministic gzip (mtime 0); the sha256 is over the UNCOMPRESSED bytes: gunzip -c <csv>.gz | sha256sum"
+ },
+ {
+  "scope": "day 2026-12-05",
+  "csv_gzip": "proofs/registry/registry-day-2026-12-05.csv.gz",
+  "rows": 40898,
+  "birth_range": [
+   "2026-12-05T00:00:04Z",
+   "2026-12-05T23:59:59Z"
+  ],
+  "first_address": "Erw4bx4nWLnWizFDKF8SB3eYwejnboN8MPgNfRYzrptX",
+  "last_address": "F7dPZfvMEGBmxBHwLTyUxVcRKwQZuM13QULbqbxtbZ5p",
+  "sha256": "061a9501ed9f0acda9b60fbb832162a39b775b40eec4356f8635380dd3130200",
+  "memo": "baserate:registry:v1:Erw4bx4nWLnWizFDKF8SB3eYwejnboN8MPgNfRYzrptX:F7dPZfvMEGBmxBHwLTyUxVcRKwQZuM13QULbqbxtbZ5p:40898:061a9501ed9f0acda9b60fbb832162a39b775b40eec4356f8635380dd3130200",
+  "signature": "EUpo5ZYNR96wYLyjJeJxvtqzMgEFGG19xrNJcmJibbVSQkzVf1Q9CfeuJ4WYYZ1xqRdysh1bjtDBVFeqMvRP66X",
+  "committed_at": "2026-12-06T00:15:05Z",
+  "csv_format": "header 'address,created_at,dex'; one line per pool 'address,created_at,dex'; sorted by (created_at, address); LF; UTF-8; committed as deterministic gzip (mtime 0); the sha256 is over the UNCOMPRESSED bytes: gunzip -c <csv>.gz | sha256sum"
+ },
+ {
+  "scope": "day 2026-12-06",
+  "csv_gzip": "proofs/registry/registry-day-2026-12-06.csv.gz",
+  "rows": 42730,
+  "birth_range": [
+   "2026-12-06T00:00:02Z",
+   "2026-12-06T23:59:57Z"
+  ],
+  "first_address": "FVc6dSASPcoy9K2ZY7PHqP7U7C7PT7tQRrmNRk8HQmK3",
+  "last_address": "C1oMwJMq8Nmw4xafv3QFBPk2TroxGzCSdxmtPpT9d2dk",
+  "sha256": "a6f3e3a5b32bdc7787010ff64d107f3b0b6b95ff74e04410641e37c93bb05401",
+  "memo": "baserate:registry:v1:FVc6dSASPcoy9K2ZY7PHqP7U7C7PT7tQRrmNRk8HQmK3:C1oMwJMq8Nmw4xafv3QFBPk2TroxGzCSdxmtPpT9d2dk:42730:a6f3e3a5b32bdc7787010ff64d107f3b0b6b95ff74e04410641e37c93bb05401",
+  "signature": "4PmvbSPXv79DLjRmgLAYWsbEdFzwBpo9mzSKowLZ13N8mRnt3LREpYKAKaBJ3kweWdXCq5AHdrmNrpXbjs1VmXpJ",
+  "committed_at": "2026-12-07T00:15:04Z",
+  "csv_format": "header 'address,created_at,dex'; one line per pool 'address,created_at,dex'; sorted by (created_at, address); LF; UTF-8; committed as deterministic gzip (mtime 0); the sha256 is over the UNCOMPRESSED bytes: gunzip -c <csv>.gz | sha256sum"
+ },
+ {
+  "scope": "day 2026-12-07",
+  "csv_gzip": "proofs/registry/registry-day-2026-12-07.csv.gz",
+  "rows": 46388,
+  "birth_range": [
+   "2026-12-07T00:00:03Z",
+   "2026-12-07T23:59:56Z"
+  ],
+  "first_address": "CQxQqDRkaxWPEz8yQM4crR3dju9vfY9CPkmNhaMZXAcY",
+  "last_address": "7RzpdcSLCCzjNjkThbHcKqhKct6gGDvevVqqn6u6zLg8",
+  "sha256": "03f3c6dfc81ce49e6bba25b626c8aabfff8d508b66a419f9959b4179962ec232",
+  "memo": "baserate:registry:v1:CQxQqDRkaxWPEz8yQM4crR3dju9vfY9CPkmNhaMZXAcY:7RzpdcSLCCzjNjkThbHcKqhKct6gGDvevVqqn6u6zLg8:46388:03f3c6dfc81ce49e6bba25b626c8aabfff8d508b66a419f9959b4179962ec232",
+  "signature": "55ozRKkYRrxTwdSpKRd71Y5xDTbgu2LSVKNakWyH2uu2Wf3NESA7VeBJuBv1mZBKAiv2PtbepaCp3UAxSk5zgN3",
+  "committed_at": "2026-12-08T00:15:06Z",
+  "csv_format": "header 'address,created_at,dex'; one line per pool 'address,created_at,dex'; sorted by (created_at, address); LF; UTF-8; committed as deterministic gzip (mtime 0); the sha256 is over the UNCOMPRESSED bytes: gunzip -c <csv>.gz | sha256sum"
+ },
+ {
+  "scope": "day 2026-12-08",
+  "csv_gzip": "proofs/registry/registry-day-2026-12-08.csv.gz",
+  "rows": 50077,
+  "birth_range": [
+   "2026-12-08T00:00:01Z",
+   "2026-12-08T23:59:56Z"
+  ],
+  "first_address": "3zatJAowhPgeY3gX4xks29PwnrxkevZmdTKrrXLZajpa",
+  "last_address": "HuYUPzcQA2DTPupP699A783ZSmGimREFEy2Kzq4vETN4",
+  "sha256": "3eea197af5f0f6ce67b49307a3183161201de317871a2f4b7f7345d195f47be5",
+  "memo": "baserate:registry:v1:3zatJAowhPgeY3gX4xks29PwnrxkevZmdTKrrXLZajpa:HuYUPzcQA2DTPupP699A783ZSmGimREFEy2Kzq4vETN4:50077:3eea197af5f0f6ce67b49307a3183161201de317871a2f4b7f7345d195f47be5",
+  "signature": "54cZkCWkY3ruVKd4PFZrbLa8yBVssEkcFbrUuKKeFPuc3FzrtvEgx7s8GUYXdFAxNRTZKQaaqJsEjXEHdUeivx7u",
+  "committed_at": "2026-12-09T00:15:08Z",
+  "csv_format": "header 'address,created_at,dex'; one line per pool 'address,created_at,dex'; sorted by (created_at, address); LF; UTF-8; committed as deterministic gzip (mtime 0); the sha256 is over the UNCOMPRESSED bytes: gunzip -c <csv>.gz | sha256sum"
+ },
+ {
+  "scope": "day 2026-12-09",
+  "csv_gzip": "proofs/registry/registry-day-2026-12-09.csv.gz",
+  "rows": 44711,
+  "birth_range": [
+   "2026-12-09T00:00:06Z",
+   "2026-12-09T23:59:59Z"
+  ],
+  "first_address": "34yh2katT18JXu4MB1Dd2iVRDsXQKAfzcXGKkVooJTuj",
+  "last_address": "HdmXym11Zjjbe1Siy5Dkso6K7YBRSvGg3vCWfYCDGwu8",
+  "sha256": "907fa9adc43e5f7cd098875d8e5989ff7249c9d0fd63d6800f4cd6978755c044",
+  "memo": "baserate:registry:v1:34yh2katT18JXu4MB1Dd2iVRDsXQKAfzcXGKkVooJTuj:HdmXym11Zjjbe1Siy5Dkso6K7YBRSvGg3vCWfYCDGwu8:44711:907fa9adc43e5f7cd098875d8e5989ff7249c9d0fd63d6800f4cd6978755c044",
+  "signature": "ZaXhNAwe9LxNoXaSi6bDQHcSz6GPBa1UTSuxovvjcvkheroWEGd5SMGAyE3fWQ55g9CzP9ne9vyEPssfbvFYuVG",
+  "committed_at": "2026-12-10T00:15:06Z",
+  "csv_format": "header 'address,created_at,dex'; one line per pool 'address,created_at,dex'; sorted by (created_at, address); LF; UTF-8; committed as deterministic gzip (mtime 0); the sha256 is over the UNCOMPRESSED bytes: gunzip -c <csv>.gz | sha256sum"
  }
 ]
