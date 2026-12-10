@@ -317,18 +317,24 @@ fi
 # The Traefik route and origin certificate are pinned to the Docker bridge host
 # address. Refuse a surprising network instead of opening the wrong destination.
 [ "$origin_ip" = "172.18.0.1" ] || { echo "unexpected coolify-proxy gateway: $origin_ip" >&2; exit 1; }
+origin_if=$(ip -o -4 addr show to "$origin_ip" 2>/dev/null | awk '{print $2}')
+if [ "$(printf '%s\n' "$origin_if" | grep -c .)" != "1" ]; then
+  echo "expected exactly one interface for origin $origin_ip, got: $origin_if" >&2
+  exit 1
+fi
 # A broad port-3000 deny is expected and the inserted rule deliberately exempts
 # only coolify-proxy from it. A deny/reject whose source is exactly coolify-proxy
 # is different: treat it as an intentional operator policy and abort before the
 # first firewall mutation instead of silently overriding that policy.
-python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
+python3 - "$proxy_ip" "$origin_ip" "$origin_if" <<'PY' || exit 1
 import ipaddress, re, subprocess, sys
 proxy_ip = sys.argv[1]
 origin = ipaddress.ip_address(sys.argv[2])
+origin_if = sys.argv[3].lower()
 out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
 rule_re = re.compile(
     r"^\[\s*(?P<num>\d+)\]\s+"
-    r"(?P<to>.*?)\s{2,}"
+    r"(?P<to>.*?)\s+"
     r"(?P<action>ALLOW|LIMIT|DENY|REJECT)\s+"
     r"(?P<direction>IN|OUT|FWD)\s+"
     r"(?P<src>.*?)(?:\s+#.*)?$"
@@ -339,21 +345,40 @@ def port_token(token):
     return port_token_re.match(token.strip().lower())
 
 def covers_tcp_3000(spec):
+    """Return none, exact, or broad/all for this rule's TCP port-3000 coverage."""
     m = port_token(spec)
     if not m:
-        # No recognizable numeric port restriction means the rule applies to all ports.
-        return True
+        return "broad"
     proto = (m.group(2) or "any").lower()
     if proto == "udp":
-        return False
+        return "none"
+    covers = False
+    exact_only = True
     for item in m.group(1).split(","):
         if ":" in item:
             lo, hi = map(int, item.split(":", 1))
             if lo <= 3000 <= hi:
-                return True
-        elif int(item) == 3000:
-            return True
-    return False
+                covers = True
+            if lo != 3000 or hi != 3000:
+                exact_only = False
+        else:
+            port = int(item)
+            if port == 3000:
+                covers = True
+            else:
+                exact_only = False
+    if not covers:
+        return "none"
+    return "exact" if exact_only else "broad"
+
+def interface_relevant(dest_text):
+    parts = dest_text.strip().lower().split()
+    if "on" not in parts:
+        return True
+    idx = parts.index("on")
+    if idx + 1 >= len(parts):
+        return True
+    return parts[idx + 1] == origin_if
 
 def destination_relevant(dest_text):
     parts = dest_text.strip().lower().split()
@@ -383,6 +408,8 @@ for line in out.splitlines():
     dest = re.sub(r"\s*\(v6\)", "", m.group("to")).strip().lower()
     if not destination_relevant(dest):
         continue
+    if not interface_relevant(dest):
+        continue
     port_specs = [tok for tok in dest.split() if port_token(tok)]
     exact_source = src0 == proxy_ip
     contains_proxy = exact_source or src_token.lower() in ("any", "anywhere")
@@ -392,11 +419,21 @@ for line in out.splitlines():
             contains_proxy = src_net.version == origin.version and ipaddress.ip_address(proxy_ip) in src_net
         except ValueError:
             contains_proxy = False
-    port_cover = any(covers_tcp_3000(tok) for tok in port_specs) or not port_specs
-    # Exact-source denies always win. For a wider source rule, only an all-port
-    # quarantine wins; broad port-3000-specific denies are the documented exception
-    # that the narrow rule intentionally bypasses for coolify-proxy alone.
-    if (exact_source and port_cover) or (contains_proxy and not port_specs):
+    if not port_specs:
+        coverage = "broad"
+    else:
+        coverage = "none"
+        for tok in port_specs:
+            cov = covers_tcp_3000(tok)
+            if cov == "broad":
+                coverage = "broad"
+                break
+            if cov == "exact":
+                coverage = "exact"
+    # Exact-source denies always win. For wider sources, only coverage broader
+    # than a port-3000-specific rule is a quarantine; exact port-3000 denies are
+    # the documented exception deliberately bypassed for coolify-proxy alone.
+    if (exact_source and coverage != "none") or (contains_proxy and coverage == "broad"):
         specific.append(m.group("num"))
 if specific:
     sys.exit(
@@ -432,7 +469,7 @@ origin_ip = sys.argv[2]
 out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
 rule_re = re.compile(
     r"^\[\s*(?P<num>\d+)\]\s+"
-    r"(?P<to>.*?)\s{2,}"
+    r"(?P<to>.*?)\s+"
     r"(?P<action>ALLOW|LIMIT|DENY|REJECT)\s+"
     r"(?P<direction>IN|OUT|FWD)\s+"
     r"(?P<src>.*?)(?:\s+#.*)?$"
