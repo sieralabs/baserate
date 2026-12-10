@@ -86,7 +86,7 @@ for pid in pids:
         continue
     # Membership in the service cgroup is race-free compared with comparing a
     # MainPID read before the scan: systemd may replace that PID while ss runs.
-    if "baserate-web.service" in cgroup:
+    if any(part == "baserate-web.service" for line in cgroup.splitlines() for part in line.rsplit(":", 1)[-1].split("/")):
         continue
     if not exe.startswith("python"):
         conflicts.append(f"pid {pid} (exe={exe})")
@@ -378,16 +378,29 @@ for line in out.splitlines():
     if "(v6)" in m.group("to") or "(v6)" in m.group("src"):
         continue
     src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip().split()
-    src0 = src[0].removesuffix("/32") if src else ""
+    src_token = src[0] if src else ""
+    src0 = src_token.removesuffix("/32")
     dest = re.sub(r"\s*\(v6\)", "", m.group("to")).strip().lower()
-    if src0 != proxy_ip or not destination_relevant(dest):
+    if not destination_relevant(dest):
         continue
     port_specs = [tok for tok in dest.split() if port_token(tok)]
-    if any(covers_tcp_3000(tok) for tok in port_specs) or not port_specs:
+    exact_source = src0 == proxy_ip
+    contains_proxy = exact_source or src_token.lower() in ("any", "anywhere")
+    if not contains_proxy and src_token:
+        try:
+            src_net = ipaddress.ip_network(src_token, strict=False)
+            contains_proxy = src_net.version == origin.version and ipaddress.ip_address(proxy_ip) in src_net
+        except ValueError:
+            contains_proxy = False
+    port_cover = any(covers_tcp_3000(tok) for tok in port_specs) or not port_specs
+    # Exact-source denies always win. For a wider source rule, only an all-port
+    # quarantine wins; broad port-3000-specific denies are the documented exception
+    # that the narrow rule intentionally bypasses for coolify-proxy alone.
+    if (exact_source and port_cover) or (contains_proxy and not port_specs):
         specific.append(m.group("num"))
 if specific:
     sys.exit(
-        "proxy-specific UFW deny/reject rule(s) covering TCP port 3000 exist at number(s) "
+        "proxy-covering UFW deny/reject rule(s) covering TCP port 3000 exist at number(s) "
         + ", ".join(specific)
         + "; remove or intentionally adjust that policy before rerunning the cutover"
     )
@@ -703,9 +716,14 @@ fi
 systemctl daemon-reload || exit 1
 if [ "$unit_restored" = "1" ]; then
   unit_enabled_state=$(cat "$recovery_dir/unit-enabled-state" 2>/dev/null || printf 'disabled')
-  if [ "$unit_enabled_state" = "enabled" ]; then
-    systemctl enable baserate-web.service || exit 1
-  fi
+  case $unit_enabled_state in
+    enabled)
+      systemctl enable baserate-web.service || exit 1
+      ;;
+    enabled-runtime)
+      systemctl enable --runtime baserate-web.service || exit 1
+      ;;
+  esac
 fi
 
 unit_was_active=0
@@ -733,6 +751,28 @@ def proc_starttime(pid):
     with open(f"/proc/{pid}/stat", encoding="utf-8", errors="surrogateescape") as f:
         stat = f.read()
     return stat[stat.rfind(")") + 2:].split()[19]
+
+def append_jsonl_atomic(path, record):
+    line = json.dumps(record, separators=(",", ":")) + "\n"
+    try:
+        with open(path, encoding="utf-8") as f:
+            existing = f.read()
+    except FileNotFoundError:
+        existing = ""
+    tmp_path = f"{path}.tmp-{os.getpid()}"
+    try:
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(existing + line)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
 def listener_pids():
     out = subprocess.check_output(["ss", "-tlnpH", "sport = :3000"], text=True)
@@ -856,8 +896,7 @@ for ent in entries:
         try:
             with open(pid_path, "a", encoding="utf-8") as f:
                 f.write(str(proc.pid) + "\n")
-            with open(restored_meta_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(restored_record, separators=(",", ":")) + "\n")
+            append_jsonl_atomic(restored_meta_path, restored_record)
         except OSError as exc:
             proc.terminate()
             try:
