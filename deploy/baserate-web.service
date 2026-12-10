@@ -6,10 +6,15 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/root/long-tail/baserate
-ExecStart=/usr/bin/python3 web/server.py --host 0.0.0.0 --port 3000 --trust-proxy
+EnvironmentFile=-/root/long-tail/baserate/.env
+ExecStart=/root/long-tail/baserate/.venv/bin/python web/server.py --host 0.0.0.0 --port 3000 --trust-proxy --tls-cert /etc/baserate/tls/origin.crt --tls-key /etc/baserate/tls/origin.key
 Restart=always
 RestartSec=10
 User=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ReadWritePaths=-/root/long-tail/baserate/web/cache
 
 [Install]
 WantedBy=multi-user.target
