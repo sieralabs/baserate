@@ -2235,6 +2235,17 @@ class TestKeysAndBilling(unittest.TestCase):
         self.assertIsNotNone(migrated.lookup(created["api_key"]))
         self.assertIsNotNone(migrated.get_billing_intent(self.wallet, intent["intent_id"]))
 
+        # Publishing a migration copy never replaces a destination another process created first.
+        race_src_db = os.path.join(self.tmp, "race-src.db")
+        race_src = server.keys.KeyStore(race_src_db)
+        src_key, _ = race_src.create(label="Race Source", wallet=self.wallet, tier="free", enforce_limit=False)
+        race_dst_db = os.path.join(self.tmp, "race-dst.db")
+        race_dst = server.keys.KeyStore(race_dst_db)
+        dst_key, _ = race_dst.create(label="Race Destination", wallet=self.wallet, tier="free", enforce_limit=False)
+        self.assertFalse(server._copy_sqlite_db(race_src_db, race_dst_db))
+        self.assertIsNotNone(race_dst.lookup(dst_key["api_key"]))
+        self.assertIsNone(race_dst.lookup(src_key["api_key"]))
+
     def test_confirm_unsigned_released_reservation_before_first_request(self):
         for release in ("cancelled", "expired"):
             with self.subTest(release=release):
@@ -2507,6 +2518,8 @@ class TestKeysHTTP(_TestAPIBase):
             if method == "getAccountInfo":
                 raise OSError("rpc timeout")
             if method == "getLatestBlockhash":
+                if mode["bh"] == "fail":
+                    raise TimeoutError("blockhash unavailable")
                 return {"context": {"slot": 100}, "value": {"blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 200}}
             return None
 
@@ -3866,7 +3879,12 @@ class TestKeysHTTP(_TestAPIBase):
 
         st_bopt, hdr_bopt, _ = self.get("/api/blink", method="OPTIONS")
         self.assertEqual(st_bopt, 204)
-        self.assertEqual(hdr_bopt["allow"], "GET, POST, OPTIONS")
+        self.assertEqual(hdr_bopt["allow"], "GET, HEAD, POST, OPTIONS")
+
+        st_bdel, hdr_bdel, body_bdel = self.get("/api/blink", method="DELETE")
+        self.assertEqual(st_bdel, 405)
+        self.assertEqual(hdr_bdel["allow"], "GET, HEAD, POST, OPTIONS")
+        self.assertEqual(json.loads(body_bdel), {"message": "blinks use GET, HEAD, POST and OPTIONS"})
 
     def test_default_mainnet_rpc_ignores_devnet_file(self):
         with mock.patch.dict(os.environ, {}, clear=False), \
@@ -4043,8 +4061,13 @@ class TestKeysHTTP(_TestAPIBase):
             if method == "getTransaction":
                 raise TimeoutError("tx index hung")
             if method == "getBlock":
+                self.assertEqual(params[1]["maxSupportedTransactionVersion"], 1)
                 return {
                     "transactions": [{
+                        "version": 1,
+                        "transaction": {"signatures": ["6" * 88], "message": {"accountKeys": [], "instructions": []}},
+                        "meta": {"err": None},
+                    }, {
                         "transaction": {
                             "signatures": [sig],
                             "message": {
@@ -4236,6 +4259,25 @@ class TestKeysHTTP(_TestAPIBase):
         stored = ks.get_billing_intent(wallet, intent["intent_id"])
         self.assertIsNotNone(stored["pending_sig"])
 
+    def test_billing_confirm_rejects_non_boolean_rotate(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "rotate_type.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "Rotate Type")
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(ks, "confirm_billing_intent") as confirm_mock:
+            for bad in ("false", 1, "true"):
+                with self.subTest(rotate=bad):
+                    c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                    c.request("POST", "/api/billing/confirm",
+                              body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": "4" * 88, "rotate": bad}),
+                              headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_rotate_type"})
+                    resp = c.getresponse()
+                    body = json.loads(resp.read())
+                    c.close()
+                    self.assertEqual((resp.status, body.get("error")), (400, "bad_rotate"))
+            self.assertEqual(confirm_mock.call_count, 0)
+
     def test_billing_confirm_reconciliation_delivers_key_on_retry_and_missing_keys_recovers(self):
         wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
         ks = server.keys.KeyStore(os.path.join(self.tmp, "reconcile_key.db"))
@@ -4243,15 +4285,20 @@ class TestKeysHTTP(_TestAPIBase):
         sig = "4" * 88
         reconciled = threading.Event()
         calls = {"n": 0}
+        issued = {}
 
         def slow_then_reconcile(w, iid, s, rotate=False):
             calls["n"] += 1
             if calls["n"] == 1:
                 return None, "verification_timed_out"
+            created, create_err = ks.create(label="Reconcile", wallet=w, tier="pro", enforce_limit=False)
+            if create_err:
+                raise RuntimeError(create_err)
+            issued.update(created)
             reconciled.set()
             return ({
-                "api_key": "br_live_reconciled_secret",
-                "record": {"id": "key_rec1", "label": "Reconcile", "tier": "pro", "tier_name": "Pro Agent API"},
+                "api_key": created["api_key"],
+                "record": created["record"],
                 "tx_signature": s,
             }, None)
 
@@ -4274,7 +4321,7 @@ class TestKeysHTTP(_TestAPIBase):
             while time.monotonic() < publish_deadline:
                 with server.Handler._confirm_inflight_lock:
                     published = any(
-                        cached[0].get("api_key") == "br_live_reconciled_secret"
+                        cached[0].get("api_key") == issued.get("api_key")
                         for cached in server.Handler._reconciled_keys.values()
                     )
                 if published:
@@ -4289,7 +4336,8 @@ class TestKeysHTTP(_TestAPIBase):
             r2 = c.getresponse()
             b2 = json.loads(r2.read())
             c.close()
-            self.assertEqual((r2.status, b2.get("api_key")), (200, "br_live_reconciled_secret"))
+            self.assertEqual((r2.status, b2.get("api_key")), (200, issued.get("api_key")))
+            self.assertEqual(calls["n"], 2)
 
         # Empty accountKeys from getTransaction triggers finalized getBlock recovery + unsigned reservation cancel race
         ks2 = server.keys.KeyStore(os.path.join(self.tmp, "missing_keys_race.db"))
@@ -4369,7 +4417,7 @@ class TestKeysHTTP(_TestAPIBase):
         wallet_tok = "8xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsV"
         ks = server.keys.KeyStore(os.path.join(self.tmp, "ctx_null_balance.db"))
         current = {"wallet": wallet_sol}
-        mode = {"sol": "null", "tok": "empty"}
+        mode = {"sol": "null", "tok": "empty", "bh": "ok"}
         calls = {"n": 0}
 
         def fake_rpc(_url, method, _params, timeout=12):
@@ -4383,6 +4431,8 @@ class TestKeysHTTP(_TestAPIBase):
                     return None
                 return {"value": []}
             if method == "getLatestBlockhash":
+                if mode["bh"] == "fail":
+                    raise TimeoutError("blockhash unavailable")
                 return {"context": {"slot": 100}, "value": {"blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 200}}
             return None
 
@@ -4423,6 +4473,17 @@ class TestKeysHTTP(_TestAPIBase):
             count_after_tok_null = calls["n"]
             get_ctx(wallet_tok)
             self.assertGreater(calls["n"], count_after_tok_null)
+
+            wallet_no_bh = "9xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsW"
+            current["wallet"] = wallet_no_bh
+            mode["sol"] = "zero"
+            mode["tok"] = "empty"
+            mode["bh"] = "fail"
+            no_bh = get_ctx(wallet_no_bh)
+            self.assertNotIn("blockhash", no_bh)
+            count_after_no_bh = calls["n"]
+            get_ctx(wallet_no_bh)
+            self.assertGreater(calls["n"], count_after_no_bh)
             c.close()
         server.Handler._rpc_ctx_cache.clear()
 
@@ -4477,6 +4538,50 @@ class TestKeysHTTP(_TestAPIBase):
             self.assertEqual(st_rev, 400)
             self.assertNotIn("api_key", body_rev)
             self.assertGreaterEqual(confirm_mock.call_count, 2)
+
+    def test_solana_send_overlapping_retries_share_one_rpc_result(self):
+        from nacl.signing import SigningKey
+        sk = SigningKey.generate()
+        wallet = server.keys.b58encode(bytes(sk.verify_key))
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "send_shared.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "SharedSend")
+        bh = "11111111111111111111111111111111"
+        ks.record_blockhash_height(bh, 200, 100)
+        tx_b64 = base64.b64encode(_make_signed_checkout_tx(sk, intent, bh)).decode()
+        sig, _ = server.keys.parse_signed_tx(tx_b64)
+        calls = {"n": 0}
+        barrier = threading.Barrier(3)
+        results = []
+
+        def slow_send(*_args, **_kwargs):
+            calls["n"] += 1
+            time.sleep(0.3)
+            return sig
+
+        def post_send():
+            barrier.wait(timeout=3)
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", "/api/solana/send",
+                      body=json.dumps({"tx_base64": tx_b64, "intent_id": intent["intent_id"]}),
+                      headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_shared"})
+            resp = c.getresponse()
+            body = json.loads(resp.read())
+            c.close()
+            results.append((resp.status, body))
+
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.keys, "rpc_call", side_effect=slow_send):
+            threads = [threading.Thread(target=post_send) for _ in range(2)]
+            for th in threads:
+                th.start()
+            barrier.wait(timeout=3)
+            for th in threads:
+                th.join(timeout=5)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(calls["n"], 1)
+        for status, body in results:
+            self.assertEqual((status, body.get("signature")), (200, sig))
 
     def test_solana_send_definitive_preflight_releases_only_first_attempt(self):
         from nacl.signing import SigningKey

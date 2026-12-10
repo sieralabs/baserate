@@ -93,7 +93,15 @@ def _copy_sqlite_db(src, dst):
         dst_conn = None
         src_conn.close()
         src_conn = None
-        os.replace(tmp, dst)
+        try:
+            # Hard-link publication is atomic and fails instead of replacing a
+            # database concurrently created by another first-starting process.
+            os.link(tmp, dst)
+            published = True
+        except FileExistsError:
+            published = False
+        os.remove(tmp)
+        return published
     except Exception:
         try:
             os.remove(tmp)
@@ -320,10 +328,12 @@ class Handler(BaseHTTPRequestHandler):
                    extra=headers)
 
     # -- Solana Actions (blinks) -------------------------------------------
-    def _blink_error(self, status, message, retry_after=None):
+    def _blink_error(self, status, message, retry_after=None, allow=None):
         extra = blink.ACTION_HEADERS
         if retry_after is not None:
             extra = extra + [("Retry-After", str(retry_after))]
+        if allow is not None:
+            extra = extra + [("Allow", allow)]
         self._json(status, blink.error_body(message), extra=extra)
 
     def _forwarded_proto(self):
@@ -666,6 +676,7 @@ class Handler(BaseHTTPRequestHandler):
             lease_failed = False
             try:
                 balances_known = True
+                blockhash_ready = False
                 try:
                     bal = keys.rpc_call(ks.rpc_url, "getBalance", [wallet])
                     bal_val = bal.get("value") if isinstance(bal, dict) else None
@@ -755,6 +766,7 @@ class Handler(BaseHTTPRequestHandler):
                         ks.record_blockhash_height(bh_hash, bh_height, ctx_slot)
                         out["blockhash"] = bh_hash
                         out["last_valid_block_height"] = bh_height
+                        blockhash_ready = True
                     except Exception:
                         lease_failed = True
             finally:
@@ -765,7 +777,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "Checkout lease storage temporarily unavailable; retry shortly",
                                    extra=KEY_CORS + [("Retry-After", "2")])
 
-            if balances_known and ("treasury_ata_exists" not in out or out["treasury_ata_exists"] is not None):
+            if (balances_known and blockhash_ready
+                    and ("treasury_ata_exists" not in out or out["treasury_ata_exists"] is not None)):
                 with Handler._rpc_ctx_lock:
                     if len(Handler._rpc_ctx_cache) > 512:
                         stale = [
@@ -805,70 +818,100 @@ class Handler(BaseHTTPRequestHandler):
             pre_sig, tx_blockhash = keys.validate_checkout_tx(tx_b64, wallet, intent)
         except Exception as exc:
             return self._error(400, "bad_transaction", str(exc), extra=KEY_CORS)
-        # Serialize same-signature submissions before taking a shared relay
-        # slot, so duplicate retries do not starve unrelated transactions. A
-        # definitive preflight error is safe to release only when this is the
-        # first relay attempt and no overlapping relay attempt can have accepted
-        # the signed transaction.
+        # Share one in-flight relay attempt among overlapping retries for the
+        # same signed transaction. Followers use a bounded wait instead of
+        # issuing duplicate RPC submissions or consuming shared relay slots.
         send_key = (id(ks), wallet, intent_id, pre_sig)
         with Handler._send_tx_lock:
             entry = Handler._send_tx_entries.get(send_key)
             if entry is None:
-                entry = {"lock": threading.Lock(), "count": 0}
+                entry = {"event": threading.Event(), "result": None, "count": 0}
                 Handler._send_tx_entries[send_key] = entry
             entry["count"] += 1
-        entry["lock"].acquire()
-        try:
+            leader = entry["count"] == 1 and not entry["event"].is_set()
+
+        def _result_error(status, code, detail, extra=None):
+            return ("error", status, code, detail, list(extra or KEY_CORS))
+
+        def _emit_result(result):
+            if result[0] == "json":
+                return self._json(result[1], result[2], extra=result[4])
+            return self._error(result[1], result[2], result[3], extra=result[4])
+
+        def _relay_once():
             if not Handler._rpc_send_sem.acquire(timeout=0.5):
-                return self._error(
+                return _result_error(
                     503,
                     "rpc_busy",
                     "Solana transaction relay busy; retry submitting this signed transaction shortly without starting a new checkout.",
-                    extra=KEY_CORS + [("Retry-After", "2")],
+                    KEY_CORS + [("Retry-After", "2")],
                 )
             try:
-                rec, rerr = ks.record_pending_tx(wallet, intent_id, pre_sig, tx_blockhash)
-                if rerr:
-                    return self._error(400, rerr, "cannot record pending payment for intent", extra=KEY_CORS)
-                first_relay_attempt = bool(rec and not rec.get("resubmitted"))
                 try:
-                    sig = keys.rpc_call(
-                        ks.rpc_url,
-                        "sendTransaction",
-                        [tx_b64, {"encoding": "base64", "skipPreflight": False,
-                                  "preflightCommitment": "confirmed"}],
-                        timeout=15,
-                    )
-                except keys.RPCError as exc:
-                    detail = str(exc)
-                    if first_relay_attempt and keys.is_definitive_send_rejection(exc):
-                        if ks.release_pending_tx(wallet, intent_id, pre_sig):
-                            detail = (
-                                f"{detail}; rejected during preflight before broadcast, "
-                                "so this checkout reservation was released for a corrected replacement"
-                            )
-                    return self._error(400, "rpc_send_failed", detail, extra=KEY_CORS)
-                except (TimeoutError, urllib.error.URLError, OSError, EOFError, json.JSONDecodeError) as exc:
-                    return self._error(
-                        502,
-                        "rpc_send_ambiguous",
-                        f"Solana RPC connection timed out or dropped after transaction submission ({exc}); confirm status safely without paying again.",
-                        extra=KEY_CORS,
-                    )
-                if not isinstance(sig, str) or sig.strip() != pre_sig:
-                    return self._error(
-                        502,
-                        "rpc_send_ambiguous",
-                        "Solana RPC did not acknowledge the expected transaction signature; retry safely without paying again.",
-                        extra=KEY_CORS,
-                    )
-                return self._json(200, {"ok": True, "signature": pre_sig}, extra=KEY_CORS)
-            except Exception as exc:
-                return self._error(400, "rpc_send_failed", str(exc), extra=KEY_CORS)
+                    rec, rerr = ks.record_pending_tx(wallet, intent_id, pre_sig, tx_blockhash)
+                    if rerr:
+                        return _result_error(400, rerr, "cannot record pending payment for intent")
+                    first_relay_attempt = bool(rec and not rec.get("resubmitted"))
+                    try:
+                        sig = keys.rpc_call(
+                            ks.rpc_url,
+                            "sendTransaction",
+                            [tx_b64, {"encoding": "base64", "skipPreflight": False,
+                                      "preflightCommitment": "confirmed"}],
+                            timeout=15,
+                        )
+                    except keys.RPCError as exc:
+                        detail = str(exc)
+                        if first_relay_attempt and keys.is_definitive_send_rejection(exc):
+                            if ks.release_pending_tx(wallet, intent_id, pre_sig):
+                                detail = (
+                                    f"{detail}; rejected during preflight before broadcast, "
+                                    "so this checkout reservation was released for a corrected replacement"
+                                )
+                        return _result_error(400, "rpc_send_failed", detail)
+                    except (TimeoutError, urllib.error.URLError, OSError, EOFError, json.JSONDecodeError) as exc:
+                        return _result_error(
+                            502,
+                            "rpc_send_ambiguous",
+                            f"Solana RPC connection timed out or dropped after transaction submission ({exc}); confirm status safely without paying again.",
+                        )
+                    if not isinstance(sig, str) or sig.strip() != pre_sig:
+                        return _result_error(
+                            502,
+                            "rpc_send_ambiguous",
+                            "Solana RPC did not acknowledge the expected transaction signature; retry safely without paying again.",
+                        )
+                    return ("json", 200, {"ok": True, "signature": pre_sig}, None, KEY_CORS)
+                except Exception as exc:
+                    return _result_error(400, "rpc_send_failed", str(exc))
             finally:
                 Handler._rpc_send_sem.release()
+
+        try:
+            if leader:
+                result = _relay_once()
+                with Handler._send_tx_lock:
+                    entry["result"] = result
+                    entry["event"].set()
+            else:
+                if entry["event"].wait(timeout=20.0):
+                    result = entry["result"]
+                else:
+                    result = _result_error(
+                        503,
+                        "rpc_busy",
+                        "Solana relay is still submitting this signed transaction; retry shortly without starting a new checkout.",
+                        KEY_CORS + [("Retry-After", "2")],
+                    )
+            if result is None:
+                result = _result_error(
+                    503,
+                    "rpc_busy",
+                    "Solana relay result was unavailable; retry this signed transaction shortly.",
+                    KEY_CORS + [("Retry-After", "2")],
+                )
+            return _emit_result(result)
         finally:
-            entry["lock"].release()
             with Handler._send_tx_lock:
                 entry["count"] -= 1
                 if entry["count"] <= 0:
@@ -984,7 +1027,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, err, "JSON object expected")
         intent_id = str(data.get("intent_id") or "").strip()
         tx_sig = str(data.get("tx_signature") or "").strip()
-        rotate = bool(data.get("rotate"))
+        rotate_value = data.get("rotate", False)
+        if not isinstance(rotate_value, bool):
+            return self._error(400, "bad_rotate", "rotate must be a JSON boolean")
+        rotate = rotate_value
         ks, _ = self._keystore()
         ckey = (id(ks), wallet, intent_id, tx_sig)
 
@@ -1286,7 +1332,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/actions.json":
             return "GET, HEAD, OPTIONS"
         if path == "/api/blink" or path.startswith("/api/blink/"):
-            return "GET, POST, OPTIONS"
+            return "GET, HEAD, POST, OPTIONS"
         if path in ("/api/score", "/api/pool", "/api/ask", "/api/featured"):
             return "GET, HEAD, OPTIONS"
         if path in KEY_ROUTE_METHODS:
@@ -1359,7 +1405,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._auth_session_delete()
             elif self._is_blink_path(path):
-                self._blink_error(405, "blinks use GET, POST and OPTIONS")
+                self._blink_error(405, "blinks use GET, HEAD, POST and OPTIONS", allow=self._allow_for_path(path))
             else:
                 allow = self._allow_for_path(path)
                 self._error(405, "method_not_allowed", f"{allow} only",
@@ -1404,7 +1450,7 @@ class Handler(BaseHTTPRequestHandler):
         self.status = None
         path = self._url()[0]
         if self._is_blink_path(path):
-            self._blink_error(405, "blinks use GET, POST and OPTIONS")
+            self._blink_error(405, "blinks use GET, HEAD, POST and OPTIONS", allow=self._allow_for_path(path))
         else:
             allow = self._allow_for_path(path)
             self._error(405, "method_not_allowed", f"{allow} only",
