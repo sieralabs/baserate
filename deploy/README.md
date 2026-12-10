@@ -25,16 +25,19 @@ server with `--host 0.0.0.0 --port 3000 --trust-proxy`:
   other container on the Docker network. Delete any pre-existing subnet
   rule allowing `172.18.0.0/16` to port 3000 (`ufw status numbered` then
   `ufw delete <num>`) before enabling `--trust-proxy`, and allow only the
-  `coolify-proxy` container's IP (installed in step 1 below). **Proxy IP contract:** step 1 pins port `3000` to `coolify-proxy`'s current container IPv4 address — either configure a static IPv4 for `coolify-proxy` in its Docker Compose network configuration, or re-run step 1 and re-verify `https://baserate.sieralabs.com/api/health` whenever `coolify-proxy` is recreated or upgraded so a new container IP does not break the public route.
+  `coolify-proxy` container's IP (installed in step 3 below). **Proxy IP contract:** step 3 pins port `3000` to `coolify-proxy`'s current container IPv4 address — either configure a static IPv4 for `coolify-proxy` in its Docker Compose network configuration, or re-run step 3 and re-verify `https://baserate.sieralabs.com/api/health` whenever `coolify-proxy` is recreated or upgraded so a new container IP does not break the public route.
 - `--trust-proxy` makes the per-client rate limiter use the last
   `X-Forwarded-For` hop instead of the Traefik container's own address.
   Only use it behind exactly one reverse proxy.
 
 ## Install
 
-If the server was started by hand (nohup), stop that process first — as long
-as it holds `127.0.0.1:3000`, the unit's bind retries and the loopback checks
-below keep passing against the old process, which Traefik cannot reach.
+If the server was started by hand (nohup), leave it running until the
+snapshot in step 2: the install identifies it in step 0, records its launch
+details for rollback, and stops it only after preflight succeeds. As long as
+it holds `127.0.0.1:3000`, the unit's bind retries and the loopback checks
+below can otherwise keep passing against the old process, which Traefik
+cannot reach.
 
 ```bash
 # 0. verify we are in the unit's WorkingDirectory checkout (/root/long-tail/baserate)
@@ -86,21 +89,209 @@ if conflicts:
 print(" ".join(legacy))
 PY
 ) || exit 1
-# (`legacy_pids` are stopped after preflight, cert, and dependency prep succeed below)
+# (`legacy_pids` are stopped only after preflight, cert, dependency, TLS-flag,
+#  and recovery-point preparation succeed below)
 
-# 1. firewall FIRST (before starting --trust-proxy): inspect coolify-proxy IP,
-#    purge stale port-3000 allow/limit rules, allow ONLY the current proxy IP, and verify
-#    effective policy (including UFW application profiles, LIMIT rules, and port ranges).
-#    Note: re-run this block if coolify-proxy is recreated without a static IPv4.
+# 1. prepare the backend origin TLS cert (SAN 172.18.0.1 & 127.0.0.1) and
+#    dependencies WITHOUT touching the live backend yet. The TLS-capable server
+#    comes from companion PR #6; verify both flags before stopping any working
+#    origin so a wrong merge order cannot extend the outage.
+mkdir -p /etc/baserate/tls /data/coolify/proxy/dynamic || exit 1
+if [ ! -s /etc/baserate/tls/origin.crt ] || [ ! -s /etc/baserate/tls/origin.key ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout /etc/baserate/tls/origin.key \
+    -out /etc/baserate/tls/origin.crt \
+    -subj "/CN=baserate-origin" \
+    -addext "subjectAltName=IP:172.18.0.1,IP:127.0.0.1,DNS:localhost" || exit 1
+  chmod 600 /etc/baserate/tls/origin.key || exit 1
+fi
+if [ ! -d .venv ]; then
+  python3 -m venv .venv || exit 1
+fi
+.venv/bin/pip install -r requirements.txt || exit 1
+server_help=$(.venv/bin/python web/server.py --help 2>&1) || exit 1
+if ! printf '%s\n' "$server_help" | grep -q -- '--tls-cert' || ! printf '%s\n' "$server_help" | grep -q -- '--tls-key'; then
+  echo "web/server.py lacks --tls-cert/--tls-key; deploy companion PR #6 before this cutover" >&2
+  exit 1
+fi
+
+# 2. snapshot the pre-cutover recovery point exactly once. Retries reuse this
+#    first snapshot instead of overwriting it with the failed TLS unit/route.
+#    For a hand-started server, capture argv, cwd, environment, uid/gid/groups so
+#    rollback can restart that process under its original owner. The environment
+#    may contain secrets, so the directory and JSON are root-only.
+recovery_dir=/etc/baserate/precutover
+# A snapshot without `cutover-started` belongs to an attempt that aborted during
+# preflight, before firewall/unit/route mutation. Move it aside rather than letting
+# that stale preflight snapshot become the recovery point for a later, changed host.
+if [ -e "$recovery_dir" ] && [ ! -f "$recovery_dir/cutover-started" ]; then
+  stale_dir="$recovery_dir.stale-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mv "$recovery_dir" "$stale_dir" || exit 1
+  echo "moved unused preflight recovery snapshot to $stale_dir"
+fi
+if [ -e "$recovery_dir" ]; then
+  echo "reusing existing pre-cutover recovery point at $recovery_dir"
+  [ -f "$recovery_dir/legacy-processes.json" ] || { echo "incomplete recovery point; inspect/preserve it before continuing" >&2; exit 1; }
+else
+  # Build in a private staging directory and atomically publish only a complete
+  # snapshot. If interrupted, inert precutover.new.* directories can be inspected
+  # or removed manually; a visible precutover directory is never half-written.
+  staging_dir=$(mktemp -d /etc/baserate/precutover.new.XXXXXX) || exit 1
+  chmod 700 "$staging_dir" || exit 1
+  if [ -f /etc/systemd/system/baserate-web.service ]; then
+    cp -p /etc/systemd/system/baserate-web.service "$staging_dir/baserate-web.service" || exit 1
+    unit_enabled_state=$(systemctl is-enabled baserate-web.service 2>/dev/null || true)
+    printf '%s\n' "${unit_enabled_state:-disabled}" > "$staging_dir/unit-enabled-state" || exit 1
+  else
+    touch "$staging_dir/baserate-web.service.absent" || exit 1
+  fi
+  if [ -f /data/coolify/proxy/dynamic/baserate.yaml ]; then
+    cp -p /data/coolify/proxy/dynamic/baserate.yaml "$staging_dir/baserate.yaml" || exit 1
+  else
+    touch "$staging_dir/baserate.yaml.absent" || exit 1
+  fi
+  if [ -f /data/coolify/proxy/dynamic/baserate-origin.crt ]; then
+    cp -p /data/coolify/proxy/dynamic/baserate-origin.crt "$staging_dir/baserate-origin.crt" || exit 1
+  else
+    touch "$staging_dir/baserate-origin.crt.absent" || exit 1
+  fi
+  # Snapshot UFW's raw user rule files before the firewall rewrite below. Restoring
+  # these files is more faithful than trying to reconstruct rules and ordering from
+  # human-readable `ufw status` output.
+  if [ -f /etc/ufw/user.rules ]; then
+    cp -p /etc/ufw/user.rules "$staging_dir/ufw-user.rules" || exit 1
+  else
+    touch "$staging_dir/ufw-user.rules.absent" || exit 1
+  fi
+  if [ -f /etc/ufw/user6.rules ]; then
+    cp -p /etc/ufw/user6.rules "$staging_dir/ufw-user6.rules" || exit 1
+  else
+    touch "$staging_dir/ufw-user6.rules.absent" || exit 1
+  fi
+  # Record whether the public route was healthy before cutover. Rollback uses this
+  # as a strict gate only when there was a working public baseline to restore.
+  if curl -sf --max-time 10 https://baserate.sieralabs.com/api/health 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+    pre_cutover_public=1
+  else
+    pre_cutover_public=0
+  fi
+  printf '%s\n' "$pre_cutover_public" > "$staging_dir/public-health-before" || exit 1
+  python3 - "$staging_dir" $legacy_pids <<'PY' || exit 1
+import json, os, sys
+recovery_dir = sys.argv[1]
+entries = []
+for pid_text in sys.argv[2:]:
+    if not pid_text.isdigit():
+        sys.exit(f"invalid legacy pid: {pid_text}")
+    pid = int(pid_text)
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode("utf-8", "surrogateescape") for a in f.read().split(b"\0") if a]
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            env = [a.decode("utf-8", "surrogateescape") for a in f.read().split(b"\0") if a]
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+        exe = os.readlink(f"/proc/{pid}/exe")
+        status = {}
+        with open(f"/proc/{pid}/status", encoding="utf-8") as f:
+            for line in f:
+                key, _, value = line.partition(":")
+                if key in ("Uid", "Gid", "Groups"):
+                    status[key] = value.split()
+    except OSError as exc:
+        sys.exit(f"could not snapshot legacy pid {pid}: {exc}")
+    # Re-validate the exact server script while snapshotting: the pid could have
+    # exited and been reused between the port scan and this capture.
+    script = None
+    for a in argv[1:]:
+        if a in ("-", "-c", "-m", "-W", "-X") or a.startswith(("-c", "-m", "-W", "-X")):
+            script = None
+            break
+        if a.startswith("-"):
+            continue
+        script = os.path.realpath(a if os.path.isabs(a) else os.path.join(cwd, a))
+        break
+    if script != "/root/long-tail/baserate/web/server.py":
+        sys.exit(f"legacy pid {pid} no longer matches web/server.py; refusing to snapshot it")
+    uid = int(status.get("Uid", ["0"])[0])
+    gid = int(status.get("Gid", ["0"])[0])
+    groups = [int(x) for x in status.get("Groups", []) if x.isdigit()]
+    entries.append({
+        "pid": pid, "argv": argv, "cwd": cwd, "env": env, "exe": exe,
+        "uid": uid, "gid": gid, "groups": groups,
+    })
+out = os.path.join(recovery_dir, "legacy-processes.json")
+with open(out, "x", encoding="utf-8") as f:
+    json.dump({"processes": entries}, f, indent=2)
+    f.write("\n")
+os.chmod(out, 0o600)
+with open(os.path.join(recovery_dir, "legacy-count"), "x", encoding="utf-8") as f:
+    f.write(str(len(entries)) + "\n")
+PY
+  mv -T "$staging_dir" "$recovery_dir" || exit 1
+fi
+
+# 3. firewall before starting --trust-proxy: inspect coolify-proxy IP,
+#    insert the exact proxy allow as rule 1 BEFORE removing stale allowances, then
+#    remove stale port-3000 allow/limit rules below it. This ordering preserves proxy
+#    access if replacement is interrupted and puts the exemption ahead of any broad
+#    port-3000 DENY/REJECT rule. Note: re-run this block if coolify-proxy is recreated
+#    without a static IPv4.
 proxy_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{println}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$')
 if [ "$(printf '%s\n' "$proxy_ip" | grep -c .)" != "1" ]; then
   echo "expected exactly one coolify-proxy IPv4 address, got: $proxy_ip" >&2
   exit 1
 fi
-while rule_num=$(ufw status numbered 2>/dev/null | sed -En 's/^\[[[:space:]]*([0-9]+)\][[:space:]]+3000(\/tcp)?([[:space:]]+\(v6\))?[[:space:]]+(ALLOW|LIMIT)[[:space:]]+IN([[:space:]]|$).*/\1/p' | head -n1); [ -n "$rule_num" ]; do
-  ufw --force delete "$rule_num" || exit 1
-done
-ufw allow in from "$proxy_ip" to any port 3000 proto tcp || exit 1
+# If UFW skips this as a duplicate of a lower-priority rule, the validator below
+# aborts before deleting anything rather than risking a firewall gap; rerun retries
+# after a partially completed cutover still pass because the first inserted copy is
+# already rule 1. Mark the snapshot as live immediately before the first firewall
+# mutation; older snapshots without this marker are safe to refresh on retry.
+touch "$recovery_dir/cutover-started" || exit 1
+ufw insert 1 allow in from "$proxy_ip" to any port 3000 proto tcp || exit 1
+python3 - "$proxy_ip" <<'PY' || exit 1
+import re, subprocess, sys
+proxy_ip = sys.argv[1]
+out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+rule_re = re.compile(
+    r"^\[\s*(?P<num>\d+)\]\s+"
+    r"(?P<to>.*?)\s{2,}"
+    r"(?P<action>ALLOW|LIMIT|DENY|REJECT)\s+"
+    r"(?P<direction>IN|OUT|FWD)\s+"
+    r"(?P<src>.*?)(?:\s+#.*)?$"
+)
+rules = []
+for line in out.splitlines():
+    m = rule_re.match(line)
+    if not m:
+        continue
+    dest = re.sub(r"\s*\(v6\)", "", m.group("to")).strip().lower()
+    src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip()
+    src0 = src.split()[0] if src.split() else ""
+    if src0.endswith("/32"):
+        src0 = src0[:-3]
+    rules.append({
+        "num": int(m.group("num")),
+        "dest": dest,
+        "action": m.group("action"),
+        "direction": m.group("direction"),
+        "src": src0,
+        "direct3000": dest in ("3000", "3000/tcp"),
+    })
+desired = any(
+    r["num"] == 1 and r["action"] == "ALLOW" and r["direction"] == "IN"
+    and r["direct3000"] and r["src"] == proxy_ip
+    for r in rules
+)
+if not desired:
+    sys.exit("exact coolify-proxy allow is not UFW rule 1; leaving stale port-3000 rules untouched")
+stale = [
+    r["num"] for r in rules
+    if r["num"] != 1 and r["action"] in ("ALLOW", "LIMIT")
+    and r["direction"] == "IN" and r["direct3000"]
+]
+for num in sorted(stale, reverse=True):
+    subprocess.run(["ufw", "--force", "delete", str(num)], check=True)
+PY
 UFW_OUT=$(ufw status verbose) || exit 1
 export UFW_OUT
 python3 - "$proxy_ip" <<'PY' || exit 1
@@ -182,40 +373,42 @@ for line in txt.splitlines():
         sys.exit(f"UFW exposes port 3000 to non-proxy source: {line}")
 PY
 
-# 2. backend origin TLS cert (SAN 172.18.0.1 & 127.0.0.1) + systemd unit
-#    CUTOVER NOTE (existing HTTP->3000 installs): switching the origin to TLS-only in Step 2
-#    before Step 4 installs baserate-origin.crt and updates baserate.yaml creates a planned
-#    ~30-60s public outage window while Step 3 verifies https://172.18.0.1:3000/api/health
-#    (origin-only readiness passes before the public Traefik route is switched).
-#    Back up both files first so either side can be rolled back cleanly if Step 3 aborts:
-mkdir -p /etc/baserate/tls /data/coolify/proxy/dynamic || exit 1
-if [ -f /etc/systemd/system/baserate-web.service ]; then
-  cp /etc/systemd/system/baserate-web.service /etc/baserate/baserate-web.service.bak || exit 1
-fi
-if [ -f /data/coolify/proxy/dynamic/baserate.yaml ]; then
-  cp /data/coolify/proxy/dynamic/baserate.yaml /etc/baserate/baserate.yaml.bak || exit 1
-fi
-if [ ! -s /etc/baserate/tls/origin.crt ] || [ ! -s /etc/baserate/tls/origin.key ]; then
-  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-    -keyout /etc/baserate/tls/origin.key \
-    -out /etc/baserate/tls/origin.crt \
-    -subj "/CN=baserate-origin" \
-    -addext "subjectAltName=IP:172.18.0.1,IP:127.0.0.1,DNS:localhost" || exit 1
-  chmod 600 /etc/baserate/tls/origin.key || exit 1
-fi
-if [ ! -d .venv ]; then
-  python3 -m venv .venv || exit 1
-fi
-.venv/bin/pip install -r requirements.txt || exit 1
+# 4. only now install the TLS unit and retire the legacy listener.
+#    CUTOVER NOTE (existing HTTP->3000 installs): switching the origin to TLS-only
+#    before Step 6 installs baserate-origin.crt and updates baserate.yaml creates a
+#    planned ~30-60s public outage window while the origin-only readiness check runs.
 cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service || exit 1
 systemctl daemon-reload || exit 1
 systemctl enable baserate-web.service || exit 1
 for pid in $legacy_pids; do
   kill "$pid" || exit 1
 done
+if [ -n "$legacy_pids" ]; then
+  legacy_listeners_stopped=0
+  deadline=$((SECONDS + 15))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    listen_pids=$(ss -tlnpH 'sport = :3000' | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | sort -u)
+    still_listening=0
+    for pid in $legacy_pids; do
+      if printf '%s\n' "$listen_pids" | grep -qx "$pid"; then
+        still_listening=1
+        break
+      fi
+    done
+    if [ "$still_listening" = "0" ]; then
+      legacy_listeners_stopped=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$legacy_listeners_stopped" != "1" ]; then
+    echo "legacy process still owns port 3000 after SIGTERM; investigate before cutover" >&2
+    exit 1
+  fi
+fi
 systemctl restart baserate-web.service || exit 1
 
-# 3. wait for the managed process itself (MainPID matching port 3000 listener
+# 5. wait for the managed process itself (MainPID matching port 3000 listener
 #    and HTTPS bridge health passing); abort on elapsed-time deadline (60s)
 ready=0
 deadline=$((SECONDS + 60))
@@ -233,20 +426,234 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   sleep 3
 done
 if [ "$ready" != "1" ]; then
-  echo "managed listener not ready on port 3000 (MainPID=$main_pid, listeners=$listen_pids); aborting" >&2
+  echo "managed listener not ready on port 3000 (MainPID=$main_pid, listeners=$listen_pids); use the rollback block below" >&2
   exit 1
 fi
 
-# 4. Traefik dynamic route + origin CA cert (installed last after firewall & TLS readiness;
-#    if Step 3 or public verification below fails mid-cutover, restore /etc/baserate/*.bak,
-#    run `systemctl daemon-reload && systemctl restart baserate-web.service`, and verify
-#    both local port 3000 and https://baserate.sieralabs.com/api/health)
-cp /etc/baserate/tls/origin.crt /data/coolify/proxy/dynamic/baserate-origin.crt
-cp deploy/baserate.yaml /data/coolify/proxy/dynamic/baserate.yaml
-python3 -c "import yaml; yaml.safe_load(open('/data/coolify/proxy/dynamic/baserate.yaml'))"
+# 6. Traefik dynamic route + origin CA cert (installed last after firewall & TLS
+#    readiness). Verify the real public Coolify proxy path before archiving the
+#    recovery point or ending the cutover; if this fails, use the rollback block below.
+cp /etc/baserate/tls/origin.crt /data/coolify/proxy/dynamic/baserate-origin.crt || exit 1
+cp deploy/baserate.yaml /data/coolify/proxy/dynamic/baserate.yaml || exit 1
+python3 -c "import yaml; yaml.safe_load(open('/data/coolify/proxy/dynamic/baserate.yaml'))" || exit 1
+public_ready=0
+deadline=$((SECONDS + 90))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  rem=$((deadline - SECONDS))
+  req_to=$((rem < 5 ? rem : 5))
+  [ "$req_to" -lt 1 ] && req_to=1
+  if curl -sf --max-time "$req_to" https://baserate.sieralabs.com/api/health 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+    public_ready=1
+    break
+  fi
+  sleep 3
+done
+if [ "$public_ready" != "1" ]; then
+  echo "public Coolify path did not become ready; use the rollback block below before retrying" >&2
+  exit 1
+fi
+archive_root=/etc/baserate/recovery-archive
+mkdir -p "$archive_root" || exit 1
+chmod 700 "$archive_root" || exit 1
+archive_dir="$archive_root/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+mv "$recovery_dir" "$archive_dir" || exit 1
+printf 'cutover complete; pre-cutover recovery archived at %s\n' "$archive_dir"
 ```
 
 DNS is the existing `*.sieralabs.com` wildcard — no DNS change is needed.
+
+## Roll back a failed cutover
+
+Use this only while `/etc/baserate/precutover` still exists (that is, before the
+public verification above has archived a successful cutover). The rollback restores
+the first pre-cutover unit/route snapshot, removes files that did not exist before
+the attempt, and restarts a captured hand-started server with its original argv,
+working directory, environment, uid/gid, and supplementary groups. It also
+restores the raw pre-cutover UFW user rule files and reloads UFW, so neither the
+new exact proxy rule nor any stale-rule deletion remains active after rollback.
+
+```bash
+cd /root/long-tail/baserate || exit 1
+recovery_dir=/etc/baserate/precutover
+[ -d "$recovery_dir" ] || { echo "no preserved pre-cutover recovery point at $recovery_dir" >&2; exit 1; }
+[ -f "$recovery_dir/legacy-processes.json" ] || { echo "incomplete recovery point; refusing to guess" >&2; exit 1; }
+[ -f "$recovery_dir/cutover-started" ] || { echo "snapshot exists but cutover never started; no rollback is needed" >&2; exit 1; }
+legacy_count=$(cat "$recovery_dir/legacy-count" 2>/dev/null || printf '0')
+case $legacy_count in ''|*[!0-9]*) legacy_count=0;; esac
+
+# Stop the attempted TLS unit first so systemd cannot rebind port 3000 while the
+# original backend is being restored.
+systemctl stop baserate-web.service 2>/dev/null || true
+systemctl disable baserate-web.service 2>/dev/null || true
+
+unit_restored=0
+if [ -f "$recovery_dir/baserate-web.service" ]; then
+  cp -p "$recovery_dir/baserate-web.service" /etc/systemd/system/baserate-web.service || exit 1
+  unit_restored=1
+else
+  rm -f /etc/systemd/system/baserate-web.service || exit 1
+fi
+systemctl daemon-reload || exit 1
+if [ "$unit_restored" = "1" ]; then
+  unit_enabled_state=$(cat "$recovery_dir/unit-enabled-state" 2>/dev/null || printf 'disabled')
+  if [ "$unit_enabled_state" = "enabled" ]; then
+    systemctl enable baserate-web.service || exit 1
+  fi
+fi
+
+# A captured hand-started listener was the serving backend, so it takes precedence
+# even if a stale unit file also existed. Otherwise restart the backed-up unit.
+if [ "$legacy_count" -gt 0 ]; then
+  systemctl stop baserate-web.service 2>/dev/null || true
+  python3 - "$recovery_dir/legacy-processes.json" <<'PY' || exit 1
+import json, os, subprocess, sys
+path = sys.argv[1]
+recovery_dir = os.path.dirname(path)
+with open(path, encoding="utf-8") as f:
+    data = json.load(f)
+entries = data.get("processes", []) if isinstance(data, dict) else data
+started = []
+for ent in entries:
+    argv = ent.get("argv") or []
+    if not argv:
+        sys.exit("captured legacy process has an empty argv")
+    cwd = ent.get("cwd") or "/"
+    env = {}
+    for item in ent.get("env", []):
+        key, sep, value = item.partition("=")
+        if sep:
+            env[key] = value
+    uid = int(ent.get("uid", 0))
+    gid = int(ent.get("gid", 0))
+    groups = [int(x) for x in ent.get("groups", [])]
+
+    def demote(uid=uid, gid=gid, groups=groups):
+        os.setgroups(groups)
+        os.setgid(gid)
+        os.setuid(uid)
+
+    log_path = os.path.join(recovery_dir, f"legacy-restore-{ent.get('pid', 'unknown')}.log")
+    try:
+        with open(log_path, "ab") as log:
+            proc = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                preexec_fn=demote,
+                close_fds=True,
+            )
+    except Exception as exc:
+        sys.exit(f"could not restart legacy argv {argv!r}: {exc}")
+    started.append(str(proc.pid))
+if started:
+    with open(os.path.join(recovery_dir, "restored-legacy-pids"), "w", encoding="utf-8") as f:
+        f.write(" ".join(started) + "\n")
+    print("started legacy process(es): " + " ".join(started))
+PY
+elif [ "$unit_restored" = "1" ]; then
+  systemctl restart baserate-web.service || exit 1
+fi
+
+# Restore the exact pre-cutover UFW user rules (including their original ordering)
+# before evaluating proxy reachability. The cutover inserts the replacement proxy
+# rule before deleting stale rules so access is preserved during the attempt; this
+# rollback then returns the persisted firewall state to exactly what was snapshotted.
+if [ -f "$recovery_dir/ufw-user.rules" ]; then
+  cp -p "$recovery_dir/ufw-user.rules" /etc/ufw/user.rules || exit 1
+else
+  rm -f /etc/ufw/user.rules || exit 1
+fi
+if [ -f "$recovery_dir/ufw-user6.rules" ]; then
+  cp -p "$recovery_dir/ufw-user6.rules" /etc/ufw/user6.rules || exit 1
+else
+  rm -f /etc/ufw/user6.rules || exit 1
+fi
+ufw reload || exit 1
+
+# Restore the exact pre-cutover Traefik files, or remove files introduced by the
+# failed cutover when there was no pre-existing file to restore.
+if [ -f "$recovery_dir/baserate.yaml" ]; then
+  cp -p "$recovery_dir/baserate.yaml" /data/coolify/proxy/dynamic/baserate.yaml || exit 1
+else
+  rm -f /data/coolify/proxy/dynamic/baserate.yaml || exit 1
+fi
+if [ -f "$recovery_dir/baserate-origin.crt" ]; then
+  cp -p "$recovery_dir/baserate-origin.crt" /data/coolify/proxy/dynamic/baserate-origin.crt || exit 1
+else
+  rm -f /data/coolify/proxy/dynamic/baserate-origin.crt || exit 1
+fi
+
+# Verify that the restored backend—not a still-running failed TLS unit—owns port
+# 3000 before declaring rollback complete. If neither a legacy process nor a
+# backed-up unit existed, this check is skipped because the correct rollback state
+# is no listener at all.
+if [ "$legacy_count" -gt 0 ]; then
+  restored_pids=$(cat "$recovery_dir/restored-legacy-pids" 2>/dev/null || true)
+  expected_listeners=$(printf '%s\n' $restored_pids | sed '/^$/d' | sort -u)
+  listener_ready=0
+  deadline=$((SECONDS + 60))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    listen_pids=$(ss -tlnpH 'sport = :3000' | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | sort -u)
+    if [ -n "$expected_listeners" ] && [ "$listen_pids" = "$expected_listeners" ]; then
+      listener_ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$listener_ready" != "1" ]; then
+    echo "restored legacy process(es) do not own port 3000 (expected=$expected_listeners, listeners=$listen_pids)" >&2
+    exit 1
+  fi
+elif [ "$unit_restored" = "1" ]; then
+  listener_ready=0
+  deadline=$((SECONDS + 60))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    main_pid=$(systemctl show -p MainPID --value baserate-web.service)
+    listen_pids=$(ss -tlnpH 'sport = :3000' | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | sort -u)
+    if [ -n "$main_pid" ] && [ "$main_pid" != "0" ] && [ "$listen_pids" = "$main_pid" ]; then
+      listener_ready=1
+      break
+    fi
+    sleep 2
+  done
+  if [ "$listener_ready" != "1" ]; then
+    echo "restored unit does not own port 3000 (MainPID=$main_pid, listeners=$listen_pids)" >&2
+    exit 1
+  fi
+fi
+
+# If the pre-cutover public route was healthy, require that health again before
+# declaring rollback complete. If it was already broken, skip this strict gate:
+# rollback's job is to restore the prior state, not to repair a pre-existing outage.
+pre_cutover_public=$(cat "$recovery_dir/public-health-before" 2>/dev/null || printf '0')
+if [ -f "$recovery_dir/baserate.yaml" ] && [ "$pre_cutover_public" = "1" ]; then
+  rollback_public_ready=0
+  deadline=$((SECONDS + 90))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    rem=$((deadline - SECONDS))
+    req_to=$((rem < 5 ? rem : 5))
+    [ "$req_to" -lt 1 ] && req_to=1
+    if curl -sf --max-time "$req_to" https://baserate.sieralabs.com/api/health 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
+      rollback_public_ready=1
+      break
+    fi
+    sleep 3
+  done
+  if [ "$rollback_public_ready" != "1" ]; then
+    echo "rollback did not restore the previously healthy public Coolify path" >&2
+    exit 1
+  fi
+fi
+```
+
+The archived or still-pending recovery snapshot can contain process environment
+secrets. Keep `/etc/baserate/recovery-archive` root-only and prune old archives
+once the TLS cutover has been stable and the rollback snapshot is no longer
+needed.
 
 ## Verify
 
