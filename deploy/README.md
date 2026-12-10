@@ -58,22 +58,35 @@ cd /root/long-tail/baserate || exit 1
 
 unit_pid=$(systemctl show -p MainPID --value baserate-web.service \
            2>/dev/null || echo 0)
-legacy_pids=$(python3 - "$unit_pid" <<'PY' || exit 1
-import os, re, subprocess, sys
+legacy_scan=$(python3 - "$unit_pid" <<'PY' || exit 1
+import json, os, re, subprocess, sys
 unit_pid = sys.argv[1]
+
+def proc_starttime(pid):
+    with open(f"/proc/{pid}/stat", encoding="utf-8", errors="surrogateescape") as f:
+        stat = f.read()
+    return stat[stat.rfind(")") + 2:].split()[19]
+
 out = subprocess.check_output(["ss", "-tlnpH", "sport = :3000"], text=True)
 pids = sorted(set(re.findall(r"pid=(\d+)", out)))
-legacy, conflicts = [], []
+legacy, conflicts, scan_entries = [], [], []
 for pid in pids:
     if pid == unit_pid:
         continue
     try:
         exe = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
         cwd = os.readlink(f"/proc/{pid}/cwd")
+        with open(f"/proc/{pid}/cgroup", encoding="utf-8", errors="replace") as f:
+            cgroup = f.read()
         with open(f"/proc/{pid}/cmdline", "rb") as f:
-            argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
-    except OSError:
+            argv = [a.decode("utf-8", "surrogateescape") for a in f.read().split(b"\0") if a]
+        starttime = proc_starttime(pid)
+    except (OSError, IndexError):
         conflicts.append(f"pid {pid} (unreadable)")
+        continue
+    # Membership in the service cgroup is race-free compared with comparing a
+    # MainPID read before the scan: systemd may replace that PID while ss runs.
+    if "baserate-web.service" in cgroup:
         continue
     if not exe.startswith("python"):
         conflicts.append(f"pid {pid} (exe={exe})")
@@ -89,14 +102,52 @@ for pid in pids:
         break
     if script == "/root/long-tail/baserate/web/server.py":
         legacy.append(pid)
+        scan_entries.append({
+            "pid": int(pid), "argv": argv, "cwd": cwd, "starttime": starttime,
+        })
     else:
         conflicts.append(f"pid {pid} (script={script})")
+
+# A rollback retry can leave a valid replacement in its long startup phase before
+# it binds port 3000. Rollback records those replacements with their start times;
+# include still-live matches as stop targets even though ss cannot see them yet.
+restored_meta = "/etc/baserate/precutover/restored-legacy-processes.jsonl"
+if os.path.exists(restored_meta):
+    try:
+        with open(restored_meta, encoding="utf-8") as f:
+            restored_records = [json.loads(line) for line in f if line.strip()]
+        for ent in restored_records:
+            pid = int(ent.get("pid", 0))
+            pid_text = str(pid)
+            if pid_text in legacy:
+                continue
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    argv = [a.decode("utf-8", "surrogateescape") for a in f.read().split(b"\0") if a]
+                cwd = os.readlink(f"/proc/{pid}/cwd")
+                starttime = proc_starttime(pid)
+            except (OSError, IndexError):
+                continue
+            if (
+                argv == (ent.get("argv") or [])
+                and cwd == (ent.get("cwd") or "/")
+                and starttime == str(ent.get("starttime", ""))
+            ):
+                legacy.append(pid_text)
+                scan_entries.append({
+                    "pid": pid, "argv": argv, "cwd": cwd, "starttime": starttime,
+                })
+    except (OSError, ValueError) as exc:
+        conflicts.append(f"unreadable restored legacy metadata ({exc})")
 if conflicts:
     sys.stderr.write("port 3000 conflict(s): " + ", ".join(conflicts) + "; aborting without stopping legacy server\n")
     sys.exit(1)
 print(" ".join(legacy))
+print(json.dumps({"processes": scan_entries}, separators=(",", ":")))
 PY
 ) || exit 1
+legacy_pids=$(printf '%s\n' "$legacy_scan" | sed -n '1p')
+legacy_scan_json=$(printf '%s\n' "$legacy_scan" | sed -n '2p')
 # (`legacy_pids` are stopped only after preflight, cert, dependency, TLS-flag,
 #  and recovery-point preparation succeed below)
 
@@ -270,9 +321,10 @@ fi
 # only coolify-proxy from it. A deny/reject whose source is exactly coolify-proxy
 # is different: treat it as an intentional operator policy and abort before the
 # first firewall mutation instead of silently overriding that policy.
-python3 - "$proxy_ip" <<'PY' || exit 1
-import re, subprocess, sys
+python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
+import ipaddress, re, subprocess, sys
 proxy_ip = sys.argv[1]
+origin = ipaddress.ip_address(sys.argv[2])
 out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
 rule_re = re.compile(
     r"^\[\s*(?P<num>\d+)\]\s+"
@@ -281,20 +333,61 @@ rule_re = re.compile(
     r"(?P<direction>IN|OUT|FWD)\s+"
     r"(?P<src>.*?)(?:\s+#.*)?$"
 )
+port_token_re = re.compile(r"^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp|any))?$", re.I)
+
+def port_token(token):
+    return port_token_re.match(token.strip().lower())
+
+def covers_tcp_3000(spec):
+    m = port_token(spec)
+    if not m:
+        # No recognizable numeric port restriction means the rule applies to all ports.
+        return True
+    proto = (m.group(2) or "any").lower()
+    if proto == "udp":
+        return False
+    for item in m.group(1).split(","):
+        if ":" in item:
+            lo, hi = map(int, item.split(":", 1))
+            if lo <= 3000 <= hi:
+                return True
+        elif int(item) == 3000:
+            return True
+    return False
+
+def destination_relevant(dest_text):
+    parts = dest_text.strip().lower().split()
+    if not parts:
+        return True
+    first = parts[0]
+    if first in ("any", "anywhere") or port_token(first):
+        return True
+    try:
+        net = ipaddress.ip_network(first, strict=False)
+        return net.version == origin.version and origin in net
+    except ValueError:
+        # Hostnames/interface expressions cannot be resolved reliably here; be
+        # conservative rather than overriding a possible operator deny.
+        return True
+
 specific = []
 for line in out.splitlines():
     m = rule_re.match(line)
     if not m or m.group("direction") != "IN" or m.group("action") not in ("DENY", "REJECT"):
         continue
+    if "(v6)" in m.group("to") or "(v6)" in m.group("src"):
+        continue
     src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip().split()
     src0 = src[0].removesuffix("/32") if src else ""
-    dest = re.sub(r"\s*\(v6\)", "", m.group("to")).strip().lower().split()
-    port_spec = dest[-1] if dest else ""
-    if src0 == proxy_ip and port_spec in ("3000", "3000/tcp"):
+    dest = re.sub(r"\s*\(v6\)", "", m.group("to")).strip().lower()
+    if src0 != proxy_ip or not destination_relevant(dest):
+        continue
+    port_specs = [tok for tok in dest.split() if port_token(tok)]
+    if any(covers_tcp_3000(tok) for tok in port_specs) or not port_specs:
         specific.append(m.group("num"))
 if specific:
     sys.exit(
-        "proxy-specific UFW deny/reject rule(s) for port 3000 exist at number(s) "
+        "proxy-specific UFW deny/reject rule(s) covering TCP port 3000 exist at number(s) "
         + ", ".join(specific)
         + "; remove or intentionally adjust that policy before rerunning the cutover"
     )
@@ -456,14 +549,14 @@ PY
 cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service || exit 1
 systemctl daemon-reload || exit 1
 systemctl enable baserate-web.service || exit 1
-# Bind each pending signal to the same process instance that was snapshotted.
-# A reused numeric PID with a different start time or argv is never signalled.
+# Bind each pending signal to the same listener instance discovered in step 0.
+# This covers rollback-started replacements on install retries, and a reused
+# numeric PID with a different start time, argv, or cwd is never signalled.
 if [ -n "$legacy_pids" ]; then
-  legacy_pids=$(python3 - "$recovery_dir/legacy-processes.json" <<'PY' || exit 1
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as f:
-    data = json.load(f)
-entries = data.get("processes", []) if isinstance(data, dict) else data
+  legacy_pids=$(LEGACY_SCAN_JSON="$legacy_scan_json" python3 - <<'PY' || exit 1
+import json, os, sys
+scan = json.loads(os.environ.get("LEGACY_SCAN_JSON", "{}"))
+entries = scan.get("processes", []) if isinstance(scan, dict) else []
 validated = []
 for ent in entries:
     pid = int(ent.get("pid", 0))
@@ -473,11 +566,16 @@ for ent in entries:
         with open(f"/proc/{pid}/stat", encoding="utf-8", errors="surrogateescape") as f:
             stat = f.read()
         starttime = stat[stat.rfind(")") + 2:].split()[19]
+        cwd = os.readlink(f"/proc/{pid}/cwd")
     except OSError:
-        # The original process is already gone, so there is nothing to signal.
+        # The scanned process is already gone, so there is nothing to signal.
         print(f"legacy pid {pid} exited before cutover; no signal needed", file=sys.stderr)
         continue
-    if argv != (ent.get("argv") or []) or starttime != str(ent.get("starttime", "")):
+    if (
+        argv != (ent.get("argv") or [])
+        or cwd != (ent.get("cwd") or "/")
+        or starttime != str(ent.get("starttime", ""))
+    ):
         sys.exit(f"legacy pid {pid} identity changed before cutover; refusing to signal a reused PID")
     validated.append(str(pid))
 print(" ".join(validated))
@@ -629,6 +727,12 @@ with open(path, encoding="utf-8") as f:
     data = json.load(f)
 entries = data.get("processes", []) if isinstance(data, dict) else data
 pid_path = os.path.join(recovery_dir, "restored-legacy-pids")
+restored_meta_path = os.path.join(recovery_dir, "restored-legacy-processes.jsonl")
+
+def proc_starttime(pid):
+    with open(f"/proc/{pid}/stat", encoding="utf-8", errors="surrogateescape") as f:
+        stat = f.read()
+    return stat[stat.rfind(")") + 2:].split()[19]
 
 def listener_pids():
     out = subprocess.check_output(["ss", "-tlnpH", "sport = :3000"], text=True)
@@ -706,6 +810,8 @@ if prior_live:
 # and record each PID immediately so a later failure never leaves an untracked child.
 with open(pid_path, "w", encoding="utf-8"):
     pass
+with open(restored_meta_path, "w", encoding="utf-8"):
+    pass
 started = []
 for ent in entries:
     argv = ent.get("argv") or []
@@ -741,8 +847,17 @@ for ent in entries:
                 close_fds=True,
             )
         try:
+            starttime = proc_starttime(proc.pid)
+        except (OSError, IndexError):
+            starttime = ""
+        restored_record = {
+            "pid": proc.pid, "argv": argv, "cwd": cwd, "starttime": starttime,
+        }
+        try:
             with open(pid_path, "a", encoding="utf-8") as f:
                 f.write(str(proc.pid) + "\n")
+            with open(restored_meta_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(restored_record, separators=(",", ":")) + "\n")
         except OSError as exc:
             proc.terminate()
             try:
