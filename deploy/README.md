@@ -188,26 +188,32 @@ PY
 #    ~30-60s public outage window while Step 3 verifies https://172.18.0.1:3000/api/health
 #    (origin-only readiness passes before the public Traefik route is switched).
 #    Back up both files first so either side can be rolled back cleanly if Step 3 aborts:
-mkdir -p /etc/baserate/tls /data/coolify/proxy/dynamic
-[ ! -f /etc/systemd/system/baserate-web.service ] || cp /etc/systemd/system/baserate-web.service /etc/baserate/baserate-web.service.bak
-[ ! -f /data/coolify/proxy/dynamic/baserate.yaml ] || cp /data/coolify/proxy/dynamic/baserate.yaml /etc/baserate/baserate.yaml.bak
+mkdir -p /etc/baserate/tls /data/coolify/proxy/dynamic || exit 1
+if [ -f /etc/systemd/system/baserate-web.service ]; then
+  cp /etc/systemd/system/baserate-web.service /etc/baserate/baserate-web.service.bak || exit 1
+fi
+if [ -f /data/coolify/proxy/dynamic/baserate.yaml ]; then
+  cp /data/coolify/proxy/dynamic/baserate.yaml /etc/baserate/baserate.yaml.bak || exit 1
+fi
 if [ ! -s /etc/baserate/tls/origin.crt ] || [ ! -s /etc/baserate/tls/origin.key ]; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
     -keyout /etc/baserate/tls/origin.key \
     -out /etc/baserate/tls/origin.crt \
     -subj "/CN=baserate-origin" \
-    -addext "subjectAltName=IP:172.18.0.1,IP:127.0.0.1,DNS:localhost"
-  chmod 600 /etc/baserate/tls/origin.key
+    -addext "subjectAltName=IP:172.18.0.1,IP:127.0.0.1,DNS:localhost" || exit 1
+  chmod 600 /etc/baserate/tls/origin.key || exit 1
 fi
-[ -d .venv ] || python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service
-systemctl daemon-reload
-systemctl enable baserate-web.service
+if [ ! -d .venv ]; then
+  python3 -m venv .venv || exit 1
+fi
+.venv/bin/pip install -r requirements.txt || exit 1
+cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service || exit 1
+systemctl daemon-reload || exit 1
+systemctl enable baserate-web.service || exit 1
 for pid in $legacy_pids; do
-  kill "$pid"
+  kill "$pid" || exit 1
 done
-systemctl restart baserate-web.service
+systemctl restart baserate-web.service || exit 1
 
 # 3. wait for the managed process itself (MainPID matching port 3000 listener
 #    and HTTPS bridge health passing); abort on elapsed-time deadline (60s)

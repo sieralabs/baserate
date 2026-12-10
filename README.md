@@ -103,7 +103,7 @@ CoinGecko Pro On-chain API and GeckoTerminal are the core market-discovery and c
 | **1. Continuous Birth Discovery** | `GET /api/v3/onchain/pools/megafilter` (`networks=solana`, 5m creation windows) | Captures every new Solana DEX pool within minutes of creation, before attrition biases the sample ([`capture/sweep_e2b.py`](capture/sweep_e2b.py), [`capture/capture_daemon.py`](capture/capture_daemon.py)). |
 | **2. Batched Birth & Live Metadata** | `GET /api/v3/onchain/networks/solana/pools/multi/{csv}` (up to 50 pools/call) | Enriches pool creation timestamps, DEX/launchpad IDs, FDV, reserves, and 24h volume; refreshes all 6 featured pools in one batched call every 15 minutes ([`capture/cgapi.py`](capture/cgapi.py), [`web/live.py`](web/live.py)). |
 | **3. Explicit Closed-Candle OHLCV** | `GET /api/v3/onchain/networks/solana/pools/{address}/ohlcv/minute?aggregate=15&limit=1000&include_empty_intervals=true` | Pulls 10.4 days of 15-minute buckets per pool with explicit zero-volume intervals so inactive hours are never skipped ([`ohlcv/pull_ohlcv.py`](ohlcv/pull_ohlcv.py), [`web/live.py`](web/live.py)). |
-| **4. Quota & Spend Protection** | 2-minute on-disk cache + UTC daily budget cap | Keeps CoinGecko spend strictly bounded via `--max-calls-per-day` with graceful cache fallback when limits are hit ([`web/live.py`](web/live.py)). |
+| **4. Quota & Spend Protection** | 2-minute on-disk cache + per-process UTC daily budget cap | Enforces `--max-calls-per-day` per running server process (`RateLimiter._day_calls` is held in memory and resets on restart) with graceful cache fallback when limits are hit ([`web/live.py`](web/live.py)). |
 
 ---
 
@@ -233,9 +233,10 @@ mkdir -p ./data
 (umask 077 && printf '%s\n' "$CG_API_KEY" > ./data/coingecko-api-key)
 python3 capture/sweep_driver.py --key-file ./data/coingecko-api-key --registry ./data/registry.db --hours 168
 
-# Pull 15-minute OHLCV candles for a UTC day seeded by the sweep above (~48h ago so every birth has
-# 30h+ of observation for 24h@6h outcomes), then build features using the pull completion time
-DAY=$(python3 -c "from datetime import datetime, timezone, timedelta; print((datetime.now(timezone.utc) - timedelta(days=2)).strftime('%Y-%m-%d'))")
+# Pull 15-minute OHLCV candles for a UTC day seeded by the sweep above (3 UTC days ago so even
+# right after midnight UTC every birth has >=48h of observation for 24h@6h outcomes), then build
+# features using the pull completion time
+DAY=$(python3 -c "from datetime import datetime, timezone, timedelta; print((datetime.now(timezone.utc) - timedelta(days=3)).strftime('%Y-%m-%d'))")
 python3 ohlcv/pull_ohlcv.py --day "$DAY" --sample 5000 --registry ./data/registry.db --out ./data/ohlcv --key-file ./data/coingecko-api-key
 OBS_END=$(python3 -c "from datetime import datetime, timezone; print(datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))")
 python3 features/builder.py import --ndjson "./data/ohlcv/day-$DAY.ndjson" --registry ./data/registry.db --obs-end "$OBS_END"
@@ -258,7 +259,7 @@ Open **`http://127.0.0.1:3000/`** for the Live Pool Scorer, and **`http://127.0.
 ```bash
 python3 capture/capture_daemon.py --key-file ./data/coingecko-api-key --registry ./data/registry.db
 python3 forward/logger.py --key-file ./data/coingecko-api-key --registry ./data/registry.db --dry-run
-python3 bot/bot.py --token-file /path/to/telegram-bot-token
+python3 bot/bot.py --token-file /path/to/telegram-bot-token --registry ./data/registry.db --key-file ./data/coingecko-api-key
 ```
 
 For an on-chain Devnet forward run (without `--dry-run`), also pass a funded Solana Devnet keypair via `--keypair <path>` (and optional `--fund-from <path>`) plus `DEVNET_RPC_URL` in `.env` so memo commitment transactions can pay Devnet SOL fees.
