@@ -33,6 +33,7 @@
     authOpSeq: 0,
     confirmEpoch: 0,
     ctx: null,
+    ctxReqSeq: 0,
     keys: [],
     serverPending: [],
     rotatingKeys: Object.create(null),
@@ -463,6 +464,7 @@
   async function loadContext(ata, opts) {
     const myEpoch = state.sessionEpoch;
     const myWallet = state.wallet;
+    const myCtxSeq = ++state.ctxReqSeq;
     const o = opts || {};
     const qs = new URLSearchParams();
     if (myWallet) qs.set('wallet', myWallet);
@@ -476,28 +478,42 @@
     if (effAta) qs.set('ata', effAta);
     if (o.fresh) qs.set('fresh', '1');
     const q = qs.toString() ? `?${qs.toString()}` : '';
-    const [st, data] = await api(`/api/solana/context${q}`);
+    let st = 0;
+    let data = null;
+    try {
+      [st, data] = await api(`/api/solana/context${q}`);
+    } catch (err) {
+      if (myWallet && !isActiveSession(myEpoch, myWallet)) return null;
+      throw err;
+    }
     if (myWallet && !isActiveSession(myEpoch, myWallet)) return null;
-    if (st !== 200 || !data || !data.ok) return null;
-    state.ctx = data;
-    const tEl = $('#auth-treasury');
-    if (tEl && data.treasury) tEl.textContent = shortAddr(data.treasury);
-    if (myWallet && isActiveSession(myEpoch, myWallet)) {
-      $('#w-sol').textContent = data.sol_lamports != null
-        ? `${(data.sol_lamports / 1e9).toFixed(4)} SOL`
-        : '— SOL';
-      const wUsdc = $('#w-usdc');
-      if (data.usdc_ata_atomic != null && data.usdc_atomic != null && data.usdc_ata_atomic !== data.usdc_atomic) {
-        wUsdc.textContent = `${(data.usdc_ata_atomic / 1e6).toFixed(2)} USDC (ATA) · ${(data.usdc_atomic / 1e6).toFixed(2)} total`;
-        wUsdc.title = 'Checkout spends from your Associated Token Account (ATA); keep required USDC in the ATA.';
-      } else if (data.usdc_ata_atomic != null) {
-        wUsdc.textContent = `${(data.usdc_ata_atomic / 1e6).toFixed(2)} USDC`;
-        wUsdc.title = 'Associated Token Account spendable USDC balance';
-      } else {
-        wUsdc.textContent = data.usdc_balance != null
-          ? `${Number(data.usdc_balance).toFixed(2)} USDC`
-          : '— USDC';
-        wUsdc.title = '';
+    if (st !== 200 || !data || !data.ok) {
+      const detail = data && (data.detail || data.error);
+      throw new Error(detail
+        ? `Wallet telemetry refresh failed: ${detail}`
+        : `Wallet telemetry refresh failed (HTTP ${st || 'no response'}).`);
+    }
+    if (myCtxSeq >= state.ctxReqSeq) {
+      state.ctx = data;
+      const tEl = $('#auth-treasury');
+      if (tEl && data.treasury) tEl.textContent = shortAddr(data.treasury);
+      if (myWallet && isActiveSession(myEpoch, myWallet)) {
+        $('#w-sol').textContent = data.sol_lamports != null
+          ? `${(data.sol_lamports / 1e9).toFixed(4)} SOL`
+          : '— SOL';
+        const wUsdc = $('#w-usdc');
+        if (data.usdc_ata_atomic != null && data.usdc_atomic != null && data.usdc_ata_atomic !== data.usdc_atomic) {
+          wUsdc.textContent = `${(data.usdc_ata_atomic / 1e6).toFixed(2)} USDC (ATA) · ${(data.usdc_atomic / 1e6).toFixed(2)} total`;
+          wUsdc.title = 'Checkout spends from your Associated Token Account (ATA); keep required USDC in the ATA.';
+        } else if (data.usdc_ata_atomic != null) {
+          wUsdc.textContent = `${(data.usdc_ata_atomic / 1e6).toFixed(2)} USDC`;
+          wUsdc.title = 'Associated Token Account spendable USDC balance';
+        } else {
+          wUsdc.textContent = data.usdc_balance != null
+            ? `${Number(data.usdc_balance).toFixed(2)} USDC`
+            : '— USDC';
+          wUsdc.title = '';
+        }
       }
     }
     return data;
@@ -694,7 +710,7 @@
       });
       if (myAuthOp !== state.authOpSeq) return;
       if (cst !== 200 || !cdata || !cdata.ok) {
-        throw new Error((cdata && cdata.detail) || 'Challenge failed');
+        throw new Error((cdata && cdata.detail) || `Console auth backend is unavailable or outdated (HTTP ${cst || 'no response'}).`);
       }
 
       setMsg('#auth-msg', 'Approve signature in your Solflare wallet…', false);
@@ -713,7 +729,7 @@
       });
       if (myAuthOp !== state.authOpSeq) return;
       if (vst !== 200 || !vdata || !vdata.ok || !vdata.token) {
-        throw new Error((vdata && vdata.detail) || 'Signature verification failed');
+        throw new Error((vdata && vdata.detail) || `Console session verification backend is unavailable or outdated (HTTP ${vst || 'no response'}).`);
       }
 
       saveSession(vdata.token, vdata.wallet);
@@ -746,7 +762,11 @@
       }
     } catch (err) {
       if (myAuthOp === state.authOpSeq) {
-        setMsg('#auth-msg', err.message || 'Solflare sign-in cancelled or failed.', true);
+        const rawMsg = (err && err.message) || 'Solflare sign-in cancelled or failed.';
+        const msg = /failed to fetch|networkerror|load failed/i.test(rawMsg)
+          ? 'Could not reach the console API — check your connection or backend deployment, then retry sign-in.'
+          : rawMsg;
+        setMsg('#auth-msg', msg, true);
       }
     } finally {
       if (state.activeAuthOp === myAuthOp) {
@@ -1437,9 +1457,13 @@
         const intentId = checkoutNowBtn.dataset.pendingIntent || '';
         const pending = readPendingPayment(state.wallet, intentId);
         if (!pending) {
-          await Promise.all([loadContext(), loadKeys()]);
-          applyRequestedPlan();
-          setPayMsg('Payment already settled or cleared in another tab — refreshed keys.', false);
+          try {
+            await Promise.all([loadContext(), loadKeys()]);
+            applyRequestedPlan();
+            setPayMsg('Payment already settled or cleared in another tab — refreshed keys.', false);
+          } catch (_) {
+            setPayMsg('Refresh failed — check connection and try again.', true);
+          }
           return;
         }
         await retryPendingPayment(pending);
@@ -1711,7 +1735,14 @@
           return;
         }
         if (r.status === 401 || r.status === 403) {
-          saveSession('', '');
+          let latest = null;
+          try { latest = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (_) {}
+          if (latest && latest.token === saved.token && latest.wallet === saved.wallet) {
+            saveSession('', '');
+          } else {
+            showAuth('Saved session changed in another browser tab. Connect Solflare to sign in here.');
+            return;
+          }
         } else {
           showAuth(`Session validation temporarily unavailable (HTTP ${r.status}). Reload to retry or reconnect.`);
           return;
