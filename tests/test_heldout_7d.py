@@ -216,6 +216,38 @@ class TestHeldout7d(unittest.TestCase):
         self.assertEqual(doc["n_test_scored"], 0)
         self.assertEqual(doc["n_no_candles_at_6h"], 1)
 
+    def test_pair_publication_restores_prior_files_when_second_replace_fails(self):
+        json_path = os.path.join(self.tmp, "report.json")
+        md_path = os.path.join(self.tmp, "report.md")
+        with open(json_path, "w") as f:
+            f.write("old json")
+        with open(md_path, "w") as f:
+            f.write("old md")
+
+        real_replace = os.replace
+        failed = False
+
+        def flaky_replace(src, dst):
+            nonlocal failed
+            if not failed and os.path.abspath(dst) == os.path.abspath(md_path):
+                failed = True
+                raise OSError("simulated Markdown replacement failure")
+            return real_replace(src, dst)
+
+        heldout_7d.os.replace = flaky_replace
+        try:
+            with self.assertRaises(OSError):
+                heldout_7d._write_output_pair_atomic(
+                    json_path, "new json", md_path, "new md")
+        finally:
+            heldout_7d.os.replace = real_replace
+
+        self.assertTrue(failed)
+        with open(json_path) as f:
+            self.assertEqual(f.read(), "old json")
+        with open(md_path) as f:
+            self.assertEqual(f.read(), "old md")
+
     def test_window_timestamp_parser_normalizes_and_rejects_invalid(self):
         canonical, ts = heldout_7d.parse_window_ts("2026-11-30T0:0:0Z",
                                                    "--test-to")

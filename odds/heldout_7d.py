@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 import tempfile
 import time
@@ -198,7 +199,12 @@ def _ensure_parent_dir(path):
 
 
 def _write_output_pair_atomic(json_path, json_text, md_path, md_text):
+    if (os.path.abspath(json_path) == os.path.abspath(md_path) or
+            (os.path.exists(json_path) and os.path.exists(md_path) and
+             os.path.samefile(json_path, md_path))):
+        raise ValueError("JSON and Markdown output paths must be distinct")
     staged = []
+    backups = []
 
     def stage(path, text):
         fd, tmp = tempfile.mkstemp(
@@ -221,14 +227,51 @@ def _write_output_pair_atomic(json_path, json_text, md_path, md_text):
         os.chmod(tmp, mode)
         staged.append((tmp, path))
 
+    def backup(path):
+        if not os.path.exists(path):
+            return (path, None)
+        fd, tmp = tempfile.mkstemp(
+            prefix=os.path.basename(path) + ".backup.",
+            dir=os.path.dirname(path) or ".",
+        )
+        os.close(fd)
+        try:
+            shutil.copy2(path, tmp)
+        except Exception:
+            os.unlink(tmp)
+            raise
+        return (path, tmp)
+
     try:
+        for path in (json_path, md_path):
+            if os.path.isdir(path):
+                raise IsADirectoryError(path)
         stage(json_path, json_text)
         stage(md_path, md_text)
-        for tmp, path in staged:
-            os.replace(tmp, path)
+        backups.append(backup(json_path))
+        backups.append(backup(md_path))
+
+        replaced = []
+        try:
+            for tmp, path in staged:
+                os.replace(tmp, path)
+                replaced.append(path)
+        except Exception:
+            backup_by_path = dict(backups)
+            for path in reversed(replaced):
+                backup_tmp = backup_by_path[path]
+                if backup_tmp is None:
+                    if os.path.exists(path):
+                        os.unlink(path)
+                else:
+                    os.replace(backup_tmp, path)
+            raise
     finally:
         for tmp, _ in staged:
             if os.path.exists(tmp):
+                os.unlink(tmp)
+        for _, tmp in backups:
+            if tmp and os.path.exists(tmp):
                 os.unlink(tmp)
 
 
