@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import http.client
 import inspect
 import json
 import os
@@ -363,13 +364,96 @@ def rpc_call(rpc_url, method, params, timeout=12):
         headers={"Content-Type": "application/json", "User-Agent": "baserate/1.0"},
         method="POST",
     )
-    opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler)
+
+    class _DeadlineResponse(http.client.HTTPResponse):
+        def begin(self):
+            orig_fp = self.fp
+            raw_obj = getattr(orig_fp, "raw", None)
+            sock = getattr(raw_obj, "_sock", raw_obj)
+
+            class _FPProxy:
+                def __getattr__(self, name):
+                    return getattr(orig_fp, name)
+
+                def _clamp(self):
+                    left = deadline_mono - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError("verification_timed_out")
+                    if sock is not None and hasattr(sock, "settimeout"):
+                        try:
+                            sock.settimeout(max(0.01, left))
+                        except Exception:
+                            pass
+
+                def readline(self, *args, **kwargs):
+                    self._clamp()
+                    res = orig_fp.readline(*args, **kwargs)
+                    if time.monotonic() >= deadline_mono:
+                        raise TimeoutError("verification_timed_out")
+                    return res
+
+                def read(self, *args, **kwargs):
+                    self._clamp()
+                    return orig_fp.read(*args, **kwargs)
+
+                def read1(self, *args, **kwargs):
+                    self._clamp()
+                    return orig_fp.read1(*args, **kwargs)
+
+            self.fp = _FPProxy()
+            try:
+                return super().begin()
+            finally:
+                self.fp = orig_fp
+
+    def _clamp_conn_connect(conn, base_connect):
+        left = deadline_mono - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("verification_timed_out")
+        conn.timeout = max(0.01, left)
+        base_connect()
+        left_after = deadline_mono - time.monotonic()
+        if left_after <= 0:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            raise TimeoutError("verification_timed_out")
+        if getattr(conn, "sock", None) is not None:
+            try:
+                conn.sock.settimeout(max(0.01, left_after))
+            except Exception:
+                pass
+
+    class _DeadlineHTTPConn(http.client.HTTPConnection):
+        response_class = _DeadlineResponse
+
+        def connect(self):
+            _clamp_conn_connect(self, super().connect)
+
+    class _DeadlineHTTPSConn(http.client.HTTPSConnection):
+        response_class = _DeadlineResponse
+
+        def connect(self):
+            _clamp_conn_connect(self, super().connect)
+
+    class _DeadlineHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, r):
+            return self.do_open(_DeadlineHTTPConn, r)
+
+    class _DeadlineHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, r):
+            return self.do_open(_DeadlineHTTPSConn, r, context=self._context)
+
+    handlers = (
+        [urllib.request.ProxyHandler({}), _NoRedirectHandler, _DeadlineHTTPHandler(), _DeadlineHTTPSHandler()]
         if is_loopback_http
-        else urllib.request.build_opener(_NoRedirectHandler)
+        else [_NoRedirectHandler, _DeadlineHTTPHandler(), _DeadlineHTTPSHandler()]
     )
+    opener = urllib.request.build_opener(*handlers)
     try:
-        with opener.open(req, timeout=eff_timeout) as resp:
+        open_to = max(0.01, deadline_mono - time.monotonic())
+        with opener.open(req, timeout=open_to) as resp:
             raw_bytes = _read_resp_bounded(resp, deadline_mono)
             data = json.loads(raw_bytes.decode("utf-8"))
     except urllib.error.URLError as exc:
@@ -612,8 +696,14 @@ def _verify_tx_payload(res, treasury, mint, min_atomic,
         raise RuntimeError("transaction metadata unavailable; retrying")
     if meta.get("err") is not None:
         return False, f"on-chain transaction failed: {meta.get('err')}", None
+    pre_bals = meta.get("preTokenBalances")
+    post_bals = meta.get("postTokenBalances")
+    if not isinstance(pre_bals, list) or not isinstance(post_bals, list):
+        raise RuntimeError("token balance metadata unavailable; retrying")
     msg = (res.get("transaction") or {}).get("message") or {}
     raw_keys = msg.get("accountKeys") or []
+    if not raw_keys:
+        raise RuntimeError("transaction accountKeys metadata unavailable; retrying")
     account_keys = []
     signers = []
     for ak in raw_keys:
@@ -635,11 +725,6 @@ def _verify_tx_payload(res, treasury, mint, min_atomic,
         memos = _extract_memos(res)
         if expected_memo not in memos:
             return False, "payment memo does not match this billing intent", None
-
-    pre_bals = meta.get("preTokenBalances")
-    post_bals = meta.get("postTokenBalances")
-    if not isinstance(pre_bals, list) or not isinstance(post_bals, list):
-        raise RuntimeError("token balance metadata unavailable; retrying")
 
     treasury_ata = find_associated_token_address(treasury, mint)
     idx_owner = {}
@@ -836,7 +921,14 @@ def _probe_rpc_unlanded_expiry(query_url, tx_sig, blockhash_valid_height,
         saved = scan_store.get_expiry_scan_progress(tx_sig, query_url, int(issued_slot))
         if saved is not None:
             saved_through, saved_probes, saved_last_block = saved
-            if int(issued_slot) <= int(saved_through) < int(check_slot):
+            if (
+                int(issued_slot) <= int(saved_through) < int(check_slot)
+                or (
+                    int(saved_through) == int(check_slot)
+                    and saved_last_block is not None
+                    and int(saved_last_block) == int(check_slot)
+                )
+            ):
                 start_slot = int(saved_through) + 1
                 probe_sigs = list(saved_probes)
                 prev_block_slot = saved_last_block
@@ -1516,10 +1608,12 @@ class KeyStore:
                     return None, "expired_challenge"
                 if not verify_ed25519(wallet, row["message"], signature_b58):
                     return None, "invalid_signature"
-                conn.execute(
-                    "UPDATE auth_challenges SET used = 1 WHERE nonce = ?",
-                    (nonce,),
+                upd = conn.execute(
+                    "UPDATE auth_challenges SET used = 1 WHERE nonce = ? AND wallet = ? AND used = 0",
+                    (nonce, wallet),
                 )
+                if upd.rowcount != 1:
+                    return None, "invalid_challenge"
                 token = "br_sess_" + secrets.token_urlsafe(30)
                 th = hash_secret(token)
                 now_iso = _utc_iso()
@@ -2276,7 +2370,9 @@ class KeyStore:
                     "tx_signature = ?, key_id = ?, confirmed_at = ? "
                     "WHERE id = ? AND wallet = ? AND ("
                     "(status = 'pending' AND (pending_sig IS NULL OR pending_sig = ?)) "
-                    "OR (status = 'abandoned' AND abandoned_sig = ? AND tx_signature IS NULL)"
+                    "OR (status = 'abandoned' AND abandoned_sig = ? AND tx_signature IS NULL) "
+                    "OR (status IN ('cancelled', 'expired') AND pending_sig IS NULL "
+                    "AND expired_sig IS NULL AND tx_signature IS NULL)"
                     ")",
                     (sig, key_id, now_iso, intent_id, wallet, sig, sig),
                 )

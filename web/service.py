@@ -186,6 +186,7 @@ class CardService:
         self.live = LivePools(key_file, self.cache_dir, ttl=ttl,
                               per_day=calls_per_day)
         self._engine = None
+        self._engine_loaded_at = None
         self._engine_lock = threading.Lock()
         self._pop = {}
         self._pop_lock = threading.Lock()
@@ -203,6 +204,7 @@ class CardService:
         with self._engine_lock:
             if self._engine is None:
                 self._engine = lookalike.LookalikeEngine(self.registry)
+                self._engine_loaded_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             return self._engine
 
     def population(self, launchpad):
@@ -343,9 +345,12 @@ class CardService:
         eng = self.engine()
         by_dex = eng.by_dex
         snap = dict(self.stats())
+        reg_cohort_unbiased = snap.get("cohort_unbiased")
         snap.update({
             "cohort_unbiased": len(eng.pools),
             "cohort_snapshot_source": "engine",
+            "engine_loaded_at": self._engine_loaded_at,
+            "registry_cohort_unbiased": reg_cohort_unbiased,
             "model": "lookalike-v1",
             "engine_doc": "docs/lookalike-v1.md",
             "launchpad_cohort": len(by_dex.get(launchpad, [])),

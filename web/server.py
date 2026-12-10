@@ -19,6 +19,7 @@ See docs/web.md for the payload and the caching rules.
 """
 
 import argparse
+from datetime import datetime, timedelta, timezone
 import gzip
 import io
 import ipaddress
@@ -32,6 +33,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -171,6 +173,7 @@ class Handler(BaseHTTPRequestHandler):
     _confirm_inflight_lock = threading.Lock()
     _abandon_inflight_lock = threading.Lock()
     _abandon_inflight = {}
+    _reconciled_keys = {}
     _confirm_inflight = {}
     BILLING_CONFIRM_MAX_WORKERS = 16
     _confirm_worker_sem = threading.BoundedSemaphore(BILLING_CONFIRM_MAX_WORKERS)
@@ -723,20 +726,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(
                 503,
                 "rpc_busy",
-                "Solana transaction relay busy; retry confirmation shortly without paying again.",
+                "Solana transaction relay busy; retry submitting this signed transaction shortly without starting a new checkout.",
                 extra=KEY_CORS + [("Retry-After", "2")],
             )
         try:
             _, rerr = ks.record_pending_tx(wallet, intent_id, pre_sig, tx_blockhash)
             if rerr:
                 return self._error(400, rerr, "cannot record pending payment for intent", extra=KEY_CORS)
-            sig = keys.rpc_call(
-                ks.rpc_url,
-                "sendTransaction",
-                [tx_b64, {"encoding": "base64", "skipPreflight": False,
-                          "preflightCommitment": "confirmed"}],
-                timeout=15,
-            )
+            try:
+                sig = keys.rpc_call(
+                    ks.rpc_url,
+                    "sendTransaction",
+                    [tx_b64, {"encoding": "base64", "skipPreflight": False,
+                              "preflightCommitment": "confirmed"}],
+                    timeout=15,
+                )
+            except (TimeoutError, urllib.error.URLError, OSError, EOFError, json.JSONDecodeError) as exc:
+                return self._error(
+                    502,
+                    "rpc_send_ambiguous",
+                    f"Solana RPC connection timed out or dropped after transaction submission ({exc}); confirm status safely without paying again.",
+                    extra=KEY_CORS,
+                )
             if not isinstance(sig, str) or sig.strip() != pre_sig:
                 return self._error(
                     502,
@@ -863,9 +874,35 @@ class Handler(BaseHTTPRequestHandler):
         rotate = bool(data.get("rotate"))
         ks, _ = self._keystore()
         ckey = (id(ks), wallet, intent_id, tx_sig)
+        if not rotate:
+            now_m = time.monotonic()
+            with Handler._confirm_inflight_lock:
+                stale_rc = [k for k, v in Handler._reconciled_keys.items() if v[1] <= now_m]
+                for k in stale_rc:
+                    del Handler._reconciled_keys[k]
+                rc_hit = Handler._reconciled_keys.pop(ckey, None)
+            if rc_hit is not None:
+                return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
+        def _store_reconciled(rec_out):
+            if not isinstance(rec_out, dict) or not rec_out.get("api_key"):
+                return
+            now_m = time.monotonic()
+            with Handler._confirm_inflight_lock:
+                if len(Handler._reconciled_keys) >= 256:
+                    stale_rc = [k for k, v in Handler._reconciled_keys.items() if v[1] <= now_m]
+                    for k in stale_rc:
+                        del Handler._reconciled_keys[k]
+                    if len(Handler._reconciled_keys) >= 256:
+                        for k in list(Handler._reconciled_keys.keys())[:64]:
+                            del Handler._reconciled_keys[k]
+                Handler._reconciled_keys[ckey] = (dict(rec_out), now_m + 300.0)
         while True:
             leader = False
             with Handler._confirm_inflight_lock:
+                if not rotate:
+                    rc_hit = Handler._reconciled_keys.pop(ckey, None)
+                    if rc_hit is not None and rc_hit[1] > time.monotonic():
+                        return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
                 entry = Handler._confirm_inflight.get(ckey)
                 if entry is None:
                     entry = {
@@ -922,15 +959,22 @@ class Handler(BaseHTTPRequestHandler):
                                 budget_box["deadline"] = (
                                     time.monotonic() + float(Handler.BILLING_RECONCILE_BUDGET_S)
                                 )
-                                ks.confirm_billing_intent(
+                                rec_res = ks.confirm_billing_intent(
                                     wallet, intent_id, tx_sig, rotate=False,
                                 )
+                                if rec_res and rec_res[0] and not rec_res[1]:
+                                    _store_reconciled(rec_res[0])
                             else:
+                                timed_out_waiter = False
                                 with Handler._confirm_inflight_lock:
                                     if entry["result"] is None:
                                         entry["result"] = res
+                                    else:
+                                        timed_out_waiter = True
                                     if Handler._confirm_inflight.get(ckey) is entry:
                                         Handler._confirm_inflight.pop(ckey, None)
+                                if timed_out_waiter and res and res[0] and not res[1]:
+                                    _store_reconciled(res[0])
                                 entry["event"].set()
                                 pending_evt.set()
                         except Exception:
@@ -1000,7 +1044,8 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": False,
                 "pending": True,
                 "error": "confirmation_pending",
-                "detail": "Verification taking longer than expected; continuing background reconciliation. Retry Confirmation shortly.",
+                "recovery_rotate": True,
+                "detail": "Verification taking longer than expected; continuing background reconciliation. Retry confirmation shortly (or with rotate: true if confirmed after timeout) without paying again.",
             }, extra=KEY_CORS + [("Retry-After", "3")])
         if cerr:
             return self._error(400, "payment_not_verified", cerr, extra=KEY_CORS)
@@ -1082,7 +1127,8 @@ class Handler(BaseHTTPRequestHandler):
                                     "14-day Pro trial expired; purchase a Pro pass with 10 USDC")
                     elif st == "quota":
                         self._error(429, "key_quota_exceeded",
-                                    f"daily quota ({rec['daily_limit']}) reached")
+                                    f"daily quota ({rec['daily_limit']}) reached",
+                                    extra=[("Retry-After", str(self._utc_midnight_retry_s()))])
                     elif not kbook.allow(rec["id"], per_min=rec["rpm_limit"]):
                         self._error(429, "rate_limited",
                                     f"slow down: {rec['rpm_limit']} requests a minute")
@@ -1242,6 +1288,12 @@ class Handler(BaseHTTPRequestHandler):
         shown = "".join(c if c.isprintable() else "?" for c in path[:200])
         sys.stderr.write(f"{self.command} {shown} {status} {ms:.0f}ms\n")
 
+    @staticmethod
+    def _utc_midnight_retry_s():
+        now = datetime.now(timezone.utc)
+        nxt = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        return max(1, int((nxt - now).total_seconds()))
+
     def _charge_key_headers(self, path, charge, skip_charge=False):
         if not charge:
             return None, None
@@ -1259,7 +1311,8 @@ class Handler(BaseHTTPRequestHandler):
                 return None, False
             if st == "quota":
                 self._error(429, "key_quota_exceeded",
-                            f"daily quota ({rec['daily_limit']}) reached")
+                            f"daily quota ({rec['daily_limit']}) reached",
+                            extra=[("Retry-After", str(self._utc_midnight_retry_s()))])
                 return None, False
         return [
             ("X-RateLimit-Limit", str(rec["daily_limit"])),

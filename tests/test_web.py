@@ -3361,7 +3361,10 @@ class TestKeysHTTP(_TestAPIBase):
                     return {"signatures": [f"p_{slot}"], "parentSlot": parent}
                 return {"blockHeight": 250, "parentSlot": parent}
             if method == "getSignatureStatuses":
-                return {"context": {"slot": 110}, "value": [None]}
+                sigs = params[0] if params else []
+                if sigs == ["5" * 88]:
+                    return {"context": {"slot": 110}, "value": [None]}
+                return {"context": {"slot": 110}, "value": [{"slot": 100} for _ in sigs]}
             return None
 
         with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_omitted_mid_block), \
@@ -4081,6 +4084,204 @@ class TestKeysHTTP(_TestAPIBase):
                 server.Handler._abandon_probe_sem.release()
                 server.Handler._abandon_probe_sem = saved_sem
             c.close()
+
+    def test_rpc_call_enforces_deadline_during_slow_headers(self):
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(1)
+        port = srv_sock.getsockname()[1]
+
+        def slow_hdr_server():
+            conn, _ = srv_sock.accept()
+            try:
+                conn.settimeout(0.5)
+                conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 200 OK\r\n")
+                for i in range(15):
+                    time.sleep(0.03)
+                    conn.sendall(f"X-Drip-{i}: abc\r\n".encode())
+                conn.sendall(b"Content-Length: 2\r\n\r\n{}")
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+        th = threading.Thread(target=slow_hdr_server, daemon=True)
+        th.start()
+        try:
+            t0 = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                server.keys.rpc_call(f"http://127.0.0.1:{port}", "getSlot", [], timeout=0.15)
+            self.assertLess(time.monotonic() - t0, 0.7)
+        finally:
+            srv_sock.close()
+            th.join(timeout=2.0)
+
+    def test_solana_send_ambiguous_on_transport_timeout_and_busy_retry_copy(self):
+        from nacl.signing import SigningKey
+        sk = SigningKey.generate()
+        wallet = server.keys.b58encode(bytes(sk.verify_key))
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "send_ambig.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "AmbigTest")
+        bh = "11111111111111111111111111111111"
+        ks.record_blockhash_height(bh, 200, 100)
+        valid_tx = _make_signed_checkout_tx(sk, intent, bh)
+        tx_b64 = base64.b64encode(valid_tx).decode()
+
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+
+            # 1) Busy relay before recording tx directs caller to retry /api/solana/send, not confirmation
+            saved_sem = server.Handler._rpc_send_sem
+            server.Handler._rpc_send_sem = threading.BoundedSemaphore(1)
+            server.Handler._rpc_send_sem.acquire()
+            try:
+                c.request("POST", "/api/solana/send",
+                          body=json.dumps({"tx_base64": tx_b64, "intent_id": intent["intent_id"]}),
+                          headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_amb"})
+                r_busy = c.getresponse()
+                b_busy = json.loads(r_busy.read())
+                self.assertEqual(r_busy.status, 503)
+                self.assertIn("submitting this signed transaction", b_busy["detail"])
+                self.assertNotIn("retry confirmation", b_busy["detail"].lower())
+            finally:
+                server.Handler._rpc_send_sem.release()
+                server.Handler._rpc_send_sem = saved_sem
+
+            # 2) Timeout on sendTransaction returns 502 rpc_send_ambiguous and leaves pending_sig bound
+            with mock.patch.object(server.keys, "rpc_call", side_effect=TimeoutError("rpc timeout")):
+                c.request("POST", "/api/solana/send",
+                          body=json.dumps({"tx_base64": tx_b64, "intent_id": intent["intent_id"]}),
+                          headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_amb"})
+                r_amb = c.getresponse()
+                b_amb = json.loads(r_amb.read())
+                self.assertEqual((r_amb.status, b_amb["error"]), (502, "rpc_send_ambiguous"))
+            c.close()
+        stored = ks.get_billing_intent(wallet, intent["intent_id"])
+        self.assertIsNotNone(stored["pending_sig"])
+
+    def test_billing_confirm_reconciliation_delivers_key_on_retry_and_missing_keys_recovers(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "reconcile_key.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "Reconcile")
+        sig = "4" * 88
+        reconciled = threading.Event()
+        calls = {"n": 0}
+
+        def slow_then_reconcile(w, iid, s, rotate=False):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return None, "verification_timed_out"
+            reconciled.set()
+            return ({
+                "api_key": "br_live_reconciled_secret",
+                "record": {"id": "key_rec1", "label": "Reconcile", "tier": "pro", "tier_name": "Pro Agent API"},
+                "tx_signature": s,
+            }, None)
+
+        server.Handler._confirm_inflight.clear()
+        server.Handler._reconciled_keys.clear()
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.Handler, "BILLING_CONFIRM_BUDGET_S", 0.2), \
+             mock.patch.object(ks, "confirm_billing_intent", side_effect=slow_then_reconcile):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", "/api/billing/confirm",
+                      body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig}),
+                      headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_rec"})
+            r1 = c.getresponse()
+            b1 = json.loads(r1.read())
+            self.assertEqual((r1.status, b1.get("recovery_rotate")), (202, True))
+            self.assertTrue(reconciled.wait(timeout=2.0))
+            time.sleep(0.05)
+
+            # Standard retry (rotate=False) retrieves the reconciled secret cleanly
+            c.request("POST", "/api/billing/confirm",
+                      body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig}),
+                      headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_rec"})
+            r2 = c.getresponse()
+            b2 = json.loads(r2.read())
+            c.close()
+            self.assertEqual((r2.status, b2.get("api_key")), (200, "br_live_reconciled_secret"))
+
+        # Empty accountKeys from getTransaction triggers finalized getBlock recovery + unsigned reservation cancel race
+        ks2 = server.keys.KeyStore(os.path.join(self.tmp, "missing_keys_race.db"))
+        intent2, _ = ks2.create_billing_intent(wallet, "pro", "RaceCancel")
+        sig2 = "5" * 88
+        ata = server.keys.find_associated_token_address(server.keys.DEFAULT_TREASURY, server.keys.USDC_MINT_MAINNET)
+        race_fired = {"done": False}
+
+        def rpc_missing_keys_and_cancel(_url, method, params, timeout=12):
+            if method == "getTransaction":
+                if not race_fired["done"]:
+                    race_fired["done"] = True
+                    ks2.cancel_billing_intent(wallet, intent2["intent_id"])
+                return {
+                    "slot": 555,
+                    "transaction": {},
+                    "meta": {"err": None, "preTokenBalances": [], "postTokenBalances": []},
+                }
+            if method == "getBlock":
+                return {
+                    "transactions": [{
+                        "transaction": {
+                            "signatures": [sig2],
+                            "message": {
+                                "accountKeys": [{"pubkey": wallet, "signer": True}, {"pubkey": ata, "signer": False}],
+                                "instructions": [{"program": "spl-memo", "parsed": f"baserate:{intent2['intent_id']}"}],
+                            },
+                        },
+                        "meta": {
+                            "err": None,
+                            "preTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "0"}}],
+                            "postTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "10000000"}}],
+                        },
+                    }],
+                }
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_missing_keys_and_cancel):
+            rec2, err2 = ks2.confirm_billing_intent(wallet, intent2["intent_id"], sig2)
+        self.assertIsNone(err2)
+        self.assertTrue(rec2["api_key"].startswith("br_live_"))
+
+    def test_key_daily_quota_retry_after_and_challenge_atomic_used(self):
+        from nacl.signing import SigningKey
+        sk = SigningKey.generate()
+        wallet = server.keys.b58encode(bytes(sk.verify_key))
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "quota_atomic.db"))
+        ch, _ = ks.create_challenge(wallet)
+        sig_b58 = server.keys.b58encode(sk.sign(ch["message"].encode("utf-8")).signature)
+        sess1, e1 = ks.verify_challenge(wallet, ch["nonce"], sig_b58)
+        self.assertIsNone(e1)
+        self.assertTrue(sess1["token"].startswith("br_sess_"))
+        sess2, e2 = ks.verify_challenge(wallet, ch["nonce"], sig_b58)
+        self.assertEqual((sess2, e2), (None, "invalid_challenge"))
+
+        created, _ = ks.create(label="QuotaCheck", wallet=wallet, tier="free")
+        raw_key = created["api_key"]
+        key_id = created["record"]["id"]
+        with ks._connect() as conn:
+            conn.execute(
+                "INSERT INTO api_usage_daily (key_id, day, requests, score_calls, ask_calls) "
+                "VALUES (?, ?, ?, 0, ?)",
+                (key_id, server.keys._utc_day(), 500, 500),
+            )
+            conn.commit()
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(server.Handler, "_utc_midnight_retry_s", return_value=43200):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("GET", "/api/featured", headers={"X-API-Key": raw_key})
+            r = c.getresponse()
+            body = json.loads(r.read())
+            c.close()
+            self.assertEqual((r.status, body["error"]), (429, "key_quota_exceeded"))
+            self.assertEqual(r.getheader("Retry-After"), "43200")
+
+        pv = self.svc._provenance("pump-fun")
+        self.assertIsNotNone(pv.get("engine_loaded_at"))
+        self.assertIn("registry_cohort_unbiased", pv)
 
 
 if __name__ == "__main__":
