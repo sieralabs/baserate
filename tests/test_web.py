@@ -15,6 +15,7 @@ No network: the stub stands in for CoinGecko.
 Run:  python3 tests/test_web.py
 """
 
+import base64
 import calendar
 import http.client
 import ipaddress
@@ -408,8 +409,8 @@ class TestServerStartup(unittest.TestCase):
         self.assertRegex(completed["description"], r"N=3\d\d")
 
 
-class TestAPI(unittest.TestCase):
-    """In-process server with a stub CoinGecko layer."""
+class _TestAPIBase(unittest.TestCase):
+    """Shared in-process server fixture with a stub CoinGecko layer."""
 
     @classmethod
     def setUpClass(cls):
@@ -509,6 +510,107 @@ class TestAPI(unittest.TestCase):
         prov = card["provenance"]
         self.assertEqual(prov["launchpad_cohort"], N_PUMP + 1)  # + blink fixture
         self.assertEqual(prov["model"], "lookalike-v1")
+
+
+def _encode_compact_u16(n):
+    out = bytearray()
+    rem = int(n)
+    while True:
+        elem = rem & 0x7F
+        rem >>= 7
+        if rem == 0:
+            out.append(elem)
+            return bytes(out)
+        out.append(elem | 0x80)
+
+
+def _make_signed_checkout_tx(
+    signing_key,
+    intent,
+    blockhash,
+    *,
+    include_compute_budget=False,
+    extra_program=None,
+    override_memo=None,
+    amount_atomic=None,
+    corrupt_sig=False,
+):
+    wallet_bytes = bytes(signing_key.verify_key)
+    wallet_b58 = server.keys.b58encode(wallet_bytes)
+    treasury_b58 = intent["treasury"]
+    mint_b58 = intent["usdc_mint"]
+    treasury_ata = server.keys.find_associated_token_address(treasury_b58, mint_b58)
+    sender_ata = server.keys.find_associated_token_address(wallet_b58, mint_b58)
+    sys_prog = "11111111111111111111111111111111"
+    memo_prog = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+
+    keys_list = [
+        wallet_b58,
+        sender_ata,
+        treasury_ata,
+        treasury_b58,
+        mint_b58,
+        sys_prog,
+        server.keys.TOKEN_PROGRAM_ID,
+        server.keys.ATOKEN_PROGRAM_ID,
+        memo_prog,
+    ]
+    if include_compute_budget:
+        keys_list.append(server.keys.COMPUTE_BUDGET_PROGRAM_ID)
+    if extra_program:
+        keys_list.append(extra_program)
+    kidx = {k: i for i, k in enumerate(keys_list)}
+
+    ixs = []
+    if include_compute_budget:
+        ixs.append((kidx[server.keys.COMPUTE_BUDGET_PROGRAM_ID], [], b"\x02\x40\x0d\x03\x00"))
+    ixs.append((
+        kidx[server.keys.ATOKEN_PROGRAM_ID],
+        [kidx[wallet_b58], kidx[treasury_ata], kidx[treasury_b58],
+         kidx[mint_b58], kidx[sys_prog], kidx[server.keys.TOKEN_PROGRAM_ID]],
+        b"\x01",
+    ))
+    amt = int(intent["amount_atomic"] if amount_atomic is None else amount_atomic)
+    tdata = bytes([12]) + amt.to_bytes(8, "little") + bytes([int(intent.get("decimals", 6))])
+    ixs.append((
+        kidx[server.keys.TOKEN_PROGRAM_ID],
+        [kidx[sender_ata], kidx[mint_b58], kidx[treasury_ata], kidx[wallet_b58]],
+        tdata,
+    ))
+    memo_bytes = (override_memo if override_memo is not None else intent["memo"]).encode("utf-8")
+    ixs.append((kidx[memo_prog], [kidx[wallet_b58]], memo_bytes))
+    if extra_program:
+        ixs.append((kidx[extra_program], [kidx[wallet_b58]], b"\x00"))
+
+    msg = bytearray([1, 0, len(keys_list) - 3])
+    msg.extend(_encode_compact_u16(len(keys_list)))
+    for k in keys_list:
+        msg.extend(server.keys.b58decode(k))
+    msg.extend(server.keys.b58decode(blockhash))
+    msg.extend(_encode_compact_u16(len(ixs)))
+    for prog_idx, acct_indices, data in ixs:
+        msg.append(prog_idx)
+        msg.extend(_encode_compact_u16(len(acct_indices)))
+        msg.extend(bytes(acct_indices))
+        msg.extend(_encode_compact_u16(len(data)))
+        msg.extend(data)
+    sig = bytearray(signing_key.sign(bytes(msg)).signature)
+    if corrupt_sig:
+        sig[0] ^= 0xFF
+    return bytes([1]) + bytes(sig) + bytes(msg)
+
+
+def _chained_blocks_helper(chain, pre_parent=99):
+    parents = {}
+    prev = pre_parent
+    for s in chain:
+        parents[s] = prev
+        prev = s
+    return parents
+
+
+class TestAPI(_TestAPIBase):
+    """HTTP API behavior against the shared stub-backed server."""
 
     # ---- /api/featured --------------------------------------------------
     def test_featured_lists_only_live_cards_with_full_shape(self):
@@ -753,6 +855,7 @@ class TestAPI(unittest.TestCase):
         status, headers, body = self.get("/actions.json", method="OPTIONS")
         self.assertEqual((status, body), (204, b""))
         self.assertIn("POST", headers["access-control-allow-methods"])
+        self.assertEqual(headers["allow"], "GET, HEAD, OPTIONS")
 
     def test_blink_links_default_to_https_behind_a_proxy(self):
         old_trust = server.Handler.trust_proxy
@@ -1052,13 +1155,41 @@ class TestAPI(unittest.TestCase):
                 self.assertFalse(d["ok"])
                 self.assertEqual(d["error"], want_error)
                 self.assertTrue(d["detail"])
-        for method in ("POST", "PUT", "DELETE", "OPTIONS"):
+        for method in ("POST", "PUT", "DELETE"):
             with self.subTest(method=method):
                 status, h, body = self.get("/api/score", method=method)
                 self.assertEqual(status, 405)
-                self.assertEqual(h["allow"], "GET, HEAD")
+                self.assertEqual(h["allow"], "GET, HEAD, OPTIONS")
                 self.assertEqual(json.loads(body)["error"],
                                  "method_not_allowed")
+        for opt_path in ("/api/score", "/api/pool", "/api/ask", "/api/featured"):
+            with self.subTest(preflight=opt_path):
+                con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                con.request("OPTIONS", opt_path, headers={
+                    "Origin": "https://app.example.test",
+                    "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "X-API-Key",
+                })
+                r = con.getresponse()
+                body = r.read()
+                h = {k.lower(): v for k, v in r.getheaders()}
+                con.close()
+                self.assertEqual((r.status, body), (204, b""))
+                self.assertIn(h.get("access-control-allow-origin"), ("*", "https://app.example.test"))
+                self.assertIn("x-api-key", h["access-control-allow-headers"].lower())
+                self.assertEqual(h["allow"], "GET, HEAD, OPTIONS")
+        con_p = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+        con_p.request("OPTIONS", "/api/billing/confirm", headers={
+            "Origin": "https://baserate.sieralabs.com",
+            "Access-Control-Request-Method": "POST",
+        })
+        rp = con_p.getresponse()
+        rp.read()
+        hp = {k.lower(): v for k, v in rp.getheaders()}
+        con_p.close()
+        self.assertEqual(rp.status, 204)
+        self.assertEqual(hp["allow"], "POST, OPTIONS")
+        self.assertEqual(hp["access-control-allow-methods"], "POST, OPTIONS")
         status, h, _ = self.get(f"/api/score?address={addr('Gone', 0)}")
         self.assertEqual((status, h["retry-after"]), (503, "60"))
 
@@ -1185,7 +1316,7 @@ class TestAPI(unittest.TestCase):
             "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
             "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
             "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32",
-            "240f:c000::/32", "2405:b500::/32", "2405:8100::/32",
+            "2405:b500::/32", "2405:8100::/32",
             "2a06:98c0::/29", "2c0f:f248::/32",
         ]
         self.assertEqual(sorted(str(n) for n in server.CLOUDFLARE_NETS),
@@ -1193,7 +1324,7 @@ class TestAPI(unittest.TestCase):
         for net in published:
             addr = ipaddress.ip_network(net).network_address + 1
             self.assertTrue(server._cloudflare_hop(str(addr)), net)
-        outside = ["203.0.113.1", "10.0.0.1", "not-an-ip", "", "104.15.1.1"]
+        outside = ["203.0.113.1", "10.0.0.1", "not-an-ip", "", "104.15.1.1", "240f:c000::1"]
         for addr in outside:
             self.assertFalse(server._cloudflare_hop(addr), addr)
 
@@ -1234,7 +1365,7 @@ except ImportError:                      # the browser check is optional
 
 @unittest.skipUnless(sync_playwright and CHROME,
                      "needs Playwright and Chrome for the browser check")
-class TestBrowser(TestAPI):
+class TestBrowser(_TestAPIBase):
     """The card in a real browser at phone and desktop widths, against the
     stub-backed server: renders, no overflow, nothing under 11 px."""
 
@@ -1282,10 +1413,6 @@ class TestBrowser(TestAPI):
                         page.close()
             finally:
                 browser.close()
-
-
-for _name in [n for n in dir(TestAPI) if n.startswith("test_")]:
-    setattr(TestBrowser, _name, None)    # inherit the server, not the API tests
 
 
 class TestLivePools(unittest.TestCase):
@@ -1579,6 +1706,2381 @@ class TestLivePools(unittest.TestCase):
         self.assertIsNone(p["mcap_usd"])
         self.assertIsNone(LivePools._parse_pool({"data": []}))
         self.assertIsNone(LivePools._parse_pool(None))
+
+
+class TestKeysAndBilling(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.ks = server.keys.KeyStore(os.path.join(self.tmp, "api_keys.db"))
+        self.wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+
+    def test_pro_trial_once_per_wallet(self):
+        first, err = self.ks.create(label="Trial 1", wallet=self.wallet,
+                                    tier="pro_trial", enforce_limit=False)
+        self.assertIsNone(err)
+        self.assertEqual(first["record"]["daily_limit"], 50000)
+        self.assertEqual(first["record"]["rpm_limit"], 300)
+        self.assertTrue(first["record"]["expires_at"])
+
+        dup, err2 = self.ks.create(label="Trial 2", wallet=self.wallet,
+                                   tier="pro_trial", enforce_limit=False)
+        self.assertIsNone(dup)
+        self.assertEqual(err2, "trial_used")
+
+    def test_atomic_billing_confirm_and_lost_response_recovery(self):
+        intent, ierr = self.ks.create_billing_intent(self.wallet, "pro", "Agent Bot")
+        self.assertIsNone(ierr)
+        sig = "5" * 88
+        with mock.patch.object(server.keys, "verify_usdc_transfer",
+                               return_value=(True, None, {"slot": 123})):
+            res1, cerr1 = self.ks.confirm_billing_intent(self.wallet, intent["intent_id"], sig)
+            self.assertIsNone(cerr1)
+            k1 = res1["api_key"]
+            rec_id = res1["record"]["id"]
+            self.assertEqual(res1["record"]["daily_limit"], 50000)
+
+            # Concurrent/duplicate confirm without rotate=True must NOT rotate the winning secret
+            res_dup, cerr_dup = self.ks.confirm_billing_intent(self.wallet, intent["intent_id"], sig)
+            self.assertIsNone(res_dup)
+            self.assertEqual(cerr_dup, "already_confirmed")
+            self.assertEqual(self.ks.check_access(k1)[0], "ok")
+
+            # Explicit recovery (rotate=True) rotates cleanly without creating a second key
+            res2, cerr2 = self.ks.confirm_billing_intent(
+                self.wallet, intent["intent_id"], sig, rotate=True)
+            self.assertIsNone(cerr2)
+            self.assertTrue(res2.get("recovered"))
+            self.assertEqual(res2["record"]["id"], rec_id)
+            self.assertNotEqual(res2["api_key"], k1)
+            self.assertEqual(self.ks.check_access(k1)[0], "invalid")
+            self.assertEqual(self.ks.check_access(res2["api_key"])[0], "ok")
+            self.assertEqual(len(self.ks.list_for_wallet(self.wallet)), 1)
+
+            # A different intent reusing the same signature is rejected
+            intent2, _ = self.ks.create_billing_intent(self.wallet, "pro", "Second")
+            res3, cerr3 = self.ks.confirm_billing_intent(self.wallet, intent2["intent_id"], sig)
+            self.assertIsNone(res3)
+            self.assertEqual(cerr3, "signature_already_used")
+
+    def test_rpm_rejection_does_not_spend_daily_quota(self):
+        created, _ = self.ks.create(label="Free Key", wallet=self.wallet,
+                                    tier="free", enforce_limit=False)
+        raw = created["api_key"]
+        rb = server.RateBook(120)
+        # Exhaust custom 2-per-minute allowance on check_access -> allow -> record_use
+        for _ in range(2):
+            st, rec = self.ks.check_access(raw)
+            self.assertEqual(st, "ok")
+            self.assertTrue(rb.allow(rec["id"], per_min=2))
+            st2, rec = self.ks.record_use(raw, "/api/ask")
+            self.assertEqual(st2, "ok")
+        self.assertEqual(rec["remaining_today"], 498)
+        # Next burst request rejected by RPM bucket must NOT decrement remaining_today
+        st, rec = self.ks.check_access(raw)
+        self.assertEqual(st, "ok")
+        self.assertFalse(rb.allow(rec["id"], per_min=2))
+        self.assertEqual(self.ks.lookup(raw)["remaining_today"], 498)
+
+    def test_pro_trial_recovery_preserves_expiry_and_prevents_second_trial(self):
+        first, err = self.ks.create(label="Trial A", wallet=self.wallet,
+                                    tier="pro_trial", enforce_limit=False)
+        self.assertIsNone(err)
+        k1 = first["api_key"]
+        rec_id = first["record"]["id"]
+        exp = first["record"]["expires_at"]
+
+        recov, rerr = self.ks.create(label="Trial A", wallet=self.wallet,
+                                     tier="pro_trial", enforce_limit=False, recover=True)
+        self.assertIsNone(rerr)
+        self.assertTrue(recov.get("recovered"))
+        self.assertEqual(recov["record"]["id"], rec_id)
+        self.assertEqual(recov["record"]["expires_at"], exp)
+        self.assertNotEqual(recov["api_key"], k1)
+        self.assertEqual(self.ks.check_access(k1)[0], "invalid")
+        self.assertEqual(self.ks.check_access(recov["api_key"])[0], "ok")
+        self.assertEqual(len(self.ks.list_for_wallet(self.wallet)), 1)
+
+        # Once revoked, recover=True still must not issue a second trial
+        self.assertIsNotNone(self.ks.revoke_by_id(self.wallet, rec_id))
+        denied, derr = self.ks.create(label="Trial B", wallet=self.wallet,
+                                      tier="pro_trial", enforce_limit=False, recover=True)
+        self.assertIsNone(denied)
+        self.assertEqual(derr, "trial_used")
+
+    def test_rotate_key_and_revoked_rejected(self):
+        created, _ = self.ks.create(label="My Key", wallet=self.wallet,
+                                    tier="free", enforce_limit=False)
+        k1 = created["api_key"]
+        rec_id = created["record"]["id"]
+
+        rot, rerr = self.ks.rotate_key(self.wallet, rec_id)
+        self.assertIsNone(rerr)
+        self.assertTrue(rot.get("recovered"))
+        self.assertNotEqual(rot["api_key"], k1)
+        self.assertEqual(self.ks.check_access(k1)[0], "invalid")
+        self.assertEqual(self.ks.check_access(rot["api_key"])[0], "ok")
+
+        other, oerr = self.ks.rotate_key("8xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsV", rec_id)
+        self.assertIsNone(other)
+        self.assertEqual(oerr, "not_found")
+
+        self.assertIsNotNone(self.ks.revoke_by_id(self.wallet, rec_id))
+        rev, rverr = self.ks.rotate_key(self.wallet, rec_id)
+        self.assertIsNone(rev)
+        self.assertEqual(rverr, "key_revoked")
+
+    def test_verify_usdc_transfer_expired_unlanded(self):
+        bh = "11111111111111111111111111111111"
+        chain = list(range(100, 341, 32)) + [340]
+        parents = _chained_blocks_helper(chain, 99)
+
+        def fake_rpc(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 340
+            if method == "getBlocks":
+                return [b for b in chain if params[0] <= b <= params[1]]
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs and all(s == "p" * 88 for s in sigs):
+                    return {"context": {"slot": 360}, "value": [{"slot": 100} for _ in sigs]}
+                return {"context": {"slot": 360}, "value": [None]}
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": ["p" * 88], "parentSlot": parents.get(s, 99)}
+                return {"blockHeight": 250, "parentSlot": parents.get(s, 99)}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=fake_rpc), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, info = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "5" * 88, self.wallet,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=2, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(err, "transaction_expired_unlanded")
+        self.assertIsNone(info)
+
+        # Incomplete RPC history (firstAvailableBlock > issued_slot) retains recovery as history_pruned_unverified
+        def incomplete_history(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 150
+            if method == "getSlot":
+                return 340
+            if method == "getBlocks":
+                return [100]
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 360}, "value": [None]}
+            if method == "getBlock":
+                return {"blockHeight": 250}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=incomplete_history), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok2, err2, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "5" * 88, self.wallet,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertFalse(ok2)
+        self.assertEqual(err2, "history_pruned_unverified")
+        self.assertNotEqual(err2, "transaction_expired_unlanded")
+        self.assertFalse(server.keys._is_terminal_non_payment(err2))
+
+        # Status snapshot lagging behind finalized slot (status_slot < fin_slot) retains recovery
+        def lagging_status_node(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 340
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 290}, "value": [None]}
+            if method == "getBlock":
+                return {"blockHeight": 250}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=lagging_status_node), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok3, err3, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "5" * 88, self.wallet,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertFalse(ok3)
+        self.assertNotEqual(err3, "transaction_expired_unlanded")
+        self.assertFalse(server.keys._is_terminal_non_payment(err3))
+
+        # Ledger blocks present but signature history unindexed (probe returns None) retains recovery
+        def unindexed_sig_history(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 340
+            if method == "getBlocks":
+                return [b for b in chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": ["p" * 88], "parentSlot": parents.get(s, 99)}
+                return {"blockHeight": 250, "parentSlot": parents.get(s, 99)}
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 360}, "value": [None]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=unindexed_sig_history), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok4, err4, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "5" * 88, self.wallet,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertFalse(ok4)
+        self.assertNotEqual(err4, "transaction_expired_unlanded")
+        self.assertFalse(server.keys._is_terminal_non_payment(err4))
+
+    def test_terminal_failed_payment_cleared_and_second_sig_rejected(self):
+        intent, _ = self.ks.create_billing_intent(self.wallet, "pro", "FailTest")
+        bh = "11111111111111111111111111111111"
+        sig1 = "4" * 88
+        sig2 = "7" * 88
+        self.ks.record_blockhash_height(bh, 300, 100)
+        rec, err = self.ks.record_pending_tx(self.wallet, intent["intent_id"], sig1, bh)
+        self.assertIsNone(err)
+        self.assertEqual(len(self.ks.list_pending_intents(self.wallet)), 1)
+
+        # Resubmitting identical signature is idempotent; a second distinct sig is rejected
+        same, serr = self.ks.record_pending_tx(self.wallet, intent["intent_id"], sig1, bh)
+        self.assertIsNone(serr)
+        self.assertTrue(same.get("resubmitted"))
+        dup, derr = self.ks.record_pending_tx(self.wallet, intent["intent_id"], sig2, bh)
+        self.assertIsNone(dup)
+        self.assertEqual(derr, "pending_signature_exists")
+
+        # On-chain terminal error removes sig1 from pending list & permanently rejects sig1
+        with mock.patch.object(server.keys, "rpc_call",
+                               return_value={"meta": {"err": {"InstructionError": [1, "Custom"]}}}):
+            res, cerr = self.ks.confirm_billing_intent(self.wallet, intent["intent_id"], sig1)
+        self.assertIsNone(res)
+        self.assertIn("on-chain transaction failed", cerr)
+        self.assertEqual(self.ks.list_pending_intents(self.wallet), [])
+
+        res_retry, cerr_retry = self.ks.confirm_billing_intent(self.wallet, intent["intent_id"], sig1)
+        self.assertIsNone(res_retry)
+        self.assertEqual(cerr_retry, "signature_failed_on_chain")
+
+        # Failed intent is released (status='failed'), so rebinding old intent fails while a new checkout succeeds cleanly
+        rec_old, err_old = self.ks.record_pending_tx(self.wallet, intent["intent_id"], sig2, bh)
+        self.assertIsNone(rec_old)
+        self.assertTrue(err_old)
+        intent_retry, err_new = self.ks.create_billing_intent(self.wallet, "pro", "RetryAfterFail")
+        self.assertIsNone(err_new)
+        rec2, err2 = self.ks.record_pending_tx(self.wallet, intent_retry["intent_id"], sig2, bh)
+        self.assertIsNone(err2)
+        self.assertEqual(rec2["tx_signature"], sig2)
+
+    def test_verify_usdc_transfer_checks_memo_before_claiming_signature(self):
+        pro_intent, _ = self.ks.create_billing_intent(self.wallet, "pro", "Pro")
+        sig = "6" * 88
+        target_memo = "baserate:ord_enterprise_other"
+
+        def fake_tx(_url, method, _params, timeout=12):
+            if method == "getTransaction":
+                return {
+                    "slot": 999,
+                    "transaction": {"message": {
+                        "accountKeys": [{"pubkey": self.wallet, "signer": True}],
+                        "instructions": [{"program": "spl-memo", "parsed": target_memo}],
+                    }},
+                    "meta": {
+                        "err": None,
+                        "preTokenBalances": [],
+                        "postTokenBalances": [{
+                            "accountIndex": 1,
+                            "mint": server.keys.USDC_MINT_MAINNET,
+                            "owner": self.ks.treasury,
+                            "uiTokenAmount": {"amount": str(50_000_000)},
+                        }],
+                    },
+                }
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=fake_tx):
+            # Pro intent MUST reject Enterprise memo without claiming sig
+            res_pro, err_pro = self.ks.confirm_billing_intent(self.wallet, pro_intent["intent_id"], sig)
+            self.assertIsNone(res_pro)
+            self.assertIn("memo", err_pro)
+
+            # Release Pro reservation, open Enterprise intent, and confirm cleanly with exact matching memo & same sig
+            self.assertTrue(self.ks.cancel_billing_intent(self.wallet, pro_intent["intent_id"]))
+            ent_intent2, _ = self.ks.create_billing_intent(self.wallet, "enterprise", "Ent")
+            target_memo = f"baserate:{ent_intent2['intent_id']}"
+            res_ent, err_ent = self.ks.confirm_billing_intent(self.wallet, ent_intent2["intent_id"], sig)
+            self.assertIsNone(err_ent)
+            self.assertEqual(res_ent["record"]["tier"], "enterprise")
+
+    def test_validate_rpc_url_rejects_cleartext_credentialed_http(self):
+        self.assertEqual(
+            server.keys.validate_rpc_url("https://mainnet.helius-rpc.com/?api-key=abc"),
+            "https://mainnet.helius-rpc.com/?api-key=abc",
+        )
+        self.assertEqual(
+            server.keys.validate_rpc_url("http://127.0.0.1:8899"),
+            "http://127.0.0.1:8899",
+        )
+        for bad in (
+            "http://mainnet.helius-rpc.com/?api-key=abc",
+            "http://user:pass@rpc.example.com",
+            "http://127.0.0.1:8899/?api-key=secret",
+            "http://rpc.example.com",
+        ):
+            with self.assertRaises(ValueError):
+                server.keys.validate_rpc_url(bad)
+
+    def test_treasury_balance_subtracts_disappeared_account_and_missing_owner_retries(self):
+        # 1) Disappearing pre-state treasury balance cancels out a matching post-state credit (net 0)
+        tx_disappear = {
+            "slot": 500,
+            "transaction": {"message": {"accountKeys": [{"pubkey": self.wallet, "signer": True}]}},
+            "meta": {
+                "err": None,
+                "preTokenBalances": [{
+                    "accountIndex": 1,
+                    "mint": server.keys.USDC_MINT_MAINNET,
+                    "owner": self.ks.treasury,
+                    "uiTokenAmount": {"amount": "10000000"},
+                }],
+                "postTokenBalances": [{
+                    "accountIndex": 2,
+                    "mint": server.keys.USDC_MINT_MAINNET,
+                    "owner": self.ks.treasury,
+                    "uiTokenAmount": {"amount": "10000000"},
+                }],
+            },
+        }
+        with mock.patch.object(server.keys, "rpc_call", return_value=tx_disappear):
+            ok, err, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "8" * 88, self.ks.treasury,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                expected_sender=self.wallet, retries=1, delay_s=0.0,
+            )
+        self.assertFalse(ok)
+        self.assertTrue(err.startswith("insufficient_payment:"))
+        self.assertIn("received 0.00 USDC", err)
+
+        # 2) Token balance entries missing `owner` metadata must retry & stay non-terminal
+        tx_gap = {
+            "slot": 501,
+            "transaction": {"message": {"accountKeys": [{"pubkey": self.wallet, "signer": True}, "SomeUnknownAta111111111111111111111111111111"]}},
+            "meta": {
+                "err": None,
+                "preTokenBalances": [],
+                "postTokenBalances": [{
+                    "accountIndex": 1,
+                    "mint": server.keys.USDC_MINT_MAINNET,
+                    "uiTokenAmount": {"amount": "10000000"},
+                }],
+            },
+        }
+        with mock.patch.object(server.keys, "rpc_call", return_value=tx_gap):
+            ok2, err2, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "8" * 88, self.ks.treasury,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0,
+            )
+        self.assertFalse(ok2)
+        self.assertIn("incomplete", err2)
+        self.assertFalse(server.keys._is_terminal_non_payment(err2))
+
+    def test_cross_tab_checkout_reservation_and_atomic_pending_sig(self):
+        intent1, err1 = self.ks.create_billing_intent(self.wallet, "pro", "Tab 1")
+        self.assertIsNone(err1)
+        conflict, err2 = self.ks.create_billing_intent(self.wallet, "enterprise", "Tab 2")
+        self.assertEqual(err2, "checkout_in_progress")
+        self.assertEqual(conflict["active_intent"]["intent_id"], intent1["intent_id"])
+
+        # Canceling unpaid reservation frees checkout; once pending_sig is bound, cancel is refused
+        self.assertTrue(self.ks.cancel_billing_intent(self.wallet, intent1["intent_id"]))
+        intent2, err3 = self.ks.create_billing_intent(self.wallet, "pro", "Tab 2")
+        self.assertIsNone(err3)
+        bh = "11111111111111111111111111111111"
+        sig1 = "3" * 88
+        sig2 = "9" * 88
+        # Untracked blockhash must be rejected before binding
+        untracked, uerr = self.ks.record_pending_tx(self.wallet, intent2["intent_id"], sig1, bh)
+        self.assertIsNone(untracked)
+        self.assertEqual(uerr, "unknown_blockhash")
+
+        self.ks.record_blockhash_height(bh, 300, 100)
+        rec, berr = self.ks.record_pending_tx(self.wallet, intent2["intent_id"], sig1, bh)
+        self.assertIsNone(berr)
+        self.assertEqual(rec["tx_signature"], sig1)
+        self.assertFalse(self.ks.cancel_billing_intent(self.wallet, intent2["intent_id"]))
+
+        # Confirming intent2 with a different signature sig2 must fail with pending_signature_exists
+        res, cerr = self.ks.confirm_billing_intent(self.wallet, intent2["intent_id"], sig2)
+        self.assertIsNone(res)
+        self.assertEqual(cerr, "pending_signature_exists")
+
+        # Expired unlanded intent releases the checkout reservation cleanly
+        chain_exp = list(range(100, 341, 32)) + [340]
+        parents_exp = _chained_blocks_helper(chain_exp, 99)
+
+        def expired_rpc(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 340
+            if method == "getBlocks":
+                return [b for b in chain_exp if params[0] <= b <= params[1]]
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs and all(s == "p" * 88 for s in sigs):
+                    return {"context": {"slot": 360}, "value": [{"slot": 100} for _ in sigs]}
+                return {"context": {"slot": 360}, "value": [None]}
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": ["p" * 88], "parentSlot": parents_exp.get(s, 99)}
+                return {"blockHeight": 350, "parentSlot": parents_exp.get(s, 99)}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=expired_rpc), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            rexp, cexp = self.ks.confirm_billing_intent(self.wallet, intent2["intent_id"], sig1)
+        self.assertIsNone(rexp)
+        self.assertEqual(cexp, "transaction_expired_unlanded")
+        # Retrying confirmation with matching expired sig replays expiry without RPC; distinct sig does not
+        rexp2, cexp2 = self.ks.confirm_billing_intent(self.wallet, intent2["intent_id"], sig1)
+        self.assertIsNone(rexp2)
+        self.assertEqual(cexp2, "transaction_expired_unlanded")
+        rexp_other, cexp_other = self.ks.confirm_billing_intent(self.wallet, intent2["intent_id"], sig2)
+        self.assertIsNone(rexp_other)
+        self.assertEqual(cexp_other, "checkout_expired_or_cancelled")
+        # Subsequent intent creation succeeds instead of returning checkout_in_progress
+        intent3, err4 = self.ks.create_billing_intent(self.wallet, "enterprise", "Tab 3")
+        self.assertIsNone(err4)
+        self.assertEqual(intent3["tier"], "enterprise")
+
+    def test_find_associated_token_address_torsion_regression(self):
+        # Owner whose nonce=255 candidate decompresses to an Ed25519 torsion point outside
+        # libsodium's main subgroup; Solana findProgramAddressSync selects bump 253 instead.
+        self.assertEqual(
+            server.keys.find_associated_token_address(
+                "Dpqsy7y1d5AyzkuaGvM1WY5kZ7h8N1t3WxCxSbzrf73u",
+                server.keys.USDC_MINT_MAINNET,
+            ),
+            "38TaJenxfvnMDTmBybrsW7QEM3rqpiRHfr6HE1RvwAK7",
+        )
+
+    def test_load_dotenv_respects_existing_env(self):
+        env_path = os.path.join(self.tmp, ".env")
+        with open(env_path, "w") as f:
+            f.write("# comment line\nBASE_RATE_TEST_A=from_dotenv\n"
+                    "export BASE_RATE_TEST_B=\"quoted value\"\n")
+        with mock.patch.dict(os.environ, {"BASE_RATE_TEST_A": "from_process"}, clear=False):
+            os.environ.pop("BASE_RATE_TEST_B", None)
+            server._load_dotenv(env_path)
+            self.assertEqual(os.environ.get("BASE_RATE_TEST_A"), "from_process")
+            self.assertEqual(os.environ.get("BASE_RATE_TEST_B"), "quoted value")
+            os.environ.pop("BASE_RATE_TEST_B", None)
+
+
+class TestKeysHTTP(_TestAPIBase):
+    def test_stats_returns_last_good_snapshot_on_refresh_failure(self):
+        first = self.svc.stats()
+        self.assertIn("registry_pools", first)
+        self.assertFalse(first["stats_stale"])
+        self.assertTrue(first["stats_collected_at"])
+        # Force refresh failure on next 30s expiration and confirm cached snapshot persists with stale flag
+        self.svc._stats_snap = (first, -1000.0, first["stats_collected_at"], False)
+        with mock.patch.object(service.sqlite3, "connect", side_effect=RuntimeError("db busy")):
+            fallback = self.svc.stats()
+            self.assertEqual(fallback["registry_pools"], first["registry_pools"])
+            self.assertEqual(fallback["stats_collected_at"], first["stats_collected_at"])
+            self.assertTrue(fallback["stats_stale"])
+        # Recovery clears stale flag on next successful refresh
+        self.svc._stats_snap = (fallback, -1000.0, fallback["stats_collected_at"], True)
+        recovered = self.svc.stats()
+        self.assertFalse(recovered["stats_stale"])
+        # Cold start with no snapshot must still propagate error
+        fresh_svc = service.CardService(self.db, cache_dir=self.tmp, key_file=os.path.join(self.tmp, "missing"))
+        with mock.patch.object(service.sqlite3, "connect", side_effect=RuntimeError("db busy")):
+            with self.assertRaises(RuntimeError):
+                fresh_svc.stats()
+
+    def test_keys_rotate_authenticated_context_cache_and_no_url_keys(self):
+        from nacl.signing import SigningKey
+        tmp_db = os.path.join(self.tmp, "http_keys.db")
+        ks = server.keys.KeyStore(tmp_db)
+        sk = SigningKey(b"\x12" * 32)
+        wallet = server.keys.b58encode(bytes(sk.verify_key))
+        ata = server.keys.find_associated_token_address(wallet, server.keys.USDC_MINT_MAINNET)
+        other_ata = "5xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsP"
+        created, _ = ks.create(label="HTTP Key", wallet=wallet, tier="free", enforce_limit=False)
+        token = "br_sess_testtok"
+        rpc_calls = []
+
+        intent, _ = ks.create_billing_intent(wallet, "pro", "Relay Test")
+        bh = "11111111111111111111111111111111"
+        raw_tx = _make_signed_checkout_tx(sk, intent, bh, include_compute_budget=True)
+        expected_send_sig, _ = server.keys.parse_signed_tx(base64.b64encode(raw_tx).decode())
+        rpc_mode = {"send_ok": True}
+
+        def fake_rpc(_url, method, _params, timeout=12):
+            rpc_calls.append(method)
+            if method == "getBalance":
+                return {"value": 2_000_000}
+            if method == "getTokenAccountsByOwner":
+                return {"value": [
+                    {"pubkey": other_ata, "account": {"data": {"parsed": {"info": {"tokenAmount": {"amount": "15000000"}}}}}},
+                    {"pubkey": ata, "account": {"data": {"parsed": {"info": {"tokenAmount": {"amount": "5000000"}}}}}},
+                ]}
+            if method == "getLatestBlockhash":
+                return {
+                    "context": {"slot": 100},
+                    "value": {"blockhash": bh, "lastValidBlockHeight": 999},
+                }
+            if method == "getAccountInfo":
+                return {"value": {"lamports": 2039280}}
+            if method == "sendTransaction":
+                return expected_send_sig if rpc_mode["send_ok"] else None
+            return None
+
+        # Clear class-level caches before testing
+        server.Handler._rpc_ctx_cache.clear()
+        server.Handler._treasury_ata_cache.clear()
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.keys, "rpc_call", side_effect=fake_rpc):
+            con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+
+            # Query-parameter API key lookup/revocation MUST be refused (CWE-598)
+            con.request("GET", f"/api/keys?key={created['api_key']}")
+            r_url = con.getresponse()
+            r_url.read()
+            self.assertEqual(r_url.status, 401)
+            con.request("DELETE", f"/api/keys?key={created['api_key']}")
+            r_del_url = con.getresponse()
+            r_del_url.read()
+            self.assertEqual(r_del_url.status, 401)
+
+            # Unauthenticated /api/solana/context?wallet=... serves static context with 0 RPC calls
+            con.request("GET", f"/api/solana/context?wallet={wallet}&ata={ata}")
+            r_pub = con.getresponse()
+            pub_data = json.loads(r_pub.read())
+            self.assertEqual(r_pub.status, 200)
+            self.assertNotIn("sol_lamports", pub_data)
+            self.assertEqual(len(rpc_calls), 0)
+
+            # Authenticated /api/solana/context populates ATA balance & caches repeat reads
+            con.request("GET", f"/api/solana/context?wallet={wallet}&ata={ata}",
+                        headers={"Authorization": f"Bearer {token}"})
+            r2 = con.getresponse()
+            ctx_data = json.loads(r2.read())
+            self.assertEqual(r2.status, 200)
+            self.assertEqual(ctx_data["usdc_atomic"], 20_000_000)
+            self.assertEqual(ctx_data["usdc_ata_atomic"], 5_000_000)
+            self.assertTrue(ctx_data["treasury_ata_exists"])
+            first_calls = len(rpc_calls)
+            con.request("GET", f"/api/solana/context?wallet={wallet}&ata={ata}",
+                        headers={"Authorization": f"Bearer {token}"})
+            r2b = con.getresponse()
+            r2b.read()
+            self.assertEqual(r2b.status, 200)
+            self.assertEqual(len(rpc_calls), first_calls)
+
+            # Pre-broadcast durable persistence via /api/solana/send + /api/keys pending_intents
+            rpc_mode["send_ok"] = False
+            con.request("POST", "/api/solana/send",
+                        body=json.dumps({"tx_base64": base64.b64encode(raw_tx).decode(),
+                                         "intent_id": intent["intent_id"]}),
+                        headers={"Content-Type": "application/json",
+                                 "Authorization": f"Bearer {token}"})
+            rs_amb = con.getresponse()
+            rs_amb.read()
+            self.assertEqual(rs_amb.status, 502)
+            # Signature must already be bound durably after ambiguous 502 before resend
+            self.assertEqual([p["intent_id"] for p in ks.list_pending_intents(wallet)],
+                             [intent["intent_id"]])
+
+            rpc_mode["send_ok"] = True
+            con.request("POST", "/api/solana/send",
+                        body=json.dumps({"tx_base64": base64.b64encode(raw_tx).decode(),
+                                         "intent_id": intent["intent_id"]}),
+                        headers={"Content-Type": "application/json",
+                                 "Authorization": f"Bearer {token}"})
+            rs = con.getresponse()
+            rs_data = json.loads(rs.read())
+            self.assertEqual(rs.status, 200)
+            self.assertEqual(rs_data["signature"], expected_send_sig)
+
+            # Check key rotation works via POST /api/keys/rotate & pending_intents surfaced on GET /api/keys
+            con.request("GET", "/api/keys", headers={"Authorization": f"Bearer {token}"})
+            rk = con.getresponse()
+            kdata = json.loads(rk.read())
+            self.assertEqual(len(kdata["pending_intents"]), 1)
+            self.assertEqual(kdata["pending_intents"][0]["intent_id"], intent["intent_id"])
+
+            con.request("POST", "/api/keys/rotate",
+                        body=json.dumps({"id": created["record"]["id"]}),
+                        headers={"Content-Type": "application/json",
+                                 "Authorization": f"Bearer {token}"})
+            r = con.getresponse()
+            rot_data = json.loads(r.read())
+            self.assertEqual(r.status, 200)
+            self.assertTrue(rot_data["ok"])
+            self.assertTrue(rot_data["recovered"])
+            self.assertNotEqual(rot_data["api_key"], created["api_key"])
+            self.assertEqual(ks.check_access(created["api_key"])[0], "invalid")
+            self.assertEqual(ks.check_access(rot_data["api_key"])[0], "ok")
+
+            # Cross-tab reservation returns 409 & billing error emits single Access-Control-Allow-Origin header
+            con.request("POST", "/api/billing/intent",
+                        body=json.dumps({"tier": "enterprise", "label": "Tab 2"}),
+                        headers={"Content-Type": "application/json",
+                                 "Authorization": f"Bearer {token}"})
+            r_conf = con.getresponse()
+            conf_data = json.loads(r_conf.read())
+            self.assertEqual(r_conf.status, 409)
+            self.assertEqual(conf_data["error"], "pending_payment_exists")
+
+            con.request("POST", "/api/billing/confirm",
+                        body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": "bad"}),
+                        headers={"Content-Type": "application/json",
+                                 "Authorization": f"Bearer {token}"})
+            r_err = con.getresponse()
+            r_err.read()
+            self.assertEqual(r_err.status, 400)
+            self.assertEqual(len(r_err.headers.get_all("access-control-allow-origin") or []), 1)
+
+            # Metered validation error on /api/score?age=-1 MUST return updated X-RateLimit-Remaining header
+            rem_before = ks.lookup(rot_data["api_key"])["remaining_today"]
+            con.request("GET", "/api/score?age=-1",
+                        headers={"X-API-Key": rot_data["api_key"]})
+            r_bad = con.getresponse()
+            r_bad.read()
+            con.close()
+            self.assertEqual(r_bad.status, 400)
+            self.assertEqual(int(r_bad.getheader("X-RateLimit-Remaining")), rem_before - 1)
+            self.assertEqual(r_bad.getheader("X-RateLimit-Limit"), "500")
+
+    def test_proof_missing_skill_is_none_while_zero_is_preserved(self):
+        with mock.patch("builtins.open", mock.mock_open(read_data='{"brier": 0.08}')):
+            svc1 = service.CardService(self.db, cache_dir=self.tmp, key_file=os.path.join(self.tmp, "missing"))
+            p1 = svc1._load_proof()
+            self.assertEqual(p1["heldout_brier"], 0.08)
+            self.assertIsNone(p1["heldout_skill_pct"])
+        with mock.patch("builtins.open", mock.mock_open(
+            read_data='{"brier": 0.08, "brier_skill_vs_launchpad_rate": 0.0}'
+        )):
+            svc2 = service.CardService(self.db, cache_dir=self.tmp, key_file=os.path.join(self.tmp, "missing"))
+            p2 = svc2._load_proof()
+            self.assertEqual(p2["heldout_skill_pct"], 0.0)
+        with mock.patch("builtins.open", mock.mock_open(
+            read_data='{"brier": "NaN", "brier_skill_vs_launchpad_rate": "Infinity", "n_test_scored": true}'
+        )):
+            svc3 = service.CardService(self.db, cache_dir=self.tmp, key_file=os.path.join(self.tmp, "missing"))
+            p3 = svc3._load_proof()
+            self.assertIsNone(p3["heldout_brier"])
+            self.assertIsNone(p3["heldout_skill_pct"])
+            self.assertIsNone(p3["heldout_n"])
+            # Must serialize strictly as valid JSON without NaN
+            json.dumps(p3, allow_nan=False)
+        with mock.patch("builtins.open", mock.mock_open(
+            read_data='{"brier": ' + ("9" * 400) + ', "brier_skill_vs_launchpad_rate": -0.05}'
+        )):
+            svc4 = service.CardService(self.db, cache_dir=self.tmp, key_file=os.path.join(self.tmp, "missing"))
+            p4 = svc4._load_proof()
+            self.assertIsNone(p4["heldout_brier"])
+            self.assertEqual(p4["heldout_skill_pct"], -5.0)
+        with mock.patch("builtins.open", mock.mock_open(
+            read_data='{"brier": 0.08, "brier_skill_vs_launchpad_rate": 1e307}'
+        )):
+            svc5 = service.CardService(self.db, cache_dir=self.tmp, key_file=os.path.join(self.tmp, "missing"))
+            p5 = svc5._load_proof()
+            self.assertEqual(p5["heldout_brier"], 0.08)
+            self.assertIsNone(p5["heldout_skill_pct"])
+            json.dumps(p5, allow_nan=False)
+
+    def test_billing_confirm_coalesces_concurrent_requests_and_unknown_ata_is_null(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ata = "2xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "coalesce.db"))
+        token = "br_sess_coalesce_test"
+        intent, _ = ks.create_billing_intent(wallet, "pro", "Coalesce")
+        sig = "5" * 88
+
+        # 1) RPC getAccountInfo error sets treasury_ata_exists=None (unknown, not False) without caching
+        def rpc_err(_url, method, _params, timeout=12):
+            if method == "getBalance":
+                return {"value": 5_000_000}
+            if method == "getTokenAccountsByOwner":
+                return {"value": [{"pubkey": ata, "account": {"data": {"parsed": {"info": {"tokenAmount": {"amount": "20000000"}}}}}}]}
+            if method == "getTokenAccountBalance":
+                return {"value": {"amount": "20000000"}}
+            if method == "getAccountInfo":
+                raise OSError("rpc timeout")
+            if method == "getLatestBlockhash":
+                return {"context": {"slot": 100}, "value": {"blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 200}}
+            return None
+
+        server.Handler._rpc_ctx_cache.clear()
+        server.Handler._treasury_ata_cache.clear()
+        server.Handler._confirm_inflight.clear()
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.keys, "rpc_call", side_effect=rpc_err):
+            con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            con.request("GET", f"/api/solana/context?wallet={wallet}&ata={ata}",
+                        headers={"Authorization": f"Bearer {token}"})
+            r = con.getresponse()
+            ctx_data = json.loads(r.read())
+            con.close()
+            self.assertEqual(r.status, 200)
+            self.assertIsNone(ctx_data["treasury_ata_exists"])
+            self.assertEqual(len(server.Handler._treasury_ata_cache), 0)
+            self.assertEqual(len(server.Handler._rpc_ctx_cache), 0)
+
+        # 2) Concurrent overlapping confirms share a single semaphore slot & single confirm_billing_intent call
+        import threading
+        confirm_calls = 0
+        entered = threading.Event()
+        release = threading.Event()
+
+        def fake_confirm(w, iid, s, rotate=False):
+            nonlocal confirm_calls
+            confirm_calls += 1
+            entered.set()
+            release.wait()
+            return ({
+                "api_key": "br_live_coalesced_secret",
+                "record": {"id": "key_coal", "label": "Coalesce", "tier": "pro", "tier_name": "Pro Agent"},
+                "recovered": False,
+            }, None)
+
+        results = []
+
+        def worker():
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", "/api/billing/confirm",
+                      body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig}),
+                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            resp = c.getresponse()
+            results.append((resp.status, json.loads(resp.read())))
+            c.close()
+
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.Handler, "_billing_confirm_sem", threading.BoundedSemaphore(1)), \
+             mock.patch.object(ks, "confirm_billing_intent", side_effect=fake_confirm):
+            t1 = threading.Thread(target=worker)
+            t2 = threading.Thread(target=worker)
+            started = []
+            try:
+                t1.start()
+                started.append(t1)
+                self.assertTrue(entered.wait(timeout=5.0))
+                with server.Handler._confirm_inflight_lock:
+                    inflight1 = next(iter(server.Handler._confirm_inflight.values()))
+                t2.start()
+                started.append(t2)
+                self.assertTrue(inflight1["joined"].wait(timeout=5.0))
+            finally:
+                release.set()
+                for th in started:
+                    th.join(timeout=5.0)
+
+        self.assertEqual(confirm_calls, 1)
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(st == 200 and body["api_key"] == "br_live_coalesced_secret" for st, body in results))
+
+        # 3) Concurrent rotate=True waiter after non-rotating leader returns already_confirmed retries rotation
+        rot_entered = threading.Event()
+        rot_release = threading.Event()
+        rot_results = []
+
+        def fake_rot_confirm(w, iid, s, rotate=False):
+            if not rotate:
+                rot_entered.set()
+                rot_release.wait()
+                return None, "already_confirmed"
+            return ({
+                "api_key": "br_live_rotated_secret",
+                "record": {"id": "key_coal", "label": "Coalesce", "tier": "pro", "tier_name": "Pro Agent"},
+                "recovered": True,
+            }, None)
+
+        def worker_rot(rotate_flag):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", "/api/billing/confirm",
+                      body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig, "rotate": rotate_flag}),
+                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            resp = c.getresponse()
+            rot_results.append((rotate_flag, resp.status, json.loads(resp.read())))
+            c.close()
+
+        server.Handler._confirm_inflight.clear()
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.Handler, "_billing_confirm_sem", threading.BoundedSemaphore(1)), \
+             mock.patch.object(ks, "confirm_billing_intent", side_effect=fake_rot_confirm):
+            tr1 = threading.Thread(target=worker_rot, args=(False,))
+            tr2 = threading.Thread(target=worker_rot, args=(True,))
+            started_rot = []
+            try:
+                tr1.start()
+                started_rot.append(tr1)
+                self.assertTrue(rot_entered.wait(timeout=5.0))
+                with server.Handler._confirm_inflight_lock:
+                    inflight_rot = next(iter(server.Handler._confirm_inflight.values()))
+                tr2.start()
+                started_rot.append(tr2)
+                self.assertTrue(inflight_rot["joined"].wait(timeout=5.0))
+            finally:
+                rot_release.set()
+                for th in started_rot:
+                    th.join(timeout=5.0)
+
+        rot_map = {flag: (st, body) for flag, st, body in rot_results}
+        self.assertEqual(rot_map[False][0], 400)
+        self.assertEqual(rot_map[False][1]["detail"], "already_confirmed")
+        self.assertEqual(rot_map[True][0], 200)
+        self.assertEqual(rot_map[True][1]["api_key"], "br_live_rotated_secret")
+
+        # 4) Concurrent first-issuance success (rotate=False leader) MUST share same secret with rotate=True waiter
+        first_entered = threading.Event()
+        first_release = threading.Event()
+        first_results = []
+        first_calls = 0
+
+        def fake_first_confirm(w, iid, s, rotate=False):
+            nonlocal first_calls
+            first_calls += 1
+            first_entered.set()
+            first_release.wait()
+            return ({
+                "api_key": "br_live_first_issued_secret",
+                "record": {"id": "key_first", "label": "First", "tier": "pro", "tier_name": "Pro Agent"},
+                "recovered": False,
+            }, None)
+
+        def worker_first(rotate_flag):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", "/api/billing/confirm",
+                      body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig, "rotate": rotate_flag}),
+                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            resp = c.getresponse()
+            first_results.append((rotate_flag, resp.status, json.loads(resp.read())))
+            c.close()
+
+        server.Handler._confirm_inflight.clear()
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.Handler, "_billing_confirm_sem", threading.BoundedSemaphore(1)), \
+             mock.patch.object(ks, "confirm_billing_intent", side_effect=fake_first_confirm):
+            tf1 = threading.Thread(target=worker_first, args=(False,))
+            tf2 = threading.Thread(target=worker_first, args=(True,))
+            started_first = []
+            try:
+                tf1.start()
+                started_first.append(tf1)
+                self.assertTrue(first_entered.wait(timeout=5.0))
+                with server.Handler._confirm_inflight_lock:
+                    inflight_first = next(iter(server.Handler._confirm_inflight.values()))
+                tf2.start()
+                started_first.append(tf2)
+                self.assertTrue(inflight_first["joined"].wait(timeout=5.0))
+            finally:
+                first_release.set()
+                for th in started_first:
+                    th.join(timeout=5.0)
+
+        self.assertEqual(first_calls, 1)
+        fmap = {flag: (st, body) for flag, st, body in first_results}
+        self.assertEqual(fmap[False][1]["api_key"], "br_live_first_issued_secret")
+        self.assertEqual(fmap[True][1]["api_key"], "br_live_first_issued_secret")
+
+    def test_verify_usdc_transfer_missing_meta_is_retryable(self):
+        tx_no_meta = {"slot": 502, "meta": None, "transaction": {}}
+        with mock.patch.object(server.keys, "rpc_call", return_value=tx_no_meta), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "8" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=2, delay_s=0.0,
+            )
+        self.assertFalse(ok)
+        self.assertIn("metadata unavailable", err)
+        self.assertFalse(server.keys._is_terminal_non_payment(err))
+
+    def test_solana_send_respects_shared_rpc_sem_limit(self):
+        from nacl.signing import SigningKey
+        sk = SigningKey(b"\x13" * 32)
+        wallet = server.keys.b58encode(bytes(sk.verify_key))
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "sendsem.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "SendSem")
+        bh = "11111111111111111111111111111111"
+        ks.record_blockhash_height(bh, 300, 100)
+        raw_tx = _make_signed_checkout_tx(sk, intent, bh)
+        import threading
+        sem = threading.BoundedSemaphore(1)
+        sem.acquire()  # Exhaust shared slot before request arrives
+        try:
+            with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+                 mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+                 mock.patch.object(server.Handler, "_rpc_send_sem", sem):
+                c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                c.request("POST", "/api/solana/send",
+                          body=json.dumps({"tx_base64": base64.b64encode(raw_tx).decode(),
+                                           "intent_id": intent["intent_id"]}),
+                          headers={"Content-Type": "application/json",
+                                   "Authorization": "Bearer br_sess_sendsem"})
+                resp = c.getresponse()
+                body = json.loads(resp.read())
+                c.close()
+            self.assertEqual(resp.status, 503)
+            self.assertEqual(body["error"], "rpc_busy")
+            # Pending signature MUST NOT be bound when relay slot could not be acquired
+            self.assertEqual(ks.list_pending_intents(wallet), [])
+        finally:
+            sem.release()
+
+    def test_siws_challenge_binds_and_verifies_configured_domain(self):
+        from nacl.signing import SigningKey
+        sk = SigningKey.generate()
+        wallet = server.keys.b58encode(bytes(sk.verify_key))
+        ks_dom = server.keys.KeyStore(
+            os.path.join(self.tmp, "siws.db"),
+            domain="app.example.test",
+        )
+        ch, err = ks_dom.create_challenge(wallet)
+        self.assertIsNone(err)
+        self.assertEqual(ch["domain"], "app.example.test")
+        self.assertIn("Domain: app.example.test", ch["message"])
+        sig_b58 = server.keys.b58encode(sk.sign(ch["message"].encode("utf-8")).signature)
+
+        ks_other = server.keys.KeyStore(
+            os.path.join(self.tmp, "siws.db"),
+            domain="other.example.test",
+        )
+        bad_res, bad_err = ks_other.verify_challenge(wallet, ch["nonce"], sig_b58)
+        self.assertIsNone(bad_res)
+        self.assertEqual(bad_err, "invalid_challenge")
+
+        ok_res, ok_err = ks_dom.verify_challenge(wallet, ch["nonce"], sig_b58)
+        self.assertIsNone(ok_err)
+        self.assertEqual(ok_res["wallet"], wallet)
+
+    def test_record_blockhash_height_prunes_expired_leases(self):
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "prune.db"))
+        with ks._connect() as conn:
+            conn.execute(
+                "INSERT INTO blockhash_leases (blockhash, last_valid_block_height, issued_slot, recorded_at) "
+                "VALUES (?, ?, ?, ?)",
+                ("oldhash1111111111111111111111111111", 50, 10, "2020-01-01T00:00:00Z"),
+            )
+        ks.record_blockhash_height("newhash1111111111111111111111111111", 400, 300)
+        with ks._connect() as conn:
+            rows = conn.execute("SELECT blockhash FROM blockhash_leases").fetchall()
+        hashes = [r["blockhash"] for r in rows]
+        self.assertNotIn("oldhash1111111111111111111111111111", hashes)
+        self.assertIn("newhash1111111111111111111111111111", hashes)
+
+    def test_revoked_key_rejected_by_lookup_and_http_get_keys(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "revoked_lookup.db"))
+        created, _ = ks.create(label="RevLookup", wallet=wallet, tier="free", enforce_limit=False)
+        raw_key = created["api_key"]
+        rec_id = created["record"]["id"]
+        self.assertIsNotNone(ks.lookup(raw_key))
+        ks.revoke_by_id(wallet, rec_id)
+        self.assertIsNone(ks.lookup(raw_key))
+        wallet_rows = ks.list_for_wallet(wallet)
+        self.assertEqual(len(wallet_rows), 1)
+        self.assertTrue(wallet_rows[0]["revoked"])
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("GET", "/api/keys", headers={"X-API-Key": raw_key})
+            r = c.getresponse()
+            r.read()
+            c.close()
+        self.assertEqual(r.status, 401)
+
+    def test_verify_usdc_transfer_archive_reconciliation(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        bh = "11111111111111111111111111111111"
+
+        def rpc_reconcile(url, method, params, timeout=12):
+            if url == "https://primary.example":
+                if method == "getFirstAvailableBlock":
+                    return 500  # Primary pruned issued_slot=100
+                if method == "getSlot":
+                    return 600
+                return None
+            if url == "https://archive.example":
+                if method == "getTransaction":
+                    return {
+                        "slot": 120,
+                        "transaction": {"message": {
+                            "accountKeys": [{"pubkey": wallet, "signer": True}],
+                            "instructions": [{"program": "spl-memo", "parsed": "baserate:ord_arch"}],
+                        }},
+                        "meta": {
+                            "err": None,
+                            "preTokenBalances": [],
+                            "postTokenBalances": [{
+                                "accountIndex": 1,
+                                "mint": server.keys.USDC_MINT_MAINNET,
+                                "owner": server.keys.DEFAULT_TREASURY,
+                                "uiTokenAmount": {"amount": "10000000"},
+                            }],
+                        },
+                    }
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_reconcile), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, info = server.keys.verify_usdc_transfer(
+                "https://primary.example", "8" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                expected_sender=wallet, expected_memo="baserate:ord_arch",
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+                archive_rpc_url="https://archive.example",
+            )
+        self.assertTrue(ok)
+        self.assertIsNone(err)
+        self.assertEqual(info["slot"], 120)
+
+    def test_verify_usdc_transfer_null_meta_primary_recovers_via_archive(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        bh = "11111111111111111111111111111111"
+
+        def rpc_null_meta(url, method, params, timeout=12):
+            if url == "https://primary.example":
+                if method == "getTransaction":
+                    return {"slot": 120, "meta": None, "transaction": {}}
+                if method == "getFirstAvailableBlock":
+                    return 50  # Primary claims history coverage
+            if url == "https://archive.example":
+                if method == "getTransaction":
+                    return {
+                        "slot": 120,
+                        "transaction": {"message": {
+                            "accountKeys": [{"pubkey": wallet, "signer": True}],
+                            "instructions": [{"program": "spl-memo", "parsed": "baserate:ord_meta"}],
+                        }},
+                        "meta": {
+                            "err": None,
+                            "preTokenBalances": [],
+                            "postTokenBalances": [{
+                                "accountIndex": 1,
+                                "mint": server.keys.USDC_MINT_MAINNET,
+                                "owner": server.keys.DEFAULT_TREASURY,
+                                "uiTokenAmount": {"amount": "10000000"},
+                            }],
+                        },
+                    }
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_null_meta), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, info = server.keys.verify_usdc_transfer(
+                "https://primary.example", "8" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                expected_sender=wallet, expected_memo="baserate:ord_meta",
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+                archive_rpc_url="https://archive.example",
+            )
+        self.assertTrue(ok)
+        self.assertIsNone(err)
+        self.assertEqual(info["slot"], 120)
+
+    def test_budget_refused_score_build_does_not_debit_key_quota(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "budget_quota.db"))
+        created, _ = ks.create(label="QuotaKey", wallet=wallet, tier="pro", enforce_limit=False)
+        raw_key = created["api_key"]
+        before = ks.lookup(raw_key)["remaining_today"]
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(self.svc, "card", return_value=({"ok": False, "error": "rate_limited", "detail": "burst"}, 429)):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("GET", f"/api/score?address={addr('Live', 0)}",
+                      headers={"X-API-Key": raw_key})
+            r = c.getresponse()
+            r.read()
+            c.close()
+        self.assertEqual(r.status, 429)
+        self.assertEqual(ks.lookup(raw_key)["remaining_today"], before)
+
+    def test_middle_window_unindexed_signature_retains_recovery(self):
+        bh = "11111111111111111111111111111111"
+        chain = [100, 132, 164, 196, 220]
+        parents = _chained_blocks_helper(chain, 99)
+
+        def rpc_middle_gap(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 220
+            if method == "getBlocks":
+                return [b for b in chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": [f"sig_slot_{s}"], "parentSlot": parents[s]}
+                return {"blockHeight": 250, "parentSlot": parents[s]}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == ["5" * 88]:
+                    return {"context": {"slot": 230}, "value": [None]}
+                # Middle window slot 132 unindexed (None) while boundary windows are indexed
+                return {
+                    "context": {"slot": 230},
+                    "value": [None if s == "sig_slot_132" else {"slot": 100} for s in sigs],
+                }
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_middle_gap), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "5" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertFalse(ok)
+        self.assertNotEqual(err, "transaction_expired_unlanded")
+        self.assertFalse(server.keys._is_terminal_non_payment(err))
+
+    def test_archive_unavailable_falls_back_to_primary_and_loopback_bypasses_proxy(self):
+        bh = "11111111111111111111111111111111"
+        chain = [100, 132, 160]
+        parents = _chained_blocks_helper(chain, 99)
+
+        def rpc_arch_down(url, method, params, timeout=12):
+            if url == "https://archive.example":
+                raise OSError("archive offline")
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 160
+            if method == "getBlocks":
+                return [b for b in chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": [f"p_{s}"], "parentSlot": parents[s]}
+                return {"blockHeight": 250, "parentSlot": parents[s]}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == ["5" * 88]:
+                    return {"context": {"slot": 170}, "value": [None]}
+                return {"context": {"slot": 170}, "value": [{"slot": 100} for _ in sigs]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_arch_down), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, _ = server.keys.verify_usdc_transfer(
+                "https://primary.example", "5" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+                archive_rpc_url="https://archive.example",
+            )
+        self.assertFalse(ok)
+        self.assertEqual(err, "transaction_expired_unlanded")
+
+        # Loopback HTTP RPC must bypass http_proxy via empty ProxyHandler({})
+        class FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self): return b'{"result": 123}'
+
+        seen_handlers = []
+
+        def fake_build_opener(*handlers):
+            seen_handlers.append(handlers)
+            opener = mock.MagicMock()
+            opener.open.return_value = FakeResp()
+            return opener
+
+        with mock.patch.dict(os.environ, {"http_proxy": "http://proxy.invalid:3128"}), \
+             mock.patch.object(server.keys.urllib.request, "build_opener", side_effect=fake_build_opener):
+            val = server.keys.rpc_call("http://127.0.0.1:8899", "getSlot", [])
+        self.assertEqual(val, 123)
+        self.assertTrue(any(isinstance(h, server.keys.urllib.request.ProxyHandler) and h.proxies == {}
+                            for h in seen_handlers[0]))
+
+    def test_verify_usdc_transfer_null_token_balances_are_retryable(self):
+        tx_null_bals = {
+            "slot": 502,
+            "meta": {"err": None, "preTokenBalances": None, "postTokenBalances": []},
+            "transaction": {"message": {"accountKeys": []}},
+        }
+        with mock.patch.object(server.keys, "rpc_call", return_value=tx_null_bals), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "8" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=2, delay_s=0.0,
+            )
+        self.assertFalse(ok)
+        self.assertIn("token balance metadata unavailable", err)
+        self.assertFalse(server.keys._is_terminal_non_payment(err))
+
+    def test_probe_expiry_narrowed_past_512_slots(self):
+        bh = "11111111111111111111111111111111"
+        chain = list(range(100, 5001, 32)) + [5000]
+        parents = _chained_blocks_helper(chain, 99)
+
+        def rpc_long_elapsed(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 5000
+            if method == "getBlocks":
+                return [b for b in chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                slot = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": [f"sig_{slot}"], "parentSlot": parents.get(slot, 99)}
+                return {"blockHeight": slot + 50, "parentSlot": parents.get(slot, 99)}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == ["5" * 88]:
+                    return {"context": {"slot": 5010}, "value": [None]}
+                return {"context": {"slot": 5010}, "value": [{"slot": 100} for _ in sigs]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_long_elapsed), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "5" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(err, "transaction_expired_unlanded")
+
+    def test_billing_confirm_deadline_releases_permit_and_returns_202(self):
+        wallet1 = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        wallet2 = "8xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsV"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "deadline.db"))
+        intent_slow, _ = ks.create_billing_intent(wallet1, "pro", "Slow")
+        intent_fast, _ = ks.create_billing_intent(wallet2, "enterprise", "Fast")
+        sig_slow = "1" * 88
+        sig_fast = "2" * 88
+        release = threading.Event()
+        entered = threading.Event()
+        slow_calls = 0
+
+        def fake_confirm(w, iid, sig, rotate=False):
+            nonlocal slow_calls
+            if sig == sig_slow:
+                slow_calls += 1
+                entered.set()
+                release.wait(timeout=5.0)
+                return None, "transaction not found on Solana Mainnet yet"
+            return ({
+                "api_key": "br_live_fast_after_release",
+                "record": {"id": "key_fast", "label": "Fast", "tier": "enterprise", "tier_name": "Enterprise & Quant"},
+                "recovered": False,
+            }, None)
+
+        def fake_auth(tok):
+            return wallet2 if tok == "br_sess_fast" else wallet1
+
+        server.Handler._confirm_inflight.clear()
+        try:
+            with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+                 mock.patch.object(ks, "authenticate_session", side_effect=fake_auth), \
+                 mock.patch.object(server.Handler, "_billing_confirm_sem", threading.BoundedSemaphore(1)), \
+                 mock.patch.object(server.Handler, "_confirm_worker_sem", threading.BoundedSemaphore(4)), \
+                 mock.patch.object(server.Handler, "BILLING_CONFIRM_BUDGET_S", 0.05), \
+                 mock.patch.object(ks, "confirm_billing_intent", side_effect=fake_confirm):
+                c1 = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                c1.request("POST", "/api/billing/confirm",
+                           body=json.dumps({"intent_id": intent_slow["intent_id"], "tx_signature": sig_slow}),
+                           headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_slow"})
+                r1 = c1.getresponse()
+                body1 = json.loads(r1.read())
+                c1.close()
+                self.assertTrue(entered.wait(timeout=2.0))
+                self.assertEqual(r1.status, 202)
+                self.assertTrue(body1.get("pending"))
+                self.assertEqual(body1.get("error"), "confirmation_pending")
+
+                # Retry for the same payment while background worker runs must return 202 without spawning a 2nd worker
+                c1b = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                c1b.request("POST", "/api/billing/confirm",
+                            body=json.dumps({"intent_id": intent_slow["intent_id"], "tx_signature": sig_slow}),
+                            headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_slow"})
+                r1b = c1b.getresponse()
+                body1b = json.loads(r1b.read())
+                c1b.close()
+                self.assertEqual(r1b.status, 202)
+                self.assertEqual(body1b.get("error"), "confirmation_pending")
+                self.assertEqual(slow_calls, 1)
+
+                # Permit must already be released despite sig_slow worker still blocked on `release`; give fast request a generous budget
+                with mock.patch.object(server.Handler, "BILLING_CONFIRM_BUDGET_S", 5.0):
+                    c2 = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                    c2.request("POST", "/api/billing/confirm",
+                               body=json.dumps({"intent_id": intent_fast["intent_id"], "tx_signature": sig_fast}),
+                               headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_fast"})
+                    r2 = c2.getresponse()
+                    body2 = json.loads(r2.read())
+                    c2.close()
+                    self.assertEqual(r2.status, 200)
+                    self.assertEqual(body2["api_key"], "br_live_fast_after_release")
+
+                # Worker pool exhaustion must fail closed with 503 rpc_busy before spawning a thread
+                worker_full = threading.BoundedSemaphore(1)
+                worker_full.acquire()
+                with mock.patch.object(server.Handler, "_confirm_worker_sem", worker_full):
+                    c3 = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                    c3.request("POST", "/api/billing/confirm",
+                               body=json.dumps({"intent_id": intent_fast["intent_id"], "tx_signature": "3" * 88}),
+                               headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_fast"})
+                    r3 = c3.getresponse()
+                    body3 = json.loads(r3.read())
+                    c3.close()
+                    self.assertEqual(r3.status, 503)
+                    self.assertEqual(body3.get("error"), "rpc_busy")
+        finally:
+            release.set()
+
+    def test_skipped_slot_window_and_landed_block_recovery(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        bh = "11111111111111111111111111111111"
+        tx_sig = "5" * 88
+
+        # 1) Verified skipped 32-slot window (blocks=[] in [100,131] followed by parentSlot=99 at 132) expires cleanly
+        skip_chain = [132, 160]
+        skip_parents = {132: 99, 160: 132}
+
+        def rpc_skipped(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 160
+            if method == "getBlocks":
+                return [b for b in skip_chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                slot = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": [f"s_{slot}"], "parentSlot": skip_parents[slot]}
+                return {"blockHeight": 250, "parentSlot": skip_parents.get(slot, 132)}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == [tx_sig]:
+                    return {"context": {"slot": 170}, "value": [None]}
+                return {"context": {"slot": 170}, "value": [{"slot": 132} for _ in sigs]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_skipped), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok_s, err_s, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", tx_sig, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertFalse(ok_s)
+        self.assertEqual(err_s, "transaction_expired_unlanded")
+
+        # 2) Signature missed by getTransaction yet found in finalized block contents verifies payment instead of expiring
+        intent, _ = server.keys.KeyStore(os.path.join(self.tmp, "blkrec.db")).create_billing_intent(wallet, "pro", "Blk")
+        memo_str = f"baserate:{intent['intent_id']}"
+        ata = server.keys.find_associated_token_address(server.keys.DEFAULT_TREASURY, server.keys.USDC_MINT_MAINNET)
+        good_tx = {
+            "meta": {
+                "err": None,
+                "preTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "0"}}],
+                "postTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "10000000"}}],
+                "logMessages": [f'Program log: Memo (len {len(memo_str)}): "{memo_str}"'],
+            },
+            "transaction": {
+                "signatures": [tx_sig],
+                "message": {
+                    "accountKeys": [{"pubkey": wallet, "signer": True}, {"pubkey": ata, "signer": False}],
+                    "instructions": [{"program": "spl-memo", "parsed": memo_str}],
+                },
+            },
+        }
+        land_chain = [100, 132, 160]
+        land_parents = _chained_blocks_helper(land_chain, 99)
+
+        def rpc_found_in_block(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 160
+            if method == "getBlocks":
+                return [b for b in land_chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                slot = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {
+                        "signatures": [tx_sig] if slot == 132 else [f"other_{slot}"],
+                        "parentSlot": land_parents[slot],
+                    }
+                if opts.get("transactionDetails") == "full":
+                    return {"transactions": [good_tx]}
+                return {"blockHeight": 250, "parentSlot": land_parents.get(slot, 132)}
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 170}, "value": [None]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_found_in_block), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok_f, err_f, info_f = server.keys.verify_usdc_transfer(
+                "https://rpc.example", tx_sig, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                expected_sender=wallet, expected_memo=memo_str,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertTrue(ok_f)
+        self.assertIsNone(err_f)
+        self.assertEqual(info_f["slot"], 132)
+
+    def test_direct_tls_listen_scheme_for_blink_action_urls(self):
+        srv = self.httpd
+        old_trust = server.Handler.trust_proxy
+        old_scheme = getattr(srv, "listen_scheme", "http")
+        server.Handler.trust_proxy = False
+        srv.listen_scheme = "https"
+        try:
+            st, _, body = self.get("/api/blink")
+            self.assertEqual(st, 200)
+            data = json.loads(body)
+            self.assertTrue(data["icon"].startswith("https://"))
+            self.assertTrue(data["links"]["actions"][0]["href"].startswith("https://"))
+        finally:
+            server.Handler.trust_proxy = old_trust
+            srv.listen_scheme = old_scheme
+
+        # Worker-thread TLS handshake applies timeout before wrap_socket and cleans up on error
+        mock_sock = mock.MagicMock()
+        mock_ctx = mock.MagicMock()
+        events = []
+        mock_sock.settimeout.side_effect = lambda t: events.append(("timeout", t))
+
+        def fail_wrap(sock, server_side=True):
+            events.append(("wrap", server_side))
+            raise OSError("handshake stalled")
+
+        mock_ctx.wrap_socket.side_effect = fail_wrap
+        old_ctx = srv.tls_context
+        srv.tls_context = mock_ctx
+        try:
+            with mock.patch.object(srv, "shutdown_request") as sd:
+                srv.process_request_thread(mock_sock, ("127.0.0.1", 12345))
+                sd.assert_called_once_with(mock_sock)
+        finally:
+            srv.tls_context = old_ctx
+        self.assertEqual(events, [("timeout", server.Handler.timeout), ("wrap", True)])
+
+    def test_resumable_expiry_scan_persists_progress_and_status_slot_fallback(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        bh = "11111111111111111111111111111111"
+        tx_sig = "6" * 88
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "resume.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "Resume")
+        memo_str = f"baserate:{intent['intent_id']}"
+        ata = server.keys.find_associated_token_address(server.keys.DEFAULT_TREASURY, server.keys.USDC_MINT_MAINNET)
+        good_tx = {
+            "meta": {
+                "err": None,
+                "preTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "0"}}],
+                "postTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "10000000"}}],
+            },
+            "transaction": {
+                "signatures": [tx_sig],
+                "message": {
+                    "accountKeys": [{"pubkey": wallet, "signer": True}, {"pubkey": ata, "signer": False}],
+                    "instructions": [{"program": "spl-memo", "parsed": memo_str}],
+                },
+            },
+        }
+
+        # 1) Non-null status with slot + null getTransaction recovers landed block payload
+        def rpc_status_slot_only(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 160
+            if method == "getBlock":
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "full":
+                    return {"transactions": [good_tx]}
+                return {"blockHeight": 250}
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 170}, "value": [{"slot": 132, "err": None}]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_status_slot_only), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok_r, err_r, info_r = server.keys.verify_usdc_transfer(
+                "https://rpc.example", tx_sig, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                expected_sender=wallet, expected_memo=memo_str,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100, scan_store=ks,
+            )
+        self.assertTrue(ok_r)
+        self.assertIsNone(err_r)
+        self.assertEqual(info_r["slot"], 132)
+
+        # 2) Expiry scan interrupted by budget persists progress and resumes strictly past verified_through
+        scanned_windows = []
+        clock = {"t": 100.0}
+        res_chain = [100, 132, 160]
+        res_parents = _chained_blocks_helper(res_chain, 99)
+
+        def rpc_resumable(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 160
+            if method == "getBlocks":
+                scanned_windows.append((params[0], params[1]))
+                if params[0] >= 132 and clock["t"] < 150.0:
+                    clock["t"] = 200.0  # Simulate deadline expiring after first 32-slot window
+                return [b for b in res_chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": [f"p_{s}"], "parentSlot": res_parents[s]}
+                return {"blockHeight": 250, "parentSlot": res_parents.get(s, 132)}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == ["7" * 88]:
+                    return {"context": {"slot": 170}, "value": [None]}
+                return {"context": {"slot": 170}, "value": [{"slot": 100} for _ in sigs]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_resumable), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None), \
+             mock.patch.object(server.keys.time, "monotonic", side_effect=lambda: clock["t"]):
+            ok1, err1, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example/?api-key=secret-key-123", "7" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+                deadline_mono=150.0, scan_store=ks,
+            )
+        self.assertFalse(ok1)
+        self.assertEqual(err1, "verification_timed_out")
+        saved = ks.get_expiry_scan_progress("7" * 88, "https://rpc.example/?api-key=secret-key-123", 100)
+        self.assertEqual(saved, (100, ["p_100"], 100))
+        with ks._connect() as conn:
+            stored_urls = [r[0] for r in conn.execute("SELECT rpc_url FROM expiry_scan_progress").fetchall()]
+        self.assertEqual(len(stored_urls), 1)
+        self.assertNotIn("secret-key-123", stored_urls[0])
+
+        scanned_windows.clear()
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_resumable), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok2, err2, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example/?api-key=secret-key-123", "7" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100, scan_store=ks,
+            )
+        self.assertFalse(ok2)
+        self.assertEqual(err2, "transaction_expired_unlanded")
+        self.assertEqual(scanned_windows, [(101, 132), (133, 160)])
+        self.assertIsNone(ks.get_expiry_scan_progress("7" * 88, "https://rpc.example/?api-key=secret-key-123", 100))
+
+        # 3) Inconclusive _probe_rpc_unlanded_expiry returns documented 3-tuple, and null-meta getTransaction falls back to getBlock
+        with mock.patch.object(server.keys, "rpc_call", side_effect=[500, 600]):
+            res_inc = server.keys._probe_rpc_unlanded_expiry("https://rpc.example", tx_sig, 200, 100)
+        self.assertEqual(res_inc, (False, False, None))
+
+        def rpc_null_meta_fallback(_url, method, params, timeout=12):
+            if method == "getTransaction":
+                return {"slot": 132, "meta": None, "transaction": {}}
+            if method == "getBlock":
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "full":
+                    return {"transactions": [good_tx]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_null_meta_fallback), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok_nm, err_nm, info_nm = server.keys.verify_usdc_transfer(
+                "https://rpc.example", tx_sig, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                expected_sender=wallet, expected_memo=memo_str,
+                retries=1, delay_s=0.0,
+            )
+        self.assertTrue(ok_nm)
+        self.assertIsNone(err_nm)
+        self.assertEqual(info_nm["slot"], 132)
+
+    # ---- PR #4 Review Regression Tests -----------------------------------
+
+    def test_expiry_probe_rejects_nonempty_window_parent_slot_gap(self):
+        bh = "11111111111111111111111111111111"
+
+        def rpc_omitted_mid_block(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 103
+            if method == "getBlocks":
+                return [s for s in (100, 102, 103) if params[0] <= s <= params[1]]
+            if method == "getBlock":
+                slot = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                # Slot 102 points to omitted slot 101 as its parent
+                parent = {100: 99, 102: 101, 103: 102}[slot]
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": [f"p_{slot}"], "parentSlot": parent}
+                return {"blockHeight": 250, "parentSlot": parent}
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 110}, "value": [None]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_omitted_mid_block), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "5" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+            )
+        self.assertFalse(ok)
+        self.assertNotEqual(err, "transaction_expired_unlanded")
+        self.assertFalse(server.keys._is_terminal_non_payment(err))
+
+    def test_verify_recovers_from_partial_meta_via_finalized_block(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        tx_sig = "9" * 88
+        ata = server.keys.find_associated_token_address(server.keys.DEFAULT_TREASURY, server.keys.USDC_MINT_MAINNET)
+        memo_str = "baserate:ord_partialmeta"
+        good_tx = {
+            "meta": {
+                "err": None,
+                "preTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "0"}}],
+                "postTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "10000000"}}],
+            },
+            "transaction": {
+                "signatures": [tx_sig],
+                "message": {
+                    "accountKeys": [{"pubkey": wallet, "signer": True}, {"pubkey": ata, "signer": False}],
+                    "instructions": [{"program": "spl-memo", "parsed": memo_str}],
+                },
+            },
+        }
+        seen_commitments = []
+
+        def rpc_partial_meta(_url, method, params, timeout=12):
+            if method == "getTransaction":
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                seen_commitments.append(opts.get("commitment"))
+                # Partial dict meta with preTokenBalances=None must still trigger finalized getBlock recovery
+                return {
+                    "slot": 500,
+                    "transaction": {"message": {"accountKeys": [{"pubkey": wallet, "signer": True}],
+                                                "instructions": [{"program": "spl-memo", "parsed": memo_str}]}},
+                    "meta": {"err": None, "preTokenBalances": None, "postTokenBalances": None},
+                }
+            if method == "getBlock":
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "full":
+                    return {"transactions": [good_tx]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_partial_meta), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, info = server.keys.verify_usdc_transfer(
+                "https://rpc.example", tx_sig, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                expected_sender=wallet, expected_memo=memo_str,
+                retries=1, delay_s=0.0,
+            )
+        self.assertTrue(ok)
+        self.assertIsNone(err)
+        self.assertEqual(info["slot"], 500)
+        self.assertTrue(seen_commitments)
+        self.assertTrue(all(c == "finalized" for c in seen_commitments))
+
+    def test_solana_send_rejects_non_checkout_and_missing_intent(self):
+        from nacl.signing import SigningKey
+        sk_user = SigningKey(b"\x31" * 32)
+        sk_other = SigningKey(b"\x32" * 32)
+        wallet = server.keys.b58encode(bytes(sk_user.verify_key))
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "relay_authz.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "Authz")
+        bh = "11111111111111111111111111111111"
+        ks.record_blockhash_height(bh, 400, 100)
+        rpc_sent = []
+
+        def fake_rpc(_url, method, _params, timeout=12):
+            rpc_sent.append(method)
+            if method == "sendTransaction":
+                return server.keys.parse_signed_tx(_params[0])[0]
+            return None
+
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.keys, "rpc_call", side_effect=fake_rpc):
+            con = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+
+            valid_tx = _make_signed_checkout_tx(sk_user, intent, bh, include_compute_budget=True)
+            wrong_signer_tx = _make_signed_checkout_tx(sk_other, intent, bh)
+            extra_ix_tx = _make_signed_checkout_tx(
+                sk_user, intent, bh, extra_program="11111111111111111111111111111111",
+            )
+            bad_sig_tx = _make_signed_checkout_tx(sk_user, intent, bh, corrupt_sig=True)
+
+            # 1) Missing intent_id rejected without calling RPC
+            con.request("POST", "/api/solana/send",
+                        body=json.dumps({"tx_base64": base64.b64encode(valid_tx).decode()}),
+                        headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_authz"})
+            r_no_id = con.getresponse()
+            r_no_id.read()
+            self.assertEqual(r_no_id.status, 400)
+
+            # 2) Wrong signer, arbitrary extra program instruction, and invalid Ed25519 signature rejected
+            for tx_bytes in (wrong_signer_tx, extra_ix_tx, bad_sig_tx):
+                con.request("POST", "/api/solana/send",
+                            body=json.dumps({"tx_base64": base64.b64encode(tx_bytes).decode(),
+                                             "intent_id": intent["intent_id"]}),
+                            headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_authz"})
+                r_bad = con.getresponse()
+                r_bad.read()
+                self.assertEqual(r_bad.status, 400)
+            self.assertEqual(rpc_sent, [])
+
+            # 3) Valid signed checkout tx (with ComputeBudget instruction) relays cleanly
+            con.request("POST", "/api/solana/send",
+                        body=json.dumps({"tx_base64": base64.b64encode(valid_tx).decode(),
+                                         "intent_id": intent["intent_id"]}),
+                        headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_authz"})
+            r_ok = con.getresponse()
+            ok_body = json.loads(r_ok.read())
+            con.close()
+            self.assertEqual(r_ok.status, 200)
+            self.assertTrue(ok_body["ok"])
+            self.assertEqual(rpc_sent, ["sendTransaction"])
+
+    def test_archive_expiry_timeout_falls_back_to_primary_while_budget_remains(self):
+        bh = "11111111111111111111111111111111"
+        chain = [100, 132, 160]
+        parents = _chained_blocks_helper(chain, 99)
+
+        def rpc_arch_timeout(url, method, params, timeout=12):
+            if url == "https://archive.example":
+                if method == "getFirstAvailableBlock":
+                    raise TimeoutError("archive read timed out")
+                return None
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 160
+            if method == "getBlocks":
+                return [b for b in chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    return {"signatures": [f"p_{s}"], "parentSlot": parents[s]}
+                return {"blockHeight": 250, "parentSlot": parents[s]}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == ["5" * 88]:
+                    return {"context": {"slot": 170}, "value": [None]}
+                return {"context": {"slot": 170}, "value": [{"slot": 100} for _ in sigs]}
+            return None
+
+        deadline = time.monotonic() + 30.0
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_arch_timeout), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok, err, _ = server.keys.verify_usdc_transfer(
+                "https://primary.example", "5" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+                archive_rpc_url="https://archive.example", deadline_mono=deadline,
+            )
+        self.assertFalse(ok)
+        self.assertEqual(err, "transaction_expired_unlanded")
+
+    def test_rpc_call_enforces_wall_clock_deadline_on_trickle_response(self):
+        import socket
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(1)
+        port = srv_sock.getsockname()[1]
+
+        def trickle_server():
+            conn, _ = srv_sock.accept()
+            try:
+                conn.recv(4096)
+                payload = b'{"jsonrpc":"2.0","id":1,"result":123}'
+                hdr = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode()
+                conn.sendall(hdr)
+                for i in range(len(payload)):
+                    time.sleep(0.03)
+                    conn.sendall(payload[i:i + 1])
+            except OSError:
+                pass
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+        th = threading.Thread(target=trickle_server, daemon=True)
+        th.start()
+        try:
+            t0 = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                server.keys.rpc_call(f"http://127.0.0.1:{port}", "getSlot", [], timeout=0.15)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 0.6)
+        finally:
+            srv_sock.close()
+            th.join(timeout=2.0)
+
+    def test_expiry_scan_checkpoints_per_block_before_window_end(self):
+        bh = "11111111111111111111111111111111"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "midwin_resume.db"))
+        clock = {"t": 100.0}
+        chain = [100, 101, 102, 103]
+        parents = _chained_blocks_helper(chain, 99)
+        fetched_blocks = []
+
+        def rpc_mid_timeout(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 103
+            if method == "getBlocks":
+                return [b for b in chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    fetched_blocks.append(s)
+                    if s == 101 and clock["t"] < 150.0:
+                        clock["t"] = 200.0  # Timeout hits immediately after block 101 inside single window
+                    return {"signatures": [f"sig_{s}"], "parentSlot": parents[s]}
+                return {"blockHeight": 250, "parentSlot": parents.get(s, 99)}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == ["4" * 88]:
+                    return {"context": {"slot": 120}, "value": [None]}
+                return {"context": {"slot": 120}, "value": [{"slot": 100} for _ in sigs]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_mid_timeout), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None), \
+             mock.patch.object(server.keys.time, "monotonic", side_effect=lambda: clock["t"]):
+            ok1, err1, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "4" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100,
+                deadline_mono=150.0, scan_store=ks,
+            )
+        self.assertFalse(ok1)
+        self.assertEqual(err1, "verification_timed_out")
+        self.assertEqual(fetched_blocks, [100, 101])
+        self.assertEqual(ks.get_expiry_scan_progress("4" * 88, "https://rpc.example", 100), (101, ["sig_100"], 101))
+
+        fetched_blocks.clear()
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_mid_timeout), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            ok2, err2, _ = server.keys.verify_usdc_transfer(
+                "https://rpc.example", "4" * 88, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                retries=1, delay_s=0.0, tx_blockhash=bh,
+                blockhash_valid_height=200, issued_slot=100, scan_store=ks,
+            )
+        self.assertFalse(ok2)
+        self.assertEqual(err2, "transaction_expired_unlanded")
+        self.assertEqual(fetched_blocks, [102, 103])
+
+    def test_session_delete_revokes_server_token(self):
+        from nacl.signing import SigningKey
+        sk = SigningKey.generate()
+        wallet = server.keys.b58encode(bytes(sk.verify_key))
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "sess_revoke.db"))
+        ch, _ = ks.create_challenge(wallet)
+        sig_b58 = server.keys.b58encode(sk.sign(ch["message"].encode("utf-8")).signature)
+        sess, _ = ks.verify_challenge(wallet, ch["nonce"], sig_b58)
+        tok = sess["token"]
+
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("GET", "/api/auth/session", headers={"Authorization": f"Bearer {tok}"})
+            r1 = c.getresponse()
+            r1.read()
+            self.assertEqual(r1.status, 200)
+
+            c.request("DELETE", "/api/auth/session", headers={"X-Session-Token": tok})
+            r_del = c.getresponse()
+            del_body = json.loads(r_del.read())
+            self.assertEqual(r_del.status, 200)
+            self.assertTrue(del_body["revoked"])
+
+            c.request("GET", "/api/keys", headers={"Authorization": f"Bearer {tok}"})
+            r2 = c.getresponse()
+            r2.read()
+            c.close()
+            self.assertEqual(r2.status, 401)
+
+    def test_create_billing_intent_recovers_with_client_op_id(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "opid.db"))
+        token = "br_sess_opid"
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", "/api/billing/intent",
+                      body=json.dumps({"tier": "pro", "label": "Tab1", "client_op_id": "op-abc-1"}),
+                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            r1 = c.getresponse()
+            b1 = json.loads(r1.read())
+            self.assertEqual(r1.status, 201)
+
+            # Same client_op_id retry recovers the same unsigned reservation cleanly
+            c.request("POST", "/api/billing/intent",
+                      body=json.dumps({"tier": "pro", "label": "Tab1", "client_op_id": "op-abc-1"}),
+                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            r_rec = c.getresponse()
+            b_rec = json.loads(r_rec.read())
+            self.assertEqual(r_rec.status, 200)
+            self.assertEqual(b_rec["intent_id"], b1["intent_id"])
+
+            # Distinct client_op_id (another tab) still gets 409 checkout_in_progress
+            c.request("POST", "/api/billing/intent",
+                      body=json.dumps({"tier": "pro", "label": "Tab2", "client_op_id": "op-other-2"}),
+                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            r_conf = c.getresponse()
+            b_conf = json.loads(r_conf.read())
+            c.close()
+            self.assertEqual(r_conf.status, 409)
+            self.assertEqual(b_conf["error"], "checkout_in_progress")
+
+    def test_abandon_pruned_intent_unblocks_wallet_and_preserves_recovery(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "abandon_pruned.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "Pruned")
+        bh = "11111111111111111111111111111111"
+        sig = "7" * 88
+        ks.record_blockhash_height(bh, 200, 100)
+        ks.record_pending_tx(wallet, intent["intent_id"], sig, bh)
+        token = "br_sess_pruned"
+
+        def rpc_still_has_history(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 300
+            return None
+
+        def rpc_pruned_expired(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 250
+            if method == "getSlot":
+                return 340
+            if method == "getBlock":
+                return {"blockHeight": 260}
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 350}, "value": [None]}
+            return None
+
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(server.keys.time, "sleep", return_value=None):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+
+            # 1) Refuses abandon_pruned if RPC still covers issued_slot
+            with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_still_has_history):
+                c.request("POST", "/api/billing/cancel",
+                          body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig, "abandon_pruned": True}),
+                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+                r_ref = c.getresponse()
+                r_ref.read()
+                self.assertEqual(r_ref.status, 400)
+
+            # 2) Pruned expired blockhash returns history_pruned_unverified on confirm and succeeds on abandon_pruned
+            with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_pruned_expired):
+                res_p, err_p = ks.confirm_billing_intent(wallet, intent["intent_id"], sig)
+                self.assertIsNone(res_p)
+                self.assertEqual(err_p, "history_pruned_unverified")
+
+                c.request("POST", "/api/billing/cancel",
+                          body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig, "abandon_pruned": True}),
+                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+                r_ab = c.getresponse()
+                ab_body = json.loads(r_ab.read())
+                self.assertEqual(r_ab.status, 200)
+                self.assertTrue(ab_body["released"])
+            c.close()
+
+        # Wallet is now unblocked for a fresh checkout
+        next_intent, next_err = ks.create_billing_intent(wallet, "enterprise", "Unblocked")
+        self.assertIsNone(next_err)
+        self.assertEqual(next_intent["tier"], "enterprise")
+
+        # If the old abandoned tx later recovers from an archive node, confirm_billing_intent still mints key
+        def rpc_late_archive(_url, method, params, timeout=12):
+            if method == "getTransaction":
+                return {
+                    "slot": 120,
+                    "transaction": {"message": {
+                        "accountKeys": [{"pubkey": wallet, "signer": True}],
+                        "instructions": [{"program": "spl-memo", "parsed": f"baserate:{intent['intent_id']}"}],
+                    }},
+                    "meta": {
+                        "err": None,
+                        "preTokenBalances": [],
+                        "postTokenBalances": [{
+                            "accountIndex": 1,
+                            "mint": server.keys.USDC_MINT_MAINNET,
+                            "owner": ks.treasury,
+                            "uiTokenAmount": {"amount": str(10_000_000)},
+                        }],
+                    },
+                }
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_late_archive):
+            rec_res, rec_err = ks.confirm_billing_intent(wallet, intent["intent_id"], sig)
+        self.assertIsNone(rec_err)
+        self.assertTrue(rec_res["api_key"].startswith("br_live_"))
+
+    def test_actions_json_allow_header_excludes_post(self):
+        st_opt, hdr_opt, _ = self.get("/actions.json", method="OPTIONS")
+        self.assertEqual(st_opt, 204)
+        self.assertEqual(hdr_opt["allow"], "GET, HEAD, OPTIONS")
+
+        st_post, hdr_post, _ = self.post_json("/actions.json", {})
+        self.assertEqual(st_post, 405)
+        self.assertEqual(hdr_post["allow"], "GET, HEAD, OPTIONS")
+
+        st_bopt, hdr_bopt, _ = self.get("/api/blink", method="OPTIONS")
+        self.assertEqual(st_bopt, 204)
+        self.assertEqual(hdr_bopt["allow"], "GET, POST, OPTIONS")
+
+    def test_default_mainnet_rpc_ignores_devnet_file(self):
+        with mock.patch.dict(os.environ, {}, clear=False), \
+             mock.patch.object(os.path, "isfile", return_value=True):
+            os.environ.pop("BASERATE_MAINNET_RPC", None)
+            self.assertEqual(
+                server.keys.default_mainnet_rpc(),
+                "https://api.mainnet-beta.solana.com",
+            )
+
+    def test_rpc_call_rejects_short_read_before_content_length(self):
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(1)
+        port = srv_sock.getsockname()[1]
+
+        def short_server():
+            conn, _ = srv_sock.accept()
+            try:
+                conn.settimeout(0.5)
+                buf = b""
+                while b"\r\n\r\n" not in buf:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                # Drain POST body before closing so kernel sends FIN rather than RST
+                hdr_end = buf.find(b"\r\n\r\n") + 4
+                body_len = 0
+                for line in buf[:hdr_end].decode("latin1").splitlines():
+                    if line.lower().startswith("content-length:"):
+                        body_len = int(line.split(":", 1)[1].strip())
+                while len(buf) - hdr_end < body_len:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                part = b'{"jsonrpc":"2.0","id":1}'
+                hdr = (
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    "Content-Length: 200\r\nConnection: close\r\n\r\n"
+                ).encode()
+                conn.sendall(hdr + part)
+                try:
+                    conn.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                time.sleep(0.05)
+            finally:
+                conn.close()
+
+        th = threading.Thread(target=short_server, daemon=True)
+        th.start()
+        try:
+            with self.assertRaises(EOFError):
+                server.keys.rpc_call(f"http://127.0.0.1:{port}", "getSlot", [], timeout=2.0)
+        finally:
+            srv_sock.close()
+            th.join(timeout=2.0)
+
+    def test_expiry_scan_migration_invalidates_legacy_rows_and_respects_check_slot(self):
+        db_path = os.path.join(self.tmp, "legacy_ckpt.db")
+        import sqlite3
+        con = sqlite3.connect(db_path)
+        con.execute("""
+            CREATE TABLE expiry_scan_progress (
+                tx_sig TEXT NOT NULL,
+                rpc_url TEXT NOT NULL,
+                issued_slot INTEGER NOT NULL,
+                verified_through INTEGER NOT NULL,
+                probe_sigs_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (tx_sig, rpc_url, issued_slot)
+            )
+        """)
+        con.execute(
+            "INSERT INTO expiry_scan_progress VALUES (?, ?, ?, ?, ?, ?)",
+            ("8" * 88, server.keys.KeyStore._rpc_checkpoint_id("https://rpc.example"),
+             100, 115, '["old_sig"]', "2026-12-01T00:00:00Z"),
+        )
+        con.commit()
+        con.close()
+
+        ks = server.keys.KeyStore(db_path)
+        self.assertIsNone(ks.get_expiry_scan_progress("8" * 88, "https://rpc.example", 100))
+
+        # New v2 checkpoint saved at verified_through >= check_slot must not skip scanning to check_slot
+        ks.save_expiry_scan_progress("8" * 88, "https://rpc.example", 100, 120, ["bad_probe"], last_block_slot=120)
+        chain = [100, 101, 102, 103]
+        parents = _chained_blocks_helper(chain, 99)
+        seen_blocks = []
+
+        def rpc_rescan(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 103
+            if method == "getBlocks":
+                return [b for b in chain if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    seen_blocks.append(s)
+                    return {"signatures": [f"s_{s}"], "parentSlot": parents[s]}
+                return {"blockHeight": 250, "parentSlot": parents.get(s, 99)}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == ["8" * 88]:
+                    return {"context": {"slot": 120}, "value": [None]}
+                return {"context": {"slot": 120}, "value": [{"slot": 100} for _ in sigs]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_rescan):
+            cov, exp, landed = server.keys._probe_rpc_unlanded_expiry(
+                "https://rpc.example", "8" * 88, 200, 100, scan_store=ks,
+            )
+        self.assertEqual((cov, exp, landed), (True, True, None))
+        self.assertEqual(seen_blocks, [100, 101, 102, 103])
+
+    def test_expiry_scan_nonempty_window_holds_checkpoint_at_last_checked_block(self):
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "nonempty_hold.db"))
+        clock = {"t": 100.0}
+        first_pass_blocks = [100, 125]
+        retry_chain = [100, 125, 130, 135]
+        retry_parents = _chained_blocks_helper(retry_chain, 99)
+        pass_mode = {"retry": False}
+
+        def rpc_partial(_url, method, params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 50
+            if method == "getSlot":
+                return 135
+            if method == "getBlocks":
+                src = retry_chain if pass_mode["retry"] else first_pass_blocks
+                return [b for b in src if params[0] <= b <= params[1]]
+            if method == "getBlock":
+                s = int(params[0])
+                opts = params[1] if len(params) > 1 and isinstance(params[1], dict) else {}
+                if opts.get("transactionDetails") == "signatures":
+                    if s == 125 and not pass_mode["retry"]:
+                        clock["t"] = 200.0
+                    return {"signatures": [f"s_{s}"], "parentSlot": retry_parents[s]}
+                return {"blockHeight": 250, "parentSlot": retry_parents.get(s, 99)}
+            if method == "getSignatureStatuses":
+                sigs = params[0] if params else []
+                if sigs == ["6" * 88]:
+                    return {"context": {"slot": 140}, "value": [None]}
+                return {"context": {"slot": 140}, "value": [{"slot": 100} for _ in sigs]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_partial), \
+             mock.patch.object(server.keys.time, "monotonic", side_effect=lambda: clock["t"]):
+            with self.assertRaises(TimeoutError):
+                server.keys._probe_rpc_unlanded_expiry(
+                    "https://rpc.example", "6" * 88, 200, 100,
+                    deadline_mono=150.0, scan_store=ks,
+                )
+        # Checkpoint stopped at 125 (last checked block), not 131 (unverified window end)
+        self.assertEqual(ks.get_expiry_scan_progress("6" * 88, "https://rpc.example", 100), (125, ["s_100"], 125))
+
+        pass_mode["retry"] = True
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_partial):
+            cov, exp, landed = server.keys._probe_rpc_unlanded_expiry(
+                "https://rpc.example", "6" * 88, 200, 100, scan_store=ks,
+            )
+        self.assertEqual((cov, exp, landed), (True, True, None))
+
+    def test_fetch_landed_from_slot_falls_back_on_get_tx_timeout_while_budget_remains(self):
+        sig = "3" * 88
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+
+        def rpc_tx_timeout(_url, method, params, timeout=12):
+            if method == "getTransaction":
+                raise TimeoutError("tx index hung")
+            if method == "getBlock":
+                return {
+                    "transactions": [{
+                        "transaction": {
+                            "signatures": [sig],
+                            "message": {
+                                "accountKeys": [{"pubkey": wallet, "signer": True}],
+                                "instructions": [{"program": "spl-memo", "parsed": "baserate:ord_1"}],
+                            },
+                        },
+                        "meta": {
+                            "err": None,
+                            "preTokenBalances": [],
+                            "postTokenBalances": [{
+                                "accountIndex": 1,
+                                "mint": server.keys.USDC_MINT_MAINNET,
+                                "owner": server.keys.DEFAULT_TREASURY,
+                                "uiTokenAmount": {"amount": "10000000"},
+                            }],
+                        },
+                    }],
+                }
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_tx_timeout):
+            ok, err, info = server.keys._fetch_landed_from_slot(
+                "https://rpc.example", sig, 123, server.keys.DEFAULT_TREASURY,
+                server.keys.USDC_MINT_MAINNET, 10_000_000,
+                expected_sender=wallet, expected_memo="baserate:ord_1",
+                deadline_mono=time.monotonic() + 20.0,
+            )
+            self.assertTrue(ok, err)
+            self.assertIsNotNone(info)
+            with self.assertRaises(TimeoutError):
+                server.keys._fetch_landed_from_slot(
+                    "https://rpc.example", sig, 123, server.keys.DEFAULT_TREASURY,
+                    server.keys.USDC_MINT_MAINNET, 10_000_000,
+                    deadline_mono=time.monotonic() - 1.0,
+                )
+
+    def test_abandon_pruned_intent_retry_idempotency_and_busy_isolation(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "abandon_retry.db"))
+        intent1, _ = ks.create_billing_intent(wallet, "pro", "Pruned1")
+        bh = "11111111111111111111111111111111"
+        sig1 = "2" * 88
+        ks.record_blockhash_height(bh, 200, 100)
+        ks.record_pending_tx(wallet, intent1["intent_id"], sig1, bh)
+
+        rpc_calls = {"n": 0}
+
+        def rpc_pruned(_url, method, params, timeout=12):
+            rpc_calls["n"] += 1
+            if method == "getFirstAvailableBlock":
+                return 250
+            if method == "getSlot":
+                return 340
+            if method == "getBlock":
+                return {"blockHeight": 260}
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 350}, "value": [None]}
+            return None
+
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            tok = "br_sess_abandon_retry"
+            with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_pruned):
+                c.request("POST", "/api/billing/cancel",
+                          body=json.dumps({"intent_id": intent1["intent_id"], "tx_signature": sig1, "abandon_pruned": True}),
+                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+                r1 = c.getresponse()
+                self.assertEqual(r1.status, 200)
+                r1.read()
+                first_rpc_count = rpc_calls["n"]
+                self.assertGreater(first_rpc_count, 0)
+
+                # Retry after lost response succeeds idempotently without re-probing RPC
+                c.request("POST", "/api/billing/cancel",
+                          body=json.dumps({"intent_id": intent1["intent_id"], "tx_signature": sig1, "abandon_pruned": True}),
+                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+                r2 = c.getresponse()
+                b2 = json.loads(r2.read())
+                self.assertEqual((r2.status, b2.get("released")), (200, True))
+                self.assertEqual(rpc_calls["n"], first_rpc_count)
+
+                # Mismatched signature is still rejected
+                c.request("POST", "/api/billing/cancel",
+                          body=json.dumps({"intent_id": intent1["intent_id"], "tx_signature": "9" * 88, "abandon_pruned": True}),
+                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+                r_diff = c.getresponse()
+                r_diff.read()
+                self.assertEqual(r_diff.status, 400)
+
+            # Bounded admission returns 503 rpc_busy while unsigned cancel remains independent
+            intent2, _ = ks.create_billing_intent(wallet, "pro", "Unsigned2")
+            saved_sem = server.Handler._abandon_probe_sem
+            server.Handler._abandon_probe_sem = threading.BoundedSemaphore(1)
+            server.Handler._abandon_probe_sem.acquire()
+            try:
+                c.request("POST", "/api/billing/cancel",
+                          body=json.dumps({"intent_id": intent2["intent_id"], "tx_signature": sig1, "abandon_pruned": True}),
+                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+                r_busy = c.getresponse()
+                r_busy.read()
+                self.assertEqual(r_busy.status, 503)
+
+                c.request("POST", "/api/billing/cancel",
+                          body=json.dumps({"intent_id": intent2["intent_id"]}),
+                          headers={"Content-Type": "application/json", "Authorization": f"Bearer {tok}"})
+                r_unsign = c.getresponse()
+                b_unsign = json.loads(r_unsign.read())
+                self.assertEqual((r_unsign.status, b_unsign.get("released")), (200, True))
+            finally:
+                server.Handler._abandon_probe_sem.release()
+                server.Handler._abandon_probe_sem = saved_sem
+            c.close()
 
 
 if __name__ == "__main__":
