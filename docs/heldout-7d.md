@@ -9,7 +9,7 @@ volume in the preceding 24h, or price at or below 10% of the
 peak high). The outcome is graded only when the pool's own
 candles extend past the check.
 
-Labelled births (2026-11-29T00:00:00Z .. 2026-11-30T00:00:00Z): **14545**; scored: **13464** (no candles by age 6h: 29, no candles at all: 22, no cohort bin: 0, 7-day outcome not yet observable: 1030).
+Labelled births (2026-11-29T00:00:00Z .. 2026-11-30T00:00:00Z): **14545**; scored: **13464** (no candles by age 6h: 51, no cohort bin: 0, 7-day outcome not yet observable: 1030).
 
 | predicted bin | N | mean predicted | actual dead | gap (pts) | actual 95% CI | within 3 pts | shown on card |
 |---|---|---|---|---|---|---|---|
@@ -24,7 +24,7 @@ Labelled births (2026-11-29T00:00:00Z .. 2026-11-30T00:00:00Z): **14545**; score
 **Published misses** (every bin outside the 3-point target,
 the same list as the JSON's misses_published; bins with N < 100
 are advisory only - the target binds at N >= 100):
-0.70-0.75 (N=23, predicted 0.71, actual 0.96, +24.2 pts, N<100) 0.75-0.80 (N=54, predicted 0.80, actual 0.83, +3.5 pts, N<100) 0.85-0.90 (N=152, predicted 0.88, actual 0.92, +3.8 pts)
+0.70-0.75 (N=23, predicted 0.71, actual 0.96, +24.2 pts, N<100)) 0.75-0.80 (N=54, predicted 0.80, actual 0.83, +3.5 pts, N<100)) 0.85-0.90 (N=152, predicted 0.88, actual 0.92, +3.8 pts)
 Misses are published, not hidden.
 
 Brier score: **0.00942** vs 0.00956 for the plain launchpad
@@ -36,4 +36,4 @@ forward test grades them).
 
 Method: identical to the 24-hour held-out check ([docs/heldout-24h.md](heldout-24h.md)) at the 7-day horizon; computed offline from the local registry (no live API calls). Reproduce with `python3 odds/heldout_7d.py`.
 
-Generated 2026-12-10T11:58:49Z.
+Generated 2026-12-10T11:24:04Z.
