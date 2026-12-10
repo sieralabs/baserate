@@ -495,6 +495,11 @@ def rpc_call(rpc_url, method, params, timeout=12):
         box = {"abandoned": False}
         if not _CONNECT_WORKER_SEM.acquire(timeout=left):
             raise RPCConnectTimeoutError("verification_timed_out")
+        left = deadline_mono - time.monotonic()
+        if left <= 0:
+            _CONNECT_WORKER_SEM.release()
+            raise RPCConnectTimeoutError("verification_timed_out")
+        conn.timeout = max(0.01, left)
         def _connect():
             try:
                 base_connect()
@@ -560,6 +565,8 @@ def rpc_call(rpc_url, method, params, timeout=12):
             raw_bytes = _read_resp_bounded(resp, deadline_mono)
             data = json.loads(raw_bytes.decode("utf-8"))
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, RPCConnectTimeoutError):
+            raise exc.reason from exc
         if isinstance(exc.reason, TimeoutError):
             raise TimeoutError("verification_timed_out") from exc
         raise
