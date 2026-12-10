@@ -56,27 +56,14 @@ def main():
     import calendar
     import sqlite3
     con = sqlite3.connect(f"file:{args.registry}?mode=ro", uri=True)
-    con.execute("BEGIN")
     test_rows = con.execute(
         "SELECT c.address, c.dex, c.created_at, c.obs_end FROM pool_cohort c "
         "WHERE c.ohlcv_file=?", (args.test_file,)).fetchall()
+    con.close()
 
     eng = lookalike.LookalikeEngine(args.registry, unbiased_only=True,
-                                    include_files=fit_files, connection=con)
+                                    include_files=fit_files)
     print(f"fit cohort: {len(eng.pools)} pools from {fit_files}", flush=True)
-
-    scoring_rows = []
-    for address, dex, created_at, obs_end in test_rows:
-        birth = calendar.timegm(time.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ"))
-        obs_age = calendar.timegm(
-            time.strptime(obs_end, "%Y-%m-%dT%H:%M:%SZ")) - birth
-        if obs_age < CHECK_AGE_H * 3600:
-            continue  # outcome not observable
-        candles = con.execute(
-            "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
-            "WHERE pool_address=? ORDER BY ts", (address,)).fetchall()
-        scoring_rows.append((address, dex, birth, candles))
-    con.close()
 
     # v0-style baseline: the fit cohort's dead-at-30h rate per launchpad
     # (pools featurizable at 6h, outcome observable - the same population
@@ -102,7 +89,16 @@ def main():
     scored = []
     no_candles = 0
     no_bin = 0
-    for address, dex, birth, candles in scoring_rows:
+    candle_con = sqlite3.connect(f"file:{args.registry}?mode=ro", uri=True)
+    for address, dex, created_at, obs_end in test_rows:
+        birth = calendar.timegm(time.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ"))
+        obs_age = calendar.timegm(
+            time.strptime(obs_end, "%Y-%m-%dT%H:%M:%SZ")) - birth
+        if obs_age < CHECK_AGE_H * 3600:
+            continue  # outcome not observable
+        candles = candle_con.execute(
+            "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
+            "WHERE pool_address=? ORDER BY ts", (address,)).fetchall()
         fv = features.features_at(candles, birth, QUERY_AGE_H * 3600)
         if fv is None:
             no_candles += 1
@@ -126,6 +122,7 @@ def main():
             "actual": actual,
             "launchpad_base_rate": round(bd / bn, 4) if bn else None,
         })
+    candle_con.close()
     print(f"scored {len(scored)} test pools in {time.time()-t0:.0f}s "
           f"(no candles at 6h: {no_candles}, no cohort bin: {no_bin})",
           flush=True)

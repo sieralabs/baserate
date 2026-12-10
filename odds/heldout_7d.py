@@ -40,9 +40,7 @@ import json
 import os
 import re
 import shlex
-import shutil
 import sys
-import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -196,83 +194,6 @@ def _ensure_parent_dir(path):
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
-
-
-def _write_output_pair_atomic(json_path, json_text, md_path, md_text):
-    if (os.path.abspath(json_path) == os.path.abspath(md_path) or
-            (os.path.exists(json_path) and os.path.exists(md_path) and
-             os.path.samefile(json_path, md_path))):
-        raise ValueError("JSON and Markdown output paths must be distinct")
-    staged = []
-    backups = []
-
-    def stage(path, text):
-        fd, tmp = tempfile.mkstemp(
-            prefix=os.path.basename(path) + ".",
-            dir=os.path.dirname(path) or ".",
-            text=True,
-        )
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(text)
-                f.flush()
-                os.fsync(f.fileno())
-        except Exception:
-            os.unlink(tmp)
-            raise
-        try:
-            mode = os.stat(path).st_mode & 0o777
-        except FileNotFoundError:
-            mode = 0o644
-        os.chmod(tmp, mode)
-        staged.append((tmp, path))
-
-    def backup(path):
-        if not os.path.exists(path):
-            return (path, None)
-        fd, tmp = tempfile.mkstemp(
-            prefix=os.path.basename(path) + ".backup.",
-            dir=os.path.dirname(path) or ".",
-        )
-        os.close(fd)
-        try:
-            shutil.copy2(path, tmp)
-        except Exception:
-            os.unlink(tmp)
-            raise
-        return (path, tmp)
-
-    try:
-        for path in (json_path, md_path):
-            if os.path.isdir(path):
-                raise IsADirectoryError(path)
-        stage(json_path, json_text)
-        stage(md_path, md_text)
-        backups.append(backup(json_path))
-        backups.append(backup(md_path))
-
-        replaced = []
-        try:
-            for tmp, path in staged:
-                os.replace(tmp, path)
-                replaced.append(path)
-        except Exception:
-            backup_by_path = dict(backups)
-            for path in reversed(replaced):
-                backup_tmp = backup_by_path[path]
-                if backup_tmp is None:
-                    if os.path.exists(path):
-                        os.unlink(path)
-                else:
-                    os.replace(backup_tmp, path)
-            raise
-    finally:
-        for tmp, _ in staged:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        for _, tmp in backups:
-            if tmp and os.path.exists(tmp):
-                os.unlink(tmp)
 
 
 def main():
@@ -504,7 +425,8 @@ def main():
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     _ensure_parent_dir(args.out_json)
-    json_text = json.dumps(doc, indent=1)
+    with open(args.out_json, "w") as f:
+        json.dump(doc, f, indent=1)
 
     lines = [
         f"# 7-day held-out calibration ({args.test_from} .. {args.test_to}, lookalike engine v1)",
@@ -576,8 +498,8 @@ def main():
         f"Generated {doc['generated_at']}.",
     ]
     _ensure_parent_dir(args.out_md)
-    _write_output_pair_atomic(args.out_json, json_text,
-                              args.out_md, "\n".join(lines) + "\n")
+    with open(args.out_md, "w") as f:
+        f.write("\n".join(lines) + "\n")
     print(json.dumps({k: doc[k] for k in
                       ("n_test_scored", "brier", "brier_skill_vs_launchpad_rate")}))
     for b in bins:
