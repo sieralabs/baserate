@@ -340,6 +340,7 @@ rule_re = re.compile(
     r"(?P<src>.*?)(?:\s+#.*)?$"
 )
 port_token_re = re.compile(r"^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp|any))?$", re.I)
+app_cache = {}
 
 def port_token(token):
     return port_token_re.match(token.strip().lower())
@@ -370,6 +371,63 @@ def covers_tcp_3000(spec):
     if not covers:
         return "none"
     return "exact" if exact_only else "broad"
+
+def profile_name(dest_text):
+    parts = dest_text.strip().split()
+    lowered = [part.lower() for part in parts]
+    if "on" in lowered:
+        parts = parts[:lowered.index("on")]
+    return " ".join(parts).strip()
+
+def profile_covers_tcp_3000(name):
+    """Resolve a UFW application profile; unresolved profiles stay conservative."""
+    key = name.lower()
+    if key in app_cache:
+        return app_cache[key]
+    try:
+        info = subprocess.check_output(["ufw", "app", "info", name], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        app_cache[key] = "broad"
+        return "broad"
+    m = re.search(r"^Ports?:[ \t]*(.*(?:\n[ \t]+\S.*)*)", info, re.M | re.I)
+    if not m:
+        app_cache[key] = "broad"
+        return "broad"
+    covers = False
+    exact_only = True
+    invalid = False
+    for pspec in re.split(r"[\s,|]+", m.group(1).strip()):
+        if not pspec:
+            continue
+        base, _, proto = pspec.partition("/")
+        proto = (proto or "any").lower()
+        if proto == "udp":
+            continue
+        if proto not in ("tcp", "any"):
+            invalid = True
+            continue
+        for item in base.split(","):
+            if ":" in item and re.fullmatch(r"\d+:\d+", item):
+                lo, hi = map(int, item.split(":", 1))
+                if lo <= 3000 <= hi:
+                    covers = True
+                if lo != 3000 or hi != 3000:
+                    exact_only = False
+            elif re.fullmatch(r"\d+", item):
+                if int(item) == 3000:
+                    covers = True
+                else:
+                    exact_only = False
+            elif item:
+                invalid = True
+    if invalid or (not covers and not re.search(r"\d", m.group(1))):
+        result = "broad"
+    elif not covers:
+        result = "none"
+    else:
+        result = "exact" if exact_only else "broad"
+    app_cache[key] = result
+    return result
 
 def interface_relevant(dest_text):
     parts = dest_text.strip().lower().split()
@@ -405,7 +463,8 @@ for line in out.splitlines():
     src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip().split()
     src_token = src[0] if src else ""
     src0 = src_token.removesuffix("/32")
-    dest = re.sub(r"\s*\(v6\)", "", m.group("to")).strip().lower()
+    dest_raw = re.sub(r"\s*\(v6\)", "", m.group("to")).strip()
+    dest = dest_raw.lower()
     if not destination_relevant(dest):
         continue
     if not interface_relevant(dest):
@@ -420,7 +479,7 @@ for line in out.splitlines():
         except ValueError:
             contains_proxy = False
     if not port_specs:
-        coverage = "broad"
+        coverage = profile_covers_tcp_3000(profile_name(dest_raw))
     else:
         coverage = "none"
         for tok in port_specs:
@@ -474,6 +533,27 @@ rule_re = re.compile(
     r"(?P<direction>IN|OUT|FWD)\s+"
     r"(?P<src>.*?)(?:\s+#.*)?$"
 )
+port_token_re = re.compile(r"^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp|any))?$", re.I)
+
+def port_token(token):
+    return port_token_re.match(token.strip().lower())
+
+def covers_tcp_3000(spec):
+    m = port_token(spec)
+    if not m:
+        return False
+    proto = (m.group(2) or "any").lower()
+    if proto == "udp":
+        return False
+    for item in m.group(1).split(","):
+        if ":" in item:
+            lo, hi = map(int, item.split(":", 1))
+            if lo <= 3000 <= hi:
+                return True
+        elif int(item) == 3000:
+            return True
+    return False
+
 rules = []
 for line in out.splitlines():
     m = rule_re.match(line)
@@ -486,7 +566,7 @@ for line in out.splitlines():
         src0 = src0[:-3]
     parts = dest.split()
     dest_ip = parts[0].removesuffix("/32") if len(parts) > 1 else ""
-    port_spec = parts[-1] if parts else ""
+    port_specs = [tok for tok in parts if port_token(tok)]
     rules.append({
         "num": int(m.group("num")),
         "dest": dest,
@@ -494,7 +574,8 @@ for line in out.splitlines():
         "action": m.group("action"),
         "direction": m.group("direction"),
         "src": src0,
-        "direct3000": port_spec in ("3000", "3000/tcp"),
+        "direct3000": any(tok in ("3000", "3000/tcp") for tok in port_specs),
+        "covers3000": any(covers_tcp_3000(tok) for tok in port_specs),
     })
 desired = any(
     r["num"] == 1 and r["action"] == "ALLOW" and r["direction"] == "IN"
@@ -506,7 +587,7 @@ if not desired:
 stale = [
     r["num"] for r in rules
     if r["num"] != 1 and r["action"] in ("ALLOW", "LIMIT")
-    and r["direction"] == "IN" and r["direct3000"]
+    and r["direction"] == "IN" and r["covers3000"]
 ]
 for num in sorted(stale, reverse=True):
     subprocess.run(["ufw", "--force", "delete", str(num)], check=True)
