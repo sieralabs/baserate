@@ -25,7 +25,15 @@ server with `--host 0.0.0.0 --port 3000 --trust-proxy`:
   other container on the Docker network. Delete any pre-existing subnet
   rule allowing `172.18.0.0/16` to port 3000 (`ufw status numbered` then
   `ufw delete <num>`) before enabling `--trust-proxy`, and allow only the
-  `coolify-proxy` container's IP to the host bridge address (installed in step 3 below). **Proxy IP contract:** step 3 pins port `3000` to `coolify-proxy`'s current container IPv4 address — either configure a static IPv4 for `coolify-proxy` in its Docker Compose network configuration, or re-run step 3 and re-verify `https://baserate.sieralabs.com/api/health` whenever `coolify-proxy` is recreated or upgraded so a new container IP does not break the public route.
+  `coolify-proxy` container's IP to the host bridge address (installed in
+  step 3 below). **Proxy IP contract:** step 3 pins port `3000` to
+  `coolify-proxy`'s current container IPv4 address — either configure a
+  static IPv4 for `coolify-proxy` in its Docker Compose network
+  configuration, or re-run step 3 whenever `coolify-proxy` is recreated or
+  upgraded and immediately re-verify `https://baserate.sieralabs.com/api/health`
+  with the Verify-section command so a new container IP does not break the
+  public route. A standalone step-3 refresh does not recreate an archived
+  rollback snapshot.
 - `--trust-proxy` makes the per-client rate limiter use the last
   `X-Forwarded-For` hop instead of the Traefik container's own address.
   Only use it behind exactly one reverse proxy.
@@ -257,7 +265,13 @@ fi
 # rerun retries after a partially completed cutover still pass when the first copy
 # is already rule 1. Mark the snapshot as live immediately before the first firewall
 # mutation; older snapshots without this marker are safe to refresh on retry.
-touch "$recovery_dir/cutover-started" || exit 1
+# Set this explicitly so step 3 is also safe when re-run by itself after proxy
+# recreation. After a successful cutover the snapshot may already be archived;
+# in that standalone maintenance case no new rollback point is created.
+recovery_dir=/etc/baserate/precutover
+if [ -d "$recovery_dir" ]; then
+  touch "$recovery_dir/cutover-started" || exit 1
+fi
 ufw insert 1 allow in from "$proxy_ip" to "$origin_ip" port 3000 proto tcp || exit 1
 python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
 import re, subprocess, sys
@@ -522,12 +536,56 @@ fi
 if [ "$legacy_count" -gt 0 ]; then
   systemctl stop baserate-web.service 2>/dev/null || true
   python3 - "$recovery_dir/legacy-processes.json" <<'PY' || exit 1
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 path = sys.argv[1]
 recovery_dir = os.path.dirname(path)
 with open(path, encoding="utf-8") as f:
     data = json.load(f)
 entries = data.get("processes", []) if isinstance(data, dict) else data
+pid_path = os.path.join(recovery_dir, "restored-legacy-pids")
+
+def listener_pids():
+    out = subprocess.check_output(["ss", "-tlnpH", "sport = :3000"], text=True)
+    return sorted(set(re.findall(r"pid=(\d+)", out)), key=int)
+
+def proc_argv(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return [a.decode("utf-8", "surrogateescape") for a in f.read().split(b"\0") if a]
+    except OSError:
+        return None
+
+def matches_captured(argv):
+    return any(argv == (ent.get("argv") or []) for ent in entries)
+
+listeners = listener_pids()
+matching, unexpected = [], []
+for pid in listeners:
+    argv = proc_argv(pid)
+    if argv is not None and matches_captured(argv):
+        matching.append(pid)
+    else:
+        unexpected.append(pid)
+if unexpected:
+    sys.exit(
+        "unexpected port-3000 listener(s) during legacy rollback: "
+        + ", ".join(unexpected)
+        + "; stop the conflicting process/unit before retrying"
+    )
+if matching:
+    # This also covers a cutover that failed before the original hand-started
+    # server was killed: it is already the desired rollback backend.
+    if len(entries) > 1 and len(matching) != len(entries):
+        sys.exit("partial legacy listener set on port 3000; refusing to guess which copy to start")
+    with open(pid_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(matching) + "\n")
+    print("legacy listener(s) already running; not starting duplicates: " + " ".join(matching))
+    sys.exit(0)
+
+# No matching legacy listener owns port 3000. Start replacements and record each
+# PID immediately so a later failure never leaves an untracked child behind.
+with open(pid_path, "w", encoding="utf-8"):
+    pass
 started = []
 for ent in entries:
     argv = ent.get("argv") or []
@@ -562,13 +620,14 @@ for ent in entries:
                 preexec_fn=demote,
                 close_fds=True,
             )
+        with open(pid_path, "a", encoding="utf-8") as f:
+            f.write(str(proc.pid) + "\n")
     except Exception as exc:
         sys.exit(f"could not restart legacy argv {argv!r}: {exc}")
     started.append(str(proc.pid))
 if started:
-    with open(os.path.join(recovery_dir, "restored-legacy-pids"), "w", encoding="utf-8") as f:
-        f.write(" ".join(started) + "\n")
     print("started legacy process(es): " + " ".join(started))
+
 PY
 elif [ "$unit_restored" = "1" ]; then
   systemctl restart baserate-web.service || exit 1
