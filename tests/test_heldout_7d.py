@@ -216,6 +216,18 @@ class TestHeldout7d(unittest.TestCase):
         self.assertEqual(doc["n_test_scored"], 0)
         self.assertEqual(doc["n_no_candles_at_6h"], 1)
 
+    def test_invalid_markdown_destination_preserves_existing_json(self):
+        json_path = os.path.join(self.tmp, "report.json")
+        md_dir = os.path.join(self.tmp, "report.md")
+        os.mkdir(md_dir)
+        with open(json_path, "w") as f:
+            f.write("old json")
+        with self.assertRaises(IsADirectoryError):
+            heldout_7d._write_report_pair(
+                json_path, "new json", md_dir, "new md")
+        with open(json_path) as f:
+            self.assertEqual(f.read(), "old json")
+
     def test_window_timestamp_parser_normalizes_and_rejects_invalid(self):
         canonical, ts = heldout_7d.parse_window_ts("2026-11-30T0:0:0Z",
                                                    "--test-to")

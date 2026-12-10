@@ -41,6 +41,7 @@ import os
 import re
 import shlex
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -194,6 +195,51 @@ def _ensure_parent_dir(path):
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
+
+
+def _write_report_pair(json_path, json_text, md_path, md_text):
+    outputs = ((json_path, json_text), (md_path, md_text))
+    for path, _ in outputs:
+        _ensure_parent_dir(path)
+        if os.path.isdir(path):
+            raise IsADirectoryError(path)
+
+    staged = []
+    try:
+        for path, text in outputs:
+            fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".",
+                                       dir=os.path.dirname(path) or ".",
+                                       text=True)
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            staged.append((tmp, path))
+
+        previous = {}
+        for _, path in staged:
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    previous[path] = f.read()
+            else:
+                previous[path] = None
+
+        replaced = []
+        try:
+            for tmp, path in staged:
+                os.replace(tmp, path)
+                replaced.append(path)
+        except Exception:
+            for path in reversed(replaced):
+                if previous[path] is None:
+                    if os.path.exists(path):
+                        os.unlink(path)
+                else:
+                    with open(path, "wb") as f:
+                        f.write(previous[path])
+            raise
+    finally:
+        for tmp, _ in staged:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def main():
@@ -424,10 +470,6 @@ def main():
                            f"births). Re-run: {repro_cmd}",
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-    _ensure_parent_dir(args.out_json)
-    with open(args.out_json, "w") as f:
-        json.dump(doc, f, indent=1)
-
     lines = [
         f"# 7-day held-out calibration ({args.test_from} .. {args.test_to}, lookalike engine v1)",
         "",
@@ -497,9 +539,8 @@ def main():
         "",
         f"Generated {doc['generated_at']}.",
     ]
-    _ensure_parent_dir(args.out_md)
-    with open(args.out_md, "w") as f:
-        f.write("\n".join(lines) + "\n")
+    _write_report_pair(args.out_json, json.dumps(doc, indent=1),
+                       args.out_md, "\n".join(lines) + "\n")
     print(json.dumps({k: doc[k] for k in
                       ("n_test_scored", "brier", "brier_skill_vs_launchpad_rate")}))
     for b in bins:
