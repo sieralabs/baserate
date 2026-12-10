@@ -252,7 +252,7 @@ class CardService:
                     "heldout_skill_pct": scaled_skill,
                     "heldout_n": n_raw if n_ok else None,
                 }
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, RecursionError):
             out = {}
         self._proof = out
         return out

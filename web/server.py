@@ -515,10 +515,12 @@ class Handler(BaseHTTPRequestHandler):
         return ks.authenticate_session(tok)
 
     def _read_json_body(self, limit):
+        if (self.headers.get("Transfer-Encoding") or "").strip():
+            return None, "unsupported_transfer_encoding"
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            length = 0
+            return None, "bad_content_length"
         if length < 0 or length > limit:
             return None, "payload_too_large"
         raw = self.rfile.read(length) if length else b"{}"
@@ -600,7 +602,10 @@ class Handler(BaseHTTPRequestHandler):
         ks, _ = self._keystore()
         req_tier = str(data.get("tier") or "free").strip().lower()
         tier = "pro_trial" if req_tier == "pro_trial" else "free"
-        recover = bool(data.get("recover"))
+        recover_value = data.get("recover", False)
+        if not isinstance(recover_value, bool):
+            return self._error(400, "bad_recover", "recover must be a JSON boolean")
+        recover = recover_value
         default_label = "Pro 14-Day Trial" if tier == "pro_trial" else "Free Sandbox Key"
         out, err = ks.create(label=data.get("label") or default_label,
                              client_ip=self.client(),
@@ -977,7 +982,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, err, "JSON object expected")
         intent_id = str(data.get("intent_id") or "").strip()
         ks, _ = self._keystore()
-        if bool(data.get("abandon_pruned")):
+        abandon_value = data.get("abandon_pruned", False)
+        if not isinstance(abandon_value, bool):
+            return self._error(400, "bad_abandon_pruned", "abandon_pruned must be a JSON boolean")
+        if abandon_value:
             tx_sig = str(data.get("tx_signature") or "").strip()
             akey = (id(ks), wallet, intent_id, tx_sig)
             while True:
@@ -1314,6 +1322,10 @@ class Handler(BaseHTTPRequestHandler):
                     self._auth_session()
                 else:
                     self._solana_context(q)
+            elif path in KEY_ROUTE_METHODS:
+                allow = self._allow_for_path(path)
+                self._error(405, "method_not_allowed", f"{allow} only",
+                            extra=[("Allow", allow)])
             elif not path.startswith("/api/"):
                 self._static(path)
             else:
@@ -1511,7 +1523,7 @@ class Handler(BaseHTTPRequestHandler):
             return None, None
         ks, raw_key, pre_rec = charge
         if skip_charge:
-            rec = pre_rec
+            return None, True
         else:
             st, rec = ks.record_use(raw_key, path)
             if st in ("invalid", "revoked"):

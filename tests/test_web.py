@@ -537,6 +537,7 @@ def _make_signed_checkout_tx(
     override_memo=None,
     amount_atomic=None,
     corrupt_sig=False,
+    duplicate_transfer=False,
 ):
     wallet_bytes = bytes(signing_key.verify_key)
     wallet_b58 = server.keys.b58encode(wallet_bytes)
@@ -575,11 +576,14 @@ def _make_signed_checkout_tx(
     ))
     amt = int(intent["amount_atomic"] if amount_atomic is None else amount_atomic)
     tdata = bytes([12]) + amt.to_bytes(8, "little") + bytes([int(intent.get("decimals", 6))])
-    ixs.append((
+    transfer_ix = (
         kidx[server.keys.TOKEN_PROGRAM_ID],
         [kidx[sender_ata], kidx[mint_b58], kidx[treasury_ata], kidx[wallet_b58]],
         tdata,
-    ))
+    )
+    ixs.append(transfer_ix)
+    if duplicate_transfer:
+        ixs.append(transfer_ix)
     memo_bytes = (override_memo if override_memo is not None else intent["memo"]).encode("utf-8")
     ixs.append((kidx[memo_prog], [kidx[wallet_b58]], memo_bytes))
     if extra_program:
@@ -2271,6 +2275,19 @@ class TestKeysAndBilling(unittest.TestCase):
 
     def test_blockhash_lease_keeps_earliest_issued_slot(self):
         bh = "11111111111111111111111111111111"
+        with self.ks._connect() as conn:
+            conn.execute(
+                "INSERT INTO blockhash_leases (blockhash, last_valid_block_height, issued_slot, recorded_at) VALUES (?, ?, NULL, ?)",
+                ("legacy" + bh[:27], 250, server.keys._utc_iso()),
+            )
+            conn.commit()
+        self.ks.record_blockhash_height("legacy" + bh[:27], 300, 120)
+        with self.ks._connect() as conn:
+            migrated_slot = conn.execute(
+                "SELECT issued_slot FROM blockhash_leases WHERE blockhash = ?",
+                ("legacy" + bh[:27],),
+            ).fetchone()["issued_slot"]
+        self.assertEqual(migrated_slot, 120)
         self.ks.record_blockhash_height(bh, 300, 110)
         self.ks.record_blockhash_height(bh, 320, 100)
         intent, ierr = self.ks.create_billing_intent(self.wallet, "pro", "Earliest Slot")
@@ -2279,6 +2296,10 @@ class TestKeysAndBilling(unittest.TestCase):
         self.assertIsNone(rerr)
         stored = self.ks.get_billing_intent(self.wallet, intent["intent_id"])
         self.assertEqual(stored["issued_slot"], 100)
+
+    def test_bounded_timeout_never_extends_remaining_budget(self):
+        timeout = server.keys._bounded_timeout(8, time.monotonic() + 0.04)
+        self.assertLessEqual(timeout, 0.04)
 
     def test_confirm_unsigned_released_reservation_before_first_request(self):
         for release in ("cancelled", "expired"):
@@ -3245,12 +3266,12 @@ class TestKeysHTTP(_TestAPIBase):
         # 2) Signature missed by getTransaction yet found in finalized block contents verifies payment instead of expiring
         intent, _ = server.keys.KeyStore(os.path.join(self.tmp, "blkrec.db")).create_billing_intent(wallet, "pro", "Blk")
         memo_str = f"baserate:{intent['intent_id']}"
-        ata = server.keys.find_associated_token_address(server.keys.DEFAULT_TREASURY, server.keys.USDC_MINT_MAINNET)
+        ata = server.keys.find_associated_token_address(intent["treasury"], server.keys.USDC_MINT_MAINNET)
         good_tx = {
             "meta": {
                 "err": None,
-                "preTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "0"}}],
-                "postTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "10000000"}}],
+                "preTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": intent["treasury"], "uiTokenAmount": {"amount": "0"}}],
+                "postTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": intent["treasury"], "uiTokenAmount": {"amount": "10000000"}}],
                 "logMessages": [f'Program log: Memo (len {len(memo_str)}): "{memo_str}"'],
             },
             "transaction": {
@@ -3594,6 +3615,7 @@ class TestKeysHTTP(_TestAPIBase):
                 sk_user, intent, bh, extra_program="11111111111111111111111111111111",
             )
             bad_sig_tx = _make_signed_checkout_tx(sk_user, intent, bh, corrupt_sig=True)
+            duplicate_pay_tx = _make_signed_checkout_tx(sk_user, intent, bh, duplicate_transfer=True)
 
             # 1) Missing intent_id rejected without calling RPC
             con.request("POST", "/api/solana/send",
@@ -3604,7 +3626,7 @@ class TestKeysHTTP(_TestAPIBase):
             self.assertEqual(r_no_id.status, 400)
 
             # 2) Wrong signer, arbitrary extra program instruction, and invalid Ed25519 signature rejected
-            for tx_bytes in (wrong_signer_tx, extra_ix_tx, bad_sig_tx):
+            for tx_bytes in (wrong_signer_tx, extra_ix_tx, bad_sig_tx, duplicate_pay_tx):
                 con.request("POST", "/api/solana/send",
                             body=json.dumps({"tx_base64": base64.b64encode(tx_bytes).decode(),
                                              "intent_id": intent["intent_id"]}),
@@ -4427,8 +4449,8 @@ class TestKeysHTTP(_TestAPIBase):
                         },
                         "meta": {
                             "err": None,
-                            "preTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "0"}}],
-                            "postTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": server.keys.DEFAULT_TREASURY, "uiTokenAmount": {"amount": "10000000"}}],
+                            "preTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": intent2["treasury"], "uiTokenAmount": {"amount": "0"}}],
+                            "postTokenBalances": [{"accountIndex": 1, "mint": server.keys.USDC_MINT_MAINNET, "owner": intent2["treasury"], "uiTokenAmount": {"amount": "10000000"}}],
                         },
                     }],
                 }
@@ -4616,7 +4638,7 @@ class TestKeysHTTP(_TestAPIBase):
 
         def slow_send(*_args, **_kwargs):
             calls["n"] += 1
-            release_rpc.wait(timeout=2.0)
+            release_rpc.wait()
             return sig
 
         def post_send():
@@ -4649,8 +4671,8 @@ class TestKeysHTTP(_TestAPIBase):
                 self.assertTrue(joined, "second retry did not join the shared relay entry")
             finally:
                 release_rpc.set()
-            for th in threads:
-                th.join(timeout=5)
+                for th in threads:
+                    th.join(timeout=5)
         self.assertEqual(len(results), 2)
         self.assertEqual(calls["n"], 1)
         for status, body in results:
@@ -4740,6 +4762,58 @@ class TestKeysHTTP(_TestAPIBase):
             self.assertEqual((st3, body3["error"]), (400, "rpc_send_failed"))
             stored3 = ks.get_billing_intent(already["wallet"], already["intent"]["intent_id"])
             self.assertEqual(stored3["pending_sig"], already["sig"])
+
+    def test_strict_json_booleans_and_post_only_get_405(self):
+        def post(path, payload):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", path, body=json.dumps(payload),
+                      headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_bool"})
+            r = c.getresponse()
+            body = json.loads(r.read())
+            c.close()
+            return r.status, body
+
+        ks_bool = server.keys.KeyStore(os.path.join(self.tmp, "strict_bool.db"))
+        wallet_bool = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks_bool, server.RateBook(120))), \
+             mock.patch.object(ks_bool, "authenticate_session", return_value=wallet_bool):
+            st, body = post("/api/keys", {"tier": "pro_trial", "recover": "yes"})
+            self.assertEqual((st, body["error"]), (400, "bad_recover"))
+            st, body = post("/api/billing/cancel", {"intent_id": "ord_x", "abandon_pruned": "yes"})
+            self.assertEqual((st, body["error"]), (400, "bad_abandon_pruned"))
+
+        for method in ("GET", "HEAD"):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request(method, "/api/billing/confirm")
+            r = c.getresponse()
+            r.read()
+            c.close()
+            self.assertEqual(r.status, 405)
+            self.assertEqual(r.getheader("Allow"), "POST, OPTIONS")
+
+    def test_record_use_daily_quota_atomic_across_keystore_instances(self):
+        db = os.path.join(self.tmp, "quota_atomic_multi.db")
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks1 = server.keys.KeyStore(db)
+        created, _ = ks1.create(label="AtomicQuota", wallet=wallet, tier="pro", enforce_limit=False)
+        raw_key = created["api_key"]
+        with ks1._connect() as conn:
+            conn.execute("UPDATE api_keys SET daily_limit = 10 WHERE id = ?", (created["record"]["id"],))
+            conn.commit()
+        stores = [ks1, server.keys.KeyStore(db)]
+        results = []
+
+        def charge(idx):
+            results.append(stores[idx % 2].record_use(raw_key, "/api/score")[0])
+
+        threads = [threading.Thread(target=charge, args=(i,)) for i in range(24)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=10)
+        self.assertEqual(len(results), 24)
+        self.assertEqual(results.count("ok"), 10)
+        self.assertEqual(results.count("quota"), 14)
 
     def test_key_daily_quota_retry_after_and_challenge_atomic_used(self):
         from nacl.signing import SigningKey

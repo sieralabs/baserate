@@ -307,7 +307,7 @@ def _bounded_timeout(default_to, deadline_mono=None):
         return default_to
     if rem <= 0:
         raise TimeoutError("verification_timed_out")
-    return max(0.5, min(float(default_to), rem))
+    return min(float(default_to), rem)
 
 
 def _parse_content_length(resp):
@@ -725,6 +725,8 @@ def validate_checkout_tx(tx_b64, expected_wallet, intent):
             continue
         if pid == TOKEN_PROGRAM_ID:
             if len(data) == 10 and data[0] == 12:
+                if saw_transfer:
+                    raise ValueError("transaction contains multiple USDC payment transfers")
                 if (
                     len(accts) < 4
                     or accts[0] == treasury_ata
@@ -737,6 +739,8 @@ def validate_checkout_tx(tx_b64, expected_wallet, intent):
                     raise ValueError("USDC TransferChecked instruction does not match checkout intent")
                 saw_transfer = True
             elif len(data) == 9 and data[0] == 3:
+                if saw_transfer:
+                    raise ValueError("transaction contains multiple USDC payment transfers")
                 if (
                     len(accts) < 3
                     or accts[0] == treasury_ata
@@ -1983,9 +1987,15 @@ class KeyStore:
             now_dt = _utc_now()
             day = now_dt.strftime("%Y-%m-%d")
             now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-            with self._connect() as conn:
+            conn = self._connect()
+            try:
+                # Serialize admission plus debit in one SQLite write transaction. Separate
+                # KeyStore instances (or server processes) sharing this database do not
+                # share self._lock, so the write lock is what makes the quota atomic.
+                conn.execute("BEGIN IMMEDIATE")
                 st, row, rec = self._validate_row(conn, kh, day, now_iso)
                 if st != "ok":
+                    conn.rollback()
                     return st, rec
                 conn.execute(
                     """
@@ -2001,7 +2011,14 @@ class KeyStore:
                     """,
                     (row["id"], day, is_score, is_ask, ep, now_iso),
                 )
-                return "ok", self._record_dict(conn, row, day)
+                rec = self._record_dict(conn, row, day)
+                conn.commit()
+                return "ok", rec
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
 
     # -- Solana Mainnet USDC billing --------------------------------------
     def get_billing_intent(self, wallet, intent_id):
@@ -2223,7 +2240,8 @@ class KeyStore:
                     "VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(blockhash) DO UPDATE SET "
                     "last_valid_block_height = excluded.last_valid_block_height, "
-                    "issued_slot = MIN(issued_slot, excluded.issued_slot), "
+                    "issued_slot = CASE WHEN issued_slot IS NULL THEN excluded.issued_slot "
+                    "ELSE MIN(issued_slot, excluded.issued_slot) END, "
                     "recorded_at = excluded.recorded_at",
                     (str(blockhash), int(last_valid_block_height), int(issued_slot), _utc_iso()),
                 )
