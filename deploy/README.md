@@ -781,9 +781,11 @@ def is_ip_token(tok):
         return False
 
 for line in txt.splitlines():
-    # UFW appends operator comments after the rule as "# ..."; strip them before
-    # parsing so comment text cannot masquerade as an action or direction.
-    line = line.split("#", 1)[0].rstrip()
+    # UFW appends operator comments after the rule as "# ..." and annotates
+    # profile rules as "ports (Profile Name)"; strip both before parsing so
+    # neither comment nor profile-name text can masquerade as an action or
+    # direction. The From column keeps no meaningful parentheses either.
+    line = strip_annotations(line.split("#", 1)[0]).rstrip()
     act = re.search(r"\b(ALLOW|LIMIT)\b", line)
     if not act:
         continue
@@ -1228,8 +1230,204 @@ if [ -f "$recovery_dir/proxy-ip" ]; then
      && [ "$(printf '%s\n' "$origin_now" | grep -c .)" = "1" ] \
      && [ "$origin_now" = "172.18.0.1" ] \
      && [ -n "$old_proxy_ip" ] && [ "$proxy_now" != "$old_proxy_ip" ]; then
-    echo "coolify-proxy address changed $old_proxy_ip -> $proxy_now during the cutover; inserting replacement access rule"
-    ufw insert 1 allow in from "$proxy_now" to "$origin_now" port 3000 proto tcp || exit 1
+    echo "coolify-proxy address changed $old_proxy_ip -> $proxy_now during the cutover; reconciling access"
+    origin_if_now=$(ip -o -4 addr show to "$origin_now" 2>/dev/null | awk '{print $2}')
+    if [ "$(printf '%s\n' "$origin_if_now" | grep -c .)" != "1" ]; then
+      echo "cannot reconcile: expected exactly one interface for origin $origin_now, got: $origin_if_now" >&2
+    elif python3 - "$proxy_now" "$origin_now" "$origin_if_now" <<'PY'
+import ipaddress, os, re, subprocess, sys
+proxy_ip = sys.argv[1]
+origin = ipaddress.ip_address(sys.argv[2])
+origin_if = sys.argv[3].lower()
+out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+rule_re = re.compile(
+    r"^\[\s*(?P<num>\d+)\]\s+"
+    r"(?P<to>.*?)\s+"
+    r"(?P<action>ALLOW|LIMIT|DENY|REJECT)\s+"
+    r"(?P<direction>IN|OUT|FWD)\s+"
+    r"(?P<src>.*?)(?:\s+#.*)?$"
+)
+port_token_re = re.compile(r"^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp|any))?$", re.I)
+app_cache = {}
+
+def port_token(token):
+    return port_token_re.match(token.strip().lower())
+
+def covers_tcp_3000(spec):
+    """Return none, exact, or broad/all for this rule's TCP port-3000 coverage."""
+    m = port_token(spec)
+    if not m:
+        return "broad"
+    proto = (m.group(2) or "any").lower()
+    if proto == "udp":
+        return "none"
+    covers = False
+    exact_only = True
+    for item in m.group(1).split(","):
+        if ":" in item:
+            lo, hi = map(int, item.split(":", 1))
+            if lo <= 3000 <= hi:
+                covers = True
+            if lo != 3000 or hi != 3000:
+                exact_only = False
+        else:
+            port = int(item)
+            if port == 3000:
+                covers = True
+            else:
+                exact_only = False
+    if not covers:
+        return "none"
+    return "exact" if exact_only else "broad"
+
+def strip_annotations(text):
+    # Drop the "(v6)" marker first (it can nest inside a profile annotation in
+    # verbose output), then any remaining parenthesized annotation.
+    t = re.sub(r"\s*\(v6\)", "", text)
+    return re.sub(r"\s*\([^()]*\)", "", t).strip()
+
+def is_iface(name):
+    try:
+        return name in os.listdir("/sys/class/net")
+    except OSError:
+        return False
+
+def split_iface(parts, raw_parts):
+    # Interface qualifiers are always the final "on <iface>" token pair. A
+    # standalone "on" elsewhere, or a trailing pair whose final token is not a
+    # real interface, belongs to an application profile name instead.
+    if len(parts) >= 2 and parts[-2] == "on" and is_iface(raw_parts[-1]):
+        return parts[:-2], raw_parts[:-2], parts[-1]
+    return parts, raw_parts, None
+
+def is_ip_token(tok):
+    if tok in ("any", "anywhere"):
+        return True
+    try:
+        ipaddress.ip_network(tok, strict=False)
+        return True
+    except ValueError:
+        return False
+
+def profile_covers_tcp_3000(name):
+    """Resolve a UFW application profile; unresolved profiles stay conservative."""
+    key = name.lower()
+    if key in app_cache:
+        return app_cache[key]
+    try:
+        info = subprocess.check_output(["ufw", "app", "info", name], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        app_cache[key] = "broad"
+        return "broad"
+    m = re.search(r"^Ports?:[ \t]*(.*(?:\n[ \t]+\S.*)*)", info, re.M | re.I)
+    if not m:
+        app_cache[key] = "broad"
+        return "broad"
+    covers = False
+    exact_only = True
+    invalid = False
+    for pspec in re.split(r"[\s|]+", m.group(1).strip()):
+        if not pspec:
+            continue
+        base, _, proto = pspec.partition("/")
+        proto = (proto or "any").lower()
+        if proto == "udp":
+            continue
+        if proto not in ("tcp", "any"):
+            invalid = True
+            continue
+        for item in base.split(","):
+            if ":" in item and re.fullmatch(r"\d+:\d+", item):
+                lo, hi = map(int, item.split(":", 1))
+                if lo <= 3000 <= hi:
+                    covers = True
+                if lo != 3000 or hi != 3000:
+                    exact_only = False
+            elif re.fullmatch(r"\d+", item):
+                if int(item) == 3000:
+                    covers = True
+                else:
+                    exact_only = False
+            elif item:
+                invalid = True
+    if invalid or (not covers and not re.search(r"\d", m.group(1))):
+        result = "broad"
+    elif not covers:
+        result = "none"
+    else:
+        result = "exact" if exact_only else "broad"
+    app_cache[key] = result
+    return result
+
+def destination_relevant(core):
+    if not core:
+        return True
+    first = core[0]
+    if first in ("any", "anywhere") or port_token(first):
+        return True
+    try:
+        net = ipaddress.ip_network(first, strict=False)
+        return net.version == origin.version and origin in net
+    except ValueError:
+        # Hostnames and profile names cannot be resolved to an address here;
+        # treat them as possibly relevant rather than overriding a real deny.
+        return True
+
+specific = []
+for line in out.splitlines():
+    m = rule_re.match(line)
+    if not m or m.group("direction") != "IN" or m.group("action") not in ("DENY", "REJECT"):
+        continue
+    if "(v6)" in m.group("to") or "(v6)" in m.group("src"):
+        continue
+    src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip().split()
+    src_token = src[0] if src else ""
+    src0 = src_token.removesuffix("/32")
+    dest_raw = strip_annotations(m.group("to"))
+    dest = dest_raw.lower()
+    parts = dest.split()
+    raw_parts = dest_raw.split()
+    core, raw_core, iface = split_iface(parts, raw_parts)
+    if iface is not None and iface != origin_if:
+        continue
+    if not destination_relevant(core):
+        continue
+    port_specs = [tok for tok in core if port_token(tok)]
+    named = [tok for tok in core if not port_token(tok) and not is_ip_token(tok)]
+    if named:
+        coverage = profile_covers_tcp_3000(" ".join(raw_core))
+    elif not port_specs:
+        coverage = "broad"
+    else:
+        coverage = "none"
+        for tok in port_specs:
+            cov = covers_tcp_3000(tok)
+            if cov == "broad":
+                coverage = "broad"
+                break
+            if cov == "exact":
+                coverage = "exact"
+    # Exact-source denies always win. For wider sources, only coverage broader
+    # than a port-3000-specific rule is a quarantine; exact port-3000 denies are
+    # the documented exception deliberately bypassed for coolify-proxy alone.
+    exact_source = src0 == proxy_ip
+    contains_proxy = exact_source or src_token.lower() in ("any", "anywhere")
+    if not contains_proxy and src_token:
+        try:
+            src_net = ipaddress.ip_network(src_token, strict=False)
+            contains_proxy = src_net.version == origin.version and ipaddress.ip_address(proxy_ip) in src_net
+        except ValueError:
+            contains_proxy = False
+    if (exact_source and coverage != "none") or (contains_proxy and coverage == "broad"):
+        specific.append(m.group("num"))
+if specific:
+    sys.exit(1)
+PY
+    then
+      ufw insert 1 allow in from "$proxy_now" to "$origin_now" port 3000 proto tcp || exit 1
+    else
+      echo "WARNING: not inserting the replacement access rule because a UFW deny/reject policy covering $proxy_now and TCP port 3000 exists; refusing to override that operator policy silently. If the proxy should be reachable, adjust or remove that policy and re-run the step-3 firewall block after this rollback" >&2
+    fi
   fi
 fi
 
