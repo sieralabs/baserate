@@ -4707,6 +4707,15 @@ class TestKeysHTTP(_TestAPIBase):
             storedp2 = ks.get_billing_intent(presend["wallet"], presend["intent"]["intent_id"])
             self.assertIsNone(storedp2["pending_sig"])
 
+            earlier_ambiguous = make_case("Earlier Ambiguous")
+            rec, rerr = ks.record_pending_tx(
+                earlier_ambiguous["wallet"], earlier_ambiguous["intent"]["intent_id"], earlier_ambiguous["sig"], bh)
+            self.assertIsNone(rerr)
+            sta, bodya = post_send(earlier_ambiguous, connect_error)
+            self.assertEqual((sta, bodya["error"]), (502, "rpc_send_not_submitted"))
+            stored_amb = ks.get_billing_intent(earlier_ambiguous["wallet"], earlier_ambiguous["intent"]["intent_id"])
+            self.assertEqual(stored_amb["pending_sig"], earlier_ambiguous["sig"])
+
             already = make_case("Already Processed")
             already_error = server.keys.RPCError("sendTransaction", {
                 "code": -32002,

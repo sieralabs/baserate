@@ -877,7 +877,8 @@ class Handler(BaseHTTPRequestHandler):
                     except keys.RPCConnectTimeoutError as exc:
                         # The connect worker cannot write the request after the
                         # caller abandons it, so this binding is known unsubmitted.
-                        ks.release_pending_tx(wallet, intent_id, pre_sig)
+                        if first_relay_attempt:
+                            ks.release_pending_tx(wallet, intent_id, pre_sig)
                         return _result_error(
                             502,
                             "rpc_send_not_submitted",
