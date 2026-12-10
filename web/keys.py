@@ -978,13 +978,20 @@ def _probe_rpc_unlanded_expiry(query_url, tx_sig, blockhash_valid_height,
     fin_height = fin_blk.get("blockHeight") if isinstance(fin_blk, dict) else None
     if fin_height is None or int(fin_height) <= int(blockhash_valid_height):
         return complete_history, False, None
-    final_res = rpc_call(
-        query_url,
-        "getTransaction",
-        [tx_sig, {"encoding": "jsonParsed", "commitment": "finalized",
-                  "maxSupportedTransactionVersion": 1}],
-        timeout=_bounded_timeout(10, deadline_mono),
-    )
+    try:
+        final_res = rpc_call(
+            query_url,
+            "getTransaction",
+            [tx_sig, {"encoding": "jsonParsed", "commitment": "finalized",
+                      "maxSupportedTransactionVersion": 1}],
+            timeout=_bounded_timeout(10, deadline_mono),
+        )
+    except TimeoutError:
+        if (_remaining_budget(deadline_mono) or 0) <= 0:
+            raise
+        # The independent finalized-block scan below is still authoritative;
+        # signature status may also reveal the landed slot without the index.
+        final_res = None
     sig_statuses = rpc_call(
         query_url,
         "getSignatureStatuses",
@@ -2207,7 +2214,7 @@ class KeyStore:
                     "VALUES (?, ?, ?, ?) "
                     "ON CONFLICT(blockhash) DO UPDATE SET "
                     "last_valid_block_height = excluded.last_valid_block_height, "
-                    "issued_slot = excluded.issued_slot, "
+                    "issued_slot = MIN(issued_slot, excluded.issued_slot), "
                     "recorded_at = excluded.recorded_at",
                     (str(blockhash), int(last_valid_block_height), int(issued_slot), _utc_iso()),
                 )

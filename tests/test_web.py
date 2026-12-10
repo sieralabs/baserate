@@ -2246,6 +2246,38 @@ class TestKeysAndBilling(unittest.TestCase):
         self.assertIsNotNone(race_dst.lookup(dst_key["api_key"]))
         self.assertIsNone(race_dst.lookup(src_key["api_key"]))
 
+    def test_expiry_probe_recovers_landed_slot_when_transaction_index_times_out(self):
+        sig = "4" * 88
+
+        def fake_rpc(_url, method, _params, timeout=12):
+            if method == "getFirstAvailableBlock":
+                return 0
+            if method == "getSlot":
+                return 150
+            if method == "getBlock":
+                return {"blockHeight": 250}
+            if method == "getTransaction":
+                raise TimeoutError("index timeout")
+            if method == "getSignatureStatuses":
+                return {"context": {"slot": 150}, "value": [{"slot": 120, "err": None}]}
+            return None
+
+        with mock.patch.object(server.keys, "rpc_call", side_effect=fake_rpc):
+            complete, expired, landed = server.keys._probe_rpc_unlanded_expiry(
+                "http://rpc.test", sig, 200, 100, deadline_mono=time.monotonic() + 5)
+        self.assertEqual((complete, expired, landed), (True, False, 120))
+
+    def test_blockhash_lease_keeps_earliest_issued_slot(self):
+        bh = "11111111111111111111111111111111"
+        self.ks.record_blockhash_height(bh, 300, 110)
+        self.ks.record_blockhash_height(bh, 320, 100)
+        intent, ierr = self.ks.create_billing_intent(self.wallet, "pro", "Earliest Slot")
+        self.assertIsNone(ierr)
+        rec, rerr = self.ks.record_pending_tx(self.wallet, intent["intent_id"], "3" * 88, bh)
+        self.assertIsNone(rerr)
+        stored = self.ks.get_billing_intent(self.wallet, intent["intent_id"])
+        self.assertEqual(stored["issued_slot"], 100)
+
     def test_confirm_unsigned_released_reservation_before_first_request(self):
         for release in ("cancelled", "expired"):
             with self.subTest(release=release):
@@ -4662,6 +4694,18 @@ class TestKeysHTTP(_TestAPIBase):
             self.assertEqual((st2, body2["error"]), (400, "rpc_send_failed"))
             stored2 = ks.get_billing_intent(retried["wallet"], retried["intent"]["intent_id"])
             self.assertEqual(stored2["pending_sig"], retried["sig"])
+
+            presend = make_case("Known Pre-send")
+            connect_error = server.keys.RPCConnectTimeoutError("verification_timed_out")
+            stp, bodyp = post_send(presend, connect_error)
+            self.assertEqual((stp, bodyp["error"]), (502, "rpc_send_not_submitted"))
+            storedp = ks.get_billing_intent(presend["wallet"], presend["intent"]["intent_id"])
+            self.assertIsNone(storedp["pending_sig"])
+            stp2, bodyp2 = post_send(presend, preflight_error)
+            self.assertEqual((stp2, bodyp2["error"]), (400, "rpc_send_failed"))
+            self.assertIn("released for a corrected replacement", bodyp2["detail"])
+            storedp2 = ks.get_billing_intent(presend["wallet"], presend["intent"]["intent_id"])
+            self.assertIsNone(storedp2["pending_sig"])
 
             already = make_case("Already Processed")
             already_error = server.keys.RPCError("sendTransaction", {
