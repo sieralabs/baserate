@@ -151,6 +151,8 @@ else
     cp -p /etc/systemd/system/baserate-web.service "$staging_dir/baserate-web.service" || exit 1
     unit_enabled_state=$(systemctl is-enabled baserate-web.service 2>/dev/null || true)
     printf '%s\n' "${unit_enabled_state:-disabled}" > "$staging_dir/unit-enabled-state" || exit 1
+    unit_active_state=$(systemctl is-active baserate-web.service 2>/dev/null || true)
+    printf '%s\n' "${unit_active_state:-inactive}" > "$staging_dir/unit-active-state" || exit 1
   else
     touch "$staging_dir/baserate-web.service.absent" || exit 1
   fi
@@ -243,6 +245,7 @@ with open(os.path.join(recovery_dir, "legacy-count"), "x", encoding="utf-8") as 
 PY
   mv -T "$staging_dir" "$recovery_dir" || exit 1
 fi
+snapshot_prepared=1
 
 # 3. firewall before starting --trust-proxy: inspect the coolify-proxy IP and
 #    gateway, insert the exact proxy-to-origin allow as rule 1 BEFORE removing
@@ -309,7 +312,11 @@ PY
 # in that standalone maintenance case no new rollback point is created.
 recovery_dir=/etc/baserate/precutover
 if [ -d "$recovery_dir" ]; then
-  touch "$recovery_dir/cutover-started" || exit 1
+  if [ "${snapshot_prepared:-0}" = "1" ] || [ -f "$recovery_dir/cutover-started" ]; then
+    touch "$recovery_dir/cutover-started" || exit 1
+  else
+    echo "not adopting markerless preflight snapshot at $recovery_dir during a standalone firewall refresh" >&2
+  fi
 fi
 ufw insert 1 allow in from "$proxy_ip" to "$origin_ip" port 3000 proto tcp || exit 1
 python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
@@ -603,8 +610,15 @@ if [ "$unit_restored" = "1" ]; then
   fi
 fi
 
+unit_was_active=0
+if [ "$unit_restored" = "1" ]; then
+  unit_active_state=$(cat "$recovery_dir/unit-active-state" 2>/dev/null || printf 'inactive')
+  case $unit_active_state in active|activating) unit_was_active=1;; esac
+fi
+
 # A captured hand-started listener was the serving backend, so it takes precedence
-# even if a stale unit file also existed. Otherwise restart the backed-up unit.
+# even if a stale unit file also existed. Otherwise restart the backed-up unit only
+# when that unit was active before cutover; an installed-but-stopped unit stays stopped.
 if [ "$legacy_count" -gt 0 ]; then
   systemctl stop baserate-web.service 2>/dev/null || true
   python3 - "$recovery_dir/legacy-processes.json" <<'PY' || exit 1
@@ -627,14 +641,25 @@ def proc_argv(pid):
     except OSError:
         return None
 
-def matches_captured(argv):
-    return any(argv == (ent.get("argv") or []) for ent in entries)
+def proc_cwd(pid):
+    try:
+        return os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        return None
+
+def matches_captured(pid, argv):
+    cwd = proc_cwd(pid)
+    return any(
+        argv == (ent.get("argv") or [])
+        and cwd == (ent.get("cwd") or "/")
+        for ent in entries
+    )
 
 listeners = listener_pids()
 matching, unexpected = [], []
 for pid in listeners:
     argv = proc_argv(pid)
-    if argv is not None and matches_captured(argv):
+    if argv is not None and matches_captured(pid, argv):
         matching.append(pid)
     else:
         unexpected.append(pid)
@@ -654,8 +679,31 @@ if matching:
     print("legacy listener(s) already running; not starting duplicates: " + " ".join(matching))
     sys.exit(0)
 
-# No matching legacy listener owns port 3000. Start replacements and record each
-# PID immediately so a later failure never leaves an untracked child behind.
+# A prior rollback attempt may have launched a detached child that has not bound
+# yet. Treat a still-live recorded child as recovery in progress rather than
+# truncating its record and launching a duplicate.
+prior_live = []
+try:
+    with open(pid_path, encoding="utf-8") as f:
+        prior_tokens = f.read().split()
+except OSError:
+    prior_tokens = []
+for pid in prior_tokens:
+    if not pid.isdigit():
+        continue
+    argv = proc_argv(pid)
+    if argv is not None and matches_captured(pid, argv):
+        prior_live.append(pid)
+if prior_live:
+    if len(entries) > 1:
+        sys.exit("prior restored legacy child process(es) still exist; inspect their logs before retrying")
+    with open(pid_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(prior_live) + "\n")
+    print("prior restored legacy process still starting; not starting duplicates: " + " ".join(prior_live))
+    sys.exit(0)
+
+# No matching legacy listener or prior live replacement exists. Start replacements
+# and record each PID immediately so a later failure never leaves an untracked child.
 with open(pid_path, "w", encoding="utf-8"):
     pass
 started = []
@@ -692,8 +740,17 @@ for ent in entries:
                 preexec_fn=demote,
                 close_fds=True,
             )
-        with open(pid_path, "a", encoding="utf-8") as f:
-            f.write(str(proc.pid) + "\n")
+        try:
+            with open(pid_path, "a", encoding="utf-8") as f:
+                f.write(str(proc.pid) + "\n")
+        except OSError as exc:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            sys.exit(f"could not record legacy PID {proc.pid}: {exc}")
     except Exception as exc:
         sys.exit(f"could not restart legacy argv {argv!r}: {exc}")
     started.append(str(proc.pid))
@@ -701,7 +758,7 @@ if started:
     print("started legacy process(es): " + " ".join(started))
 
 PY
-elif [ "$unit_restored" = "1" ]; then
+elif [ "$unit_restored" = "1" ] && [ "$unit_was_active" = "1" ]; then
   systemctl restart baserate-web.service || exit 1
 fi
 
@@ -755,7 +812,7 @@ if [ "$legacy_count" -gt 0 ]; then
     echo "restored legacy process(es) do not own port 3000 (expected=$expected_listeners, listeners=$listen_pids)" >&2
     exit 1
   fi
-elif [ "$unit_restored" = "1" ]; then
+elif [ "$unit_restored" = "1" ] && [ "$unit_was_active" = "1" ]; then
   listener_ready=0
   deadline=$((SECONDS + 60))
   while [ "$SECONDS" -lt "$deadline" ]; do
