@@ -327,7 +327,7 @@ fi
 # is different: treat it as an intentional operator policy and abort before the
 # first firewall mutation instead of silently overriding that policy.
 python3 - "$proxy_ip" "$origin_ip" "$origin_if" <<'PY' || exit 1
-import ipaddress, re, subprocess, sys
+import ipaddress, os, re, subprocess, sys
 proxy_ip = sys.argv[1]
 origin = ipaddress.ip_address(sys.argv[2])
 origin_if = sys.argv[3].lower()
@@ -372,12 +372,34 @@ def covers_tcp_3000(spec):
         return "none"
     return "exact" if exact_only else "broad"
 
-def profile_name(dest_text):
-    parts = dest_text.strip().split()
-    lowered = [part.lower() for part in parts]
-    if "on" in lowered:
-        parts = parts[:lowered.index("on")]
-    return " ".join(parts).strip()
+def strip_annotations(text):
+    # Drop the "(v6)" marker first (it can nest inside a profile annotation in
+    # verbose output), then any remaining parenthesized annotation.
+    t = re.sub(r"\s*\(v6\)", "", text)
+    return re.sub(r"\s*\([^()]*\)", "", t).strip()
+
+def is_iface(name):
+    try:
+        return name in os.listdir("/sys/class/net")
+    except OSError:
+        return False
+
+def split_iface(parts, raw_parts):
+    # Interface qualifiers are always the final "on <iface>" token pair. A
+    # standalone "on" elsewhere, or a trailing pair whose final token is not a
+    # real interface, belongs to an application profile name instead.
+    if len(parts) >= 2 and parts[-2] == "on" and is_iface(raw_parts[-1]):
+        return parts[:-2], raw_parts[:-2], parts[-1]
+    return parts, raw_parts, None
+
+def is_ip_token(tok):
+    if tok in ("any", "anywhere"):
+        return True
+    try:
+        ipaddress.ip_network(tok, strict=False)
+        return True
+    except ValueError:
+        return False
 
 def profile_covers_tcp_3000(name):
     """Resolve a UFW application profile; unresolved profiles stay conservative."""
@@ -429,28 +451,18 @@ def profile_covers_tcp_3000(name):
     app_cache[key] = result
     return result
 
-def interface_relevant(dest_text):
-    parts = dest_text.strip().lower().split()
-    if "on" not in parts:
+def destination_relevant(core):
+    if not core:
         return True
-    idx = parts.index("on")
-    if idx + 1 >= len(parts):
-        return True
-    return parts[idx + 1] == origin_if
-
-def destination_relevant(dest_text):
-    parts = dest_text.strip().lower().split()
-    if not parts:
-        return True
-    first = parts[0]
+    first = core[0]
     if first in ("any", "anywhere") or port_token(first):
         return True
     try:
         net = ipaddress.ip_network(first, strict=False)
         return net.version == origin.version and origin in net
     except ValueError:
-        # Hostnames/interface expressions cannot be resolved reliably here; be
-        # conservative rather than overriding a possible operator deny.
+        # Hostnames and profile names cannot be resolved to an address here;
+        # treat them as possibly relevant rather than overriding a real deny.
         return True
 
 specific = []
@@ -463,23 +475,21 @@ for line in out.splitlines():
     src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip().split()
     src_token = src[0] if src else ""
     src0 = src_token.removesuffix("/32")
-    dest_raw = re.sub(r"\s*\(v6\)", "", m.group("to")).strip()
+    dest_raw = strip_annotations(m.group("to"))
     dest = dest_raw.lower()
-    if not destination_relevant(dest):
+    parts = dest.split()
+    raw_parts = dest_raw.split()
+    core, raw_core, iface = split_iface(parts, raw_parts)
+    if iface is not None and iface != origin_if:
         continue
-    if not interface_relevant(dest):
+    if not destination_relevant(core):
         continue
-    port_specs = [tok for tok in dest.split() if port_token(tok)]
-    exact_source = src0 == proxy_ip
-    contains_proxy = exact_source or src_token.lower() in ("any", "anywhere")
-    if not contains_proxy and src_token:
-        try:
-            src_net = ipaddress.ip_network(src_token, strict=False)
-            contains_proxy = src_net.version == origin.version and ipaddress.ip_address(proxy_ip) in src_net
-        except ValueError:
-            contains_proxy = False
-    if not port_specs:
-        coverage = profile_covers_tcp_3000(profile_name(dest_raw))
+    port_specs = [tok for tok in core if port_token(tok)]
+    named = [tok for tok in core if not port_token(tok) and not is_ip_token(tok)]
+    if named:
+        coverage = profile_covers_tcp_3000(" ".join(raw_core))
+    elif not port_specs:
+        coverage = "broad"
     else:
         coverage = "none"
         for tok in port_specs:
@@ -492,6 +502,14 @@ for line in out.splitlines():
     # Exact-source denies always win. For wider sources, only coverage broader
     # than a port-3000-specific rule is a quarantine; exact port-3000 denies are
     # the documented exception deliberately bypassed for coolify-proxy alone.
+    exact_source = src0 == proxy_ip
+    contains_proxy = exact_source or src_token.lower() in ("any", "anywhere")
+    if not contains_proxy and src_token:
+        try:
+            src_net = ipaddress.ip_network(src_token, strict=False)
+            contains_proxy = src_net.version == origin.version and ipaddress.ip_address(proxy_ip) in src_net
+        except ValueError:
+            contains_proxy = False
     if (exact_source and coverage != "none") or (contains_proxy and coverage == "broad"):
         specific.append(m.group("num"))
 if specific:
@@ -522,7 +540,7 @@ if [ -d "$recovery_dir" ]; then
 fi
 ufw insert 1 allow in from "$proxy_ip" to "$origin_ip" port 3000 proto tcp || exit 1
 python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
-import ipaddress, re, subprocess, sys
+import ipaddress, os, re, subprocess, sys
 proxy_ip = sys.argv[1]
 origin_ip = sys.argv[2]
 out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
@@ -558,6 +576,35 @@ def numeric_exact_3000(specs):
             if proto in ("tcp", "any"):
                 tcp = True
     return tcp
+
+def strip_annotations(text):
+    # Drop the "(v6)" marker first (it can nest inside a profile annotation in
+    # verbose output), then any remaining parenthesized annotation.
+    t = re.sub(r"\s*\(v6\)", "", text)
+    return re.sub(r"\s*\([^()]*\)", "", t).strip()
+
+def is_iface(name):
+    try:
+        return name in os.listdir("/sys/class/net")
+    except OSError:
+        return False
+
+def split_iface(parts, raw_parts):
+    # Interface qualifiers are always the final "on <iface>" token pair. A
+    # standalone "on" elsewhere, or a trailing pair whose final token is not a
+    # real interface, belongs to an application profile name instead.
+    if len(parts) >= 2 and parts[-2] == "on" and is_iface(raw_parts[-1]):
+        return parts[:-2], raw_parts[:-2], parts[-1]
+    return parts, raw_parts, None
+
+def is_ip_token(tok):
+    if tok in ("any", "anywhere"):
+        return True
+    try:
+        ipaddress.ip_network(tok, strict=False)
+        return True
+    except ValueError:
+        return False
 
 app_cache = {}
 
@@ -596,21 +643,12 @@ def profile_exact_3000(name):
     app_cache[key] = result
     return result
 
-def is_ip_token(tok):
-    if tok in ("any", "anywhere"):
-        return True
-    try:
-        ipaddress.ip_network(tok, strict=False)
-        return True
-    except ValueError:
-        return False
-
 rules = []
 for line in out.splitlines():
     m = rule_re.match(line)
     if not m:
         continue
-    dest_raw = re.sub(r"\s*\(v6\)", "", m.group("to")).strip()
+    dest_raw = strip_annotations(m.group("to"))
     dest = dest_raw.lower()
     src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip()
     src0 = src.split()[0] if src.split() else ""
@@ -618,19 +656,14 @@ for line in out.splitlines():
         src0 = src0[:-3]
     parts = dest.split()
     raw_parts = dest_raw.split()
-    if "on" in parts:
-        idx = parts.index("on")
-        core = parts[:idx]
-        raw_core = raw_parts[:idx]
-    else:
-        core = parts
-        raw_core = raw_parts
+    core, raw_core, _iface = split_iface(parts, raw_parts)
     dest_ip = core[0].removesuffix("/32") if len(core) > 1 else ""
     port_specs = [tok for tok in core if port_token(tok)]
     named = [tok for tok in core if not port_token(tok) and not is_ip_token(tok)]
     if named:
-        # Application profile names may start with digits (for example
-        # "3000 Admin"); never treat their name tokens as port numbers.
+        # Application profile names may start with digits or contain the word
+        # "on" (for example "3000 On Admin"); resolve them instead of treating
+        # name tokens as port numbers.
         exact3000only = profile_exact_3000(" ".join(raw_core))
     else:
         exact3000only = numeric_exact_3000(port_specs)
@@ -706,6 +739,28 @@ def profile_covers_3000(name):
 
 portish_re = re.compile(r"^\d+(?::\d+)?(?:,\d+(?::\d+)?)*(?:/(?:tcp|udp|any))?$")
 
+def strip_annotations(text):
+    # Verbose output renders profile rules as "22/tcp (OpenSSH)" and nests the
+    # IPv6 marker inside that annotation: "22/tcp (OpenSSH (v6))". Drop the v6
+    # marker first, then any remaining parenthesized annotation; the numeric
+    # rendering left behind is the rule's authoritative port specification.
+    t = re.sub(r"\s*\(v6\)", "", text)
+    return re.sub(r"\s*\([^()]*\)", "", t).strip()
+
+def is_iface(name):
+    try:
+        return name in os.listdir("/sys/class/net")
+    except OSError:
+        return False
+
+def split_iface(parts, raw_parts):
+    # Interface qualifiers are always the final "on <iface>" token pair. A
+    # standalone "on" elsewhere, or a trailing pair whose final token is not a
+    # real interface, belongs to an application profile name instead.
+    if len(parts) >= 2 and parts[-2] == "on" and is_iface(raw_parts[-1]):
+        return parts[:-2], raw_parts[:-2], parts[-1]
+    return parts, raw_parts, None
+
 def is_ip_token(tok):
     if tok in ("any", "anywhere"):
         return True
@@ -724,21 +779,15 @@ for line in txt.splitlines():
     to_part = line[:act.start()]
     rest = line[act.end():]
     from_part = rest.lstrip().removeprefix("IN").strip().split("#", 1)[0].strip()
-    dest = re.sub(r"\(v6\)", "", to_part).strip()
+    dest = strip_annotations(to_part)
     dest_lc = dest.lower()
     parts = dest_lc.split()
     raw_parts = dest.split()
-    if "on" in parts:
-        idx = parts.index("on")
-        core = parts[:idx]
-        raw_core = raw_parts[:idx]
-    else:
-        core = parts
-        raw_core = raw_parts
+    core, raw_core, _iface = split_iface(parts, raw_parts)
     named = [t for t in core if not portish_re.match(t) and not is_ip_token(t)]
     if named:
-        # Application profile names may start with digits (for example
-        # "3000 Admin"); resolve them instead of scanning name tokens as ports.
+        # Application profile names may start with digits or contain the word
+        # "on"; resolve them instead of scanning name tokens as port numbers.
         covers_3000 = profile_covers_3000(" ".join(raw_core))
     else:
         core_text = " ".join(core)
@@ -759,7 +808,7 @@ for line in txt.splitlines():
         if not has_port and not covers_3000:
             if re.fullmatch(r"\d+\.\d+\.\d+\.\d+(/\d+)?", core_text):
                 covers_3000 = True
-            else:
+            elif core_text:
                 covers_3000 = profile_covers_3000(" ".join(raw_core))
     if not covers_3000:
         continue
