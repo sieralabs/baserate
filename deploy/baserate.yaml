@@ -1,9 +1,15 @@
 # baserate: Base Rate public web (dashboard + JSON API) exposed publicly.
-# Route: baserate.sieralabs.com -> http://172.18.0.1:3000 (host service
-# baserate-web.service on port 3000, /root/long-tail/baserate).
+# Route: baserate.sieralabs.com -> https://172.18.0.1:3000 (host service
+# baserate-web.service on port 3000 with backend TLS, /root/long-tail/baserate).
 # Repo: https://github.com/sieralabs/baserate
 # DNS: wildcard *.sieralabs.com proxied via Cloudflare (already resolves, no DNS change needed).
 # TLS: Traefik letsencrypt (HTTP-01), same as handshake.
+# Cloudflare SSL/TLS mode MUST be Full (strict) once Traefik holds a valid
+# Let's Encrypt certificate (never Flexible or unvalidated Full).
+# Origin hop: baserate-svc connects over HTTPS with `baserate-origin-tls`
+# pinning `/traefik/dynamic/baserate-origin.crt` (mounted from
+# `/data/coolify/proxy/dynamic/baserate-origin.crt`), and port 3000 is
+# firewalled strictly to coolify-proxy (see deploy/README.md).
 # This file is installed at /data/coolify/proxy/dynamic/baserate.yaml; Traefik
 # picks up dynamic routes without a restart.
 http:
@@ -29,8 +35,13 @@ http:
       compress:
         excludedContentTypes:
           - text/event-stream
+  serversTransports:
+    baserate-origin-tls:
+      rootCAs:
+        - "/traefik/dynamic/baserate-origin.crt"
   services:
     baserate-svc:
       loadBalancer:
+        serversTransport: baserate-origin-tls
         servers:
-          - url: "http://172.18.0.1:3000"
+          - url: "https://172.18.0.1:3000"
