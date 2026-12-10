@@ -116,7 +116,8 @@ fi
 if [ ! -d .venv ]; then
   python3 -m venv .venv || exit 1
 fi
-.venv/bin/pip install -r requirements.txt || exit 1
+.venv/bin/pip install -r requirements.txt PyYAML==6.0.2 || exit 1
+.venv/bin/python -c "import yaml" || exit 1
 server_help=$(.venv/bin/python web/server.py --help 2>&1) || exit 1
 if ! printf '%s\n' "$server_help" | grep -q -- '--tls-cert' || ! printf '%s\n' "$server_help" | grep -q -- '--tls-key'; then
   echo "web/server.py lacks --tls-cert/--tls-key; deploy companion PR #6 before this cutover" >&2
@@ -465,7 +466,7 @@ fi
 #    recovery point or ending the cutover; if this fails, use the rollback block below.
 cp /etc/baserate/tls/origin.crt /data/coolify/proxy/dynamic/baserate-origin.crt || exit 1
 cp deploy/baserate.yaml /data/coolify/proxy/dynamic/baserate.yaml || exit 1
-python3 -c "import yaml; yaml.safe_load(open('/data/coolify/proxy/dynamic/baserate.yaml'))" || exit 1
+.venv/bin/python -c "import yaml; yaml.safe_load(open('/data/coolify/proxy/dynamic/baserate.yaml'))" || exit 1
 public_ready=0
 deadline=$((SECONDS + 90))
 while [ "$SECONDS" -lt "$deadline" ]; do
