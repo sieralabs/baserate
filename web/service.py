@@ -18,6 +18,7 @@ pool.market_source. Nothing is invented.
 """
 
 import calendar
+from datetime import datetime, timezone
 import html
 import json
 import math
@@ -258,12 +259,12 @@ class CardService:
         now_mono = time.monotonic()
         snap = self._stats_snap
         if snap is not None and (now_mono - snap[1]) < 30.0:
-            return snap[0]
+            return dict(snap[0])
         with self._stats_lock:
             now_mono = time.monotonic()
             snap = self._stats_snap
             if snap is not None and (now_mono - snap[1]) < 30.0:
-                return snap[0]
+                return dict(snap[0])
             try:
                 con = sqlite3.connect(f"file:{self.registry}?mode=ro", uri=True)
                 try:
@@ -275,19 +276,30 @@ class CardService:
                         "WHERE candle_count > 0").fetchone()
                 finally:
                     con.close()
+                collected_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 st = {
                     "registry_pools": pools,
                     "cohort_pools": cohort[0],
                     "cohort_unbiased": cohort[1] or 0,
+                    "stats_stale": False,
+                    "stats_collected_at": collected_iso,
                 }
                 st.update(self._load_proof())
-                self._stats_snap = (st, time.monotonic())
-                return st
+                self._stats_snap = (st, time.monotonic(), collected_iso, False)
+                return dict(st)
             except Exception:
                 if snap is None:
                     raise
-                self._stats_snap = (snap[0], time.monotonic() - 25.0)
-                return snap[0]
+                collected_iso = (
+                    snap[2] if len(snap) >= 3 and snap[2]
+                    else snap[0].get("stats_collected_at")
+                )
+                stale_st = dict(snap[0])
+                stale_st["stats_stale"] = True
+                if collected_iso is not None:
+                    stale_st["stats_collected_at"] = collected_iso
+                self._stats_snap = (stale_st, time.monotonic() - 25.0, collected_iso, True)
+                return dict(stale_st)
 
     def ask_head(self, question):
         """Validate an ask question for HEAD without scanning the cohort."""

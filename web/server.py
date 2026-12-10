@@ -82,7 +82,7 @@ KEY_ROUTE_METHODS = {
     "/api/keys/rotate": "POST, OPTIONS",
     "/api/auth/challenge": "POST, OPTIONS",
     "/api/auth/verify": "POST, OPTIONS",
-    "/api/auth/session": "GET, HEAD, OPTIONS",
+    "/api/auth/session": "GET, HEAD, DELETE, OPTIONS",
     "/api/billing/intent": "POST, OPTIONS",
     "/api/billing/cancel": "POST, OPTIONS",
     "/api/billing/confirm": "POST, OPTIONS",
@@ -402,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
                 return tok
         return None
 
-    def _session_wallet(self):
+    def _session_token(self):
         tok = (self.headers.get("X-Session-Token") or "").strip()
         if not tok:
             auth = (self.headers.get("Authorization") or "").strip()
@@ -410,6 +410,10 @@ class Handler(BaseHTTPRequestHandler):
                 cand = auth[7:].strip()
                 if cand.startswith("br_sess_"):
                     tok = cand
+        return tok or None
+
+    def _session_wallet(self):
+        tok = self._session_token()
         if not tok:
             return None
         ks, _ = self._keystore()
@@ -461,6 +465,14 @@ class Handler(BaseHTTPRequestHandler):
         if not wallet:
             return self._error(401, "unauthorized", "connect Solflare and sign in")
         return self._json(200, {"ok": True, "wallet": wallet}, extra=KEY_CORS)
+
+    def _auth_session_delete(self):
+        tok = self._session_token()
+        if not tok:
+            return self._error(401, "unauthorized", "session token required", extra=KEY_CORS)
+        ks, _ = self._keystore()
+        revoked = ks.revoke_session(tok)
+        return self._json(200, {"ok": True, "revoked": bool(revoked)}, extra=KEY_CORS)
 
     # -- Keys & Usage ------------------------------------------------------
     def _keys_get(self, q):
@@ -690,11 +702,20 @@ class Handler(BaseHTTPRequestHandler):
         if not tx_b64:
             return self._error(400, "bad_request", "tx_base64 required")
         intent_id = str(data.get("intent_id") or "").strip()
-        try:
-            pre_sig, tx_blockhash = keys.parse_signed_tx(tx_b64)
-        except Exception as exc:
-            return self._error(400, "bad_transaction", str(exc))
+        if not intent_id:
+            return self._error(400, "bad_request", "intent_id required", extra=KEY_CORS)
         ks, _ = self._keystore()
+        intent = ks.get_billing_intent(wallet, intent_id)
+        if intent is None:
+            return self._error(400, "unknown_intent", "unknown billing intent for wallet", extra=KEY_CORS)
+        if intent["status"] == "confirmed":
+            return self._error(400, "already_confirmed", "billing intent already confirmed", extra=KEY_CORS)
+        if intent["status"] != "pending":
+            return self._error(400, "checkout_expired_or_cancelled", "checkout reservation is no longer active", extra=KEY_CORS)
+        try:
+            pre_sig, tx_blockhash = keys.validate_checkout_tx(tx_b64, wallet, intent)
+        except Exception as exc:
+            return self._error(400, "bad_transaction", str(exc), extra=KEY_CORS)
         if not Handler._rpc_send_sem.acquire(timeout=0.5):
             return self._error(
                 503,
@@ -703,10 +724,9 @@ class Handler(BaseHTTPRequestHandler):
                 extra=KEY_CORS + [("Retry-After", "2")],
             )
         try:
-            if intent_id:
-                _, rerr = ks.record_pending_tx(wallet, intent_id, pre_sig, tx_blockhash)
-                if rerr:
-                    return self._error(400, rerr, "cannot record pending payment for intent")
+            _, rerr = ks.record_pending_tx(wallet, intent_id, pre_sig, tx_blockhash)
+            if rerr:
+                return self._error(400, rerr, "cannot record pending payment for intent", extra=KEY_CORS)
             sig = keys.rpc_call(
                 ks.rpc_url,
                 "sendTransaction",
@@ -723,7 +743,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             return self._json(200, {"ok": True, "signature": pre_sig}, extra=KEY_CORS)
         except Exception as exc:
-            return self._error(400, "rpc_send_failed", str(exc))
+            return self._error(400, "rpc_send_failed", str(exc), extra=KEY_CORS)
         finally:
             Handler._rpc_send_sem.release()
 
@@ -736,8 +756,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, err, "JSON object expected")
         tier = str(data.get("tier") or "").strip().lower()
         label = str(data.get("label") or "").strip()
+        client_op_id = str(data.get("client_op_id") or "").strip()[:80]
         ks, _ = self._keystore()
-        intent, berr = ks.create_billing_intent(wallet, tier, label)
+        intent, berr = ks.create_billing_intent(wallet, tier, label, client_op_id=client_op_id)
         if berr in ("pending_payment_exists", "checkout_in_progress"):
             detail = (
                 "An unresolved transaction already exists for this wallet."
@@ -751,7 +772,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         if berr:
             return self._error(400, berr, "valid paid tier ('pro' or 'enterprise') required")
-        return self._json(201, {"ok": True, **intent}, extra=KEY_CORS)
+        recovered = bool(intent.pop("recovered_reservation", False))
+        return self._json(200 if recovered else 201, {"ok": True, **intent}, extra=KEY_CORS)
 
     def _billing_cancel(self):
         wallet = self._session_wallet()
@@ -762,6 +784,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, err, "JSON object expected")
         intent_id = str(data.get("intent_id") or "").strip()
         ks, _ = self._keystore()
+        if bool(data.get("abandon_pruned")):
+            tx_sig = str(data.get("tx_signature") or "").strip()
+            keys._set_confirm_deadline({"deadline": time.monotonic() + 20.0})
+            try:
+                released, aerr = ks.abandon_pruned_intent(wallet, intent_id, tx_sig)
+            finally:
+                keys._set_confirm_deadline(None)
+            if aerr:
+                return self._error(400, aerr, aerr, extra=KEY_CORS)
+            return self._json(200, {"ok": True, "released": bool(released), "abandoned": True}, extra=KEY_CORS)
         released = ks.cancel_billing_intent(wallet, intent_id)
         return self._json(200, {"ok": True, "released": released}, extra=KEY_CORS)
 
@@ -1021,7 +1053,9 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _allow_for_path(path):
-        if path == "/actions.json" or path == "/api/blink" or path.startswith("/api/blink/"):
+        if path == "/actions.json":
+            return "GET, HEAD, OPTIONS"
+        if path == "/api/blink" or path.startswith("/api/blink/"):
             return "GET, POST, OPTIONS"
         if path in ("/api/score", "/api/pool", "/api/ask", "/api/featured"):
             return "GET, HEAD, OPTIONS"
@@ -1086,12 +1120,14 @@ class Handler(BaseHTTPRequestHandler):
         self.status = None
         path, query = self._url()
         try:
-            if path == "/api/keys":
+            if path in ("/api/keys", "/api/auth/session"):
                 if not self.book.allow(self.client()):
                     self._error(429, "rate_limited",
                                 f"slow down: {BUCKET_PER_MIN} requests a minute")
-                else:
+                elif path == "/api/keys":
                     self._keys_delete(parse_qs(query))
+                else:
+                    self._auth_session_delete()
             elif self._is_blink_path(path):
                 self._blink_error(405, "blinks use GET, POST and OPTIONS")
             else:

@@ -71,11 +71,11 @@
       <div class="proof-bar" aria-label="Live registry scale">
         <div class="proof-stat">
           <b id="stat-registry">—</b>
-          <span>Solana pools recorded at birth</span>
+          <span id="stat-registry-sub">Solana pools recorded at birth</span>
         </div>
         <div class="proof-stat">
           <b id="stat-unbiased">—</b>
-          <span>Survivorship-free cohort</span>
+          <span id="stat-unbiased-sub">Survivorship-free cohort</span>
         </div>
         <div class="proof-stat">
           <b id="stat-brier">0.07363</b>
@@ -353,18 +353,18 @@
             <td data-label="Test Pools (N)">86</td>
             <td data-label="Predicted Dead">78.5%</td>
             <td data-label="Actual Dead">60.5%</td>
-            <td data-label="Gap" class="warn">Widened band</td>
+            <td data-label="Gap" class="warn">-18.0 pts</td>
             <td data-label="Actual 95% CI">[0.499, 0.701]</td>
-            <td data-label="Grade"><span class="pill-warn">&plusmn;20 pt guard (N &lt; 100)</span></td>
+            <td data-label="Grade"><span class="pill-warn">Sparse / uncalibrated (N &lt; 100)</span></td>
           </tr>
           <tr>
             <td data-label="Predicted Bin">0.50 – 0.75</td>
             <td data-label="Test Pools (N)">19</td>
             <td data-label="Predicted Dead">69.2%</td>
             <td data-label="Actual Dead">26.3%</td>
-            <td data-label="Gap" class="warn">Widened band</td>
+            <td data-label="Gap" class="warn">-42.9 pts</td>
             <td data-label="Actual 95% CI">N &lt; 100 sparse tail</td>
-            <td data-label="Grade"><span class="pill-warn">&plusmn;20 pt guard (N &lt; 100)</span></td>
+            <td data-label="Grade"><span class="pill-warn">Sparse / uncalibrated (N &lt; 100)</span></td>
           </tr>
         </tbody>
       </table>
@@ -402,7 +402,7 @@
     <div class="section-head">
       <span class="sec-kicker">04 / Business Model &amp; API Pricing</span>
       <h2>Open wedge on web. Metered APIs on Mainnet USDC.</h2>
-      <p>Public cards and Blinks drive organic discovery; trading bots, terminals, and DEX teams pay in Solana Mainnet USDC for high-rate pre-trade risk APIs and survivorship-free feeds.</p>
+      <p>Public cards and Blinks drive organic discovery; trading bots, terminals, and DEX teams pay in Solana Mainnet USDC for high-rate pre-trade risk APIs and SQL cohort queries.</p>
     </div>
 
     <div class="biz-grid">
@@ -421,8 +421,8 @@
           </div>
           <p class="biz-desc">Verify calibrated survival odds and prototype bots with instant self-serve keys.</p>
           <ul class="biz-list">
-            <li>500 requests / day · 60 RPM</li>
-            <li>Live /api/score &amp; /api/ask endpoints</li>
+            <li>500 req / day · 60 RPM (cached &amp; /api/ask)</li>
+            <li>Live CoinGecko builds: shared 10-burst/IP</li>
             <li>Wilson 95% CIs &amp; Solana Blinks</li>
             <li>Up to 3 active keys per wallet</li>
           </ul>
@@ -445,10 +445,10 @@
           </div>
           <p class="biz-desc">Pre-trade circuit breaker for sniper bots, copy-trading terminals, and agents.</p>
           <ul class="biz-list">
-            <li>50,000 requests / day · 300 RPM</li>
-            <li>Pre-swap dead@24h hazard gating</li>
+            <li>50,000 req / day · 300 RPM (cached &amp; /api/ask)</li>
+            <li>Live CoinGecko builds: shared 10-burst/IP</li>
             <li>14-day full Pro trial w/ Solflare</li>
-            <li>Instant Mainnet USDC upgrade</li>
+            <li>Activates after on-chain USDC confirmation</li>
           </ul>
         </div>
         <a class="biz-cta is-primary" href="/dashboard?tier=pro&amp;trial=1">Start 14-Day Free Trial →</a>
@@ -457,22 +457,22 @@
       <article class="biz-card">
         <div class="biz-body">
           <div class="biz-top">
-            <span class="biz-stage">Enterprise &amp; Data</span>
+            <span class="biz-stage">Enterprise API</span>
             <span class="biz-tier-tag">DEXs &amp; Quant Funds</span>
           </div>
           <div class="biz-head">
-            <h3>Institutional Feed</h3>
+            <h3>High-Volume API</h3>
             <div class="biz-price-row">
               <span class="biz-amount">50 USDC</span>
               <span class="biz-unit">/ Mainnet USDC</span>
             </div>
           </div>
-          <p class="biz-desc">Unbiased historical birth-to-death stream for DEX pre-swap UIs and quants.</p>
+          <p class="biz-desc">High-volume authenticated access to /api/score, /api/pool, and /api/ask cohort queries for DEX UIs, wallets, and quant desks.</p>
           <ul class="biz-list">
-            <li>500,000 requests / day · 1,200 RPM</li>
-            <li id="stat-ledger">616k+ Solana pool birth ledger</li>
-            <li>Inline wallet &amp; DEX risk guardrails</li>
-            <li>Devnet forward-hashed audit trail</li>
+            <li>500,000 req / day · 1,200 RPM (cached &amp; /api/ask)</li>
+            <li>Live CoinGecko builds: shared 10-burst/IP</li>
+            <li id="stat-ledger">616k+ pool cohort queryable via /api/ask</li>
+            <li>Wilson 95% CIs, Blinks &amp; Devnet proof trail</li>
           </ul>
         </div>
         <a class="biz-cta" href="/dashboard?tier=enterprise&amp;checkout=1">Buy Enterprise · 50 USDC →</a>
@@ -518,7 +518,7 @@
       <details class="faq-item">
         <summary>Why would teams pay when the web card and GET endpoint are free?</summary>
         <div class="faq-body">
-          <p>Public cards and single-pool lookups act as an open distribution wedge. High-frequency bots, trading terminals, and wallets cannot rely on public rate caps or manual UI lookups—commercial tiers monetize authenticated SLAs, batch pre-trade scoring, real-time hazard webhooks, wallet swap-guard SDKs, and bulk survivorship-free historical exports.</p>
+          <p>Public cards and anonymous requests act as an open distribution wedge capped at 60 RPM per IP. Commercial keys unlock up to 500,000 req/day and 1,200 RPM across cached <code>/api/score</code>, <code>/api/pool</code>, and <code>/api/ask</code> cohort queries (while uncached live CoinGecko builds still share the 10-burst per-IP limit); custom institutional integrations or data licensing are available separately via <a href="mailto:hello@sieralabs.com" class="inline-link">hello@sieralabs.com</a>.</p>
         </div>
       </details>
 
@@ -656,8 +656,8 @@
   </a>
 </nav>
 
+<script src="/app.js" defer></script>
 <script src="/vendor/three.min.js" defer></script>
 <script src="/hero-three.js" defer></script>
-<script src="/app.js" defer></script>
 </body>
 </html>

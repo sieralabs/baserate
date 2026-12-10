@@ -25,7 +25,7 @@ server with `--host 0.0.0.0 --port 3000 --trust-proxy`:
   other container on the Docker network. Delete any pre-existing subnet
   rule allowing `172.18.0.0/16` to port 3000 (`ufw status numbered` then
   `ufw delete <num>`) before enabling `--trust-proxy`, and allow only the
-  `coolify-proxy` container's IP (installed in step 2 below).
+  `coolify-proxy` container's IP (installed in step 1 below). **Proxy IP contract:** step 1 pins port `3000` to `coolify-proxy`'s current container IPv4 address — either configure a static IPv4 for `coolify-proxy` in its Docker Compose network configuration, or re-run step 1 and re-verify `https://baserate.sieralabs.com/api/health` whenever `coolify-proxy` is recreated or upgraded so a new container IP does not break the public route.
 - `--trust-proxy` makes the per-client rate limiter use the last
   `X-Forwarded-For` hop instead of the Traefik container's own address.
   Only use it behind exactly one reverse proxy.
@@ -91,14 +91,15 @@ for pid in $legacy_pids; do
 done
 
 # 1. firewall FIRST (before starting --trust-proxy): inspect coolify-proxy IP,
-#    purge stale port-3000 allow rules, allow ONLY the current proxy IP, and verify
-#    effective policy (including UFW application profiles and port ranges).
+#    purge stale port-3000 allow/limit rules, allow ONLY the current proxy IP, and verify
+#    effective policy (including UFW application profiles, LIMIT rules, and port ranges).
+#    Note: re-run this block if coolify-proxy is recreated without a static IPv4.
 proxy_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{println}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$')
 if [ "$(printf '%s\n' "$proxy_ip" | grep -c .)" != "1" ]; then
   echo "expected exactly one coolify-proxy IPv4 address, got: $proxy_ip" >&2
   exit 1
 fi
-while rule_num=$(ufw status numbered 2>/dev/null | sed -n 's/^\[[[:space:]]*\([0-9]\+\)\][[:space:]]\+3000\(\/tcp\)\?[[:space:]]\+ALLOW.*/\1/p' | head -n1); [ -n "$rule_num" ]; do
+while rule_num=$(ufw status numbered 2>/dev/null | sed -En 's/^\[[[:space:]]*([0-9]+)\][[:space:]]+3000(\/tcp)?[[:space:]]+(ALLOW|LIMIT).*/\1/p' | head -n1); [ -n "$rule_num" ]; do
   ufw --force delete "$rule_num" || exit 1
 done
 ufw allow in from "$proxy_ip" to any port 3000 proto tcp || exit 1
@@ -121,7 +122,7 @@ def profile_covers_3000(name):
     except Exception:
         app_cache[name] = True
         return True
-    m = re.search(r"^Ports:\s*(.+)$", info, re.M | re.I)
+    m = re.search(r"^Ports?:[ \t]*(.*(?:\n[ \t]+\S.*)*)", info, re.M | re.I)
     if not m:
         app_cache[name] = True
         return True
@@ -142,11 +143,13 @@ def profile_covers_3000(name):
     return hit
 
 for line in txt.splitlines():
-    if "ALLOW IN" not in line and not re.search(r"\bALLOW\b", line):
+    act = re.search(r"\b(ALLOW|LIMIT)\b", line)
+    if not act:
         continue
-    if "ALLOW OUT" in line or "ALLOW FWD" in line:
+    if re.search(r"\b(ALLOW|LIMIT)\s+(OUT|FWD)\b", line):
         continue
-    to_part, _, rest = line.partition("ALLOW")
+    to_part = line[:act.start()]
+    rest = line[act.end():]
     from_part = rest.lstrip().removeprefix("IN").strip().split("#", 1)[0].strip()
     dest = re.sub(r"\(v6\)", "", to_part).strip()
     dest_lc = dest.lower()
@@ -199,13 +202,17 @@ systemctl enable baserate-web.service
 systemctl restart baserate-web.service
 
 # 3. wait for the managed process itself (MainPID matching port 3000 listener
-#    and HTTPS bridge health passing); abort on deadline
+#    and HTTPS bridge health passing); abort on elapsed-time deadline (60s)
 ready=0
-for i in $(seq 1 20); do
+deadline=$((SECONDS + 60))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  rem=$((deadline - SECONDS))
+  req_to=$((rem < 5 ? rem : 5))
+  [ "$req_to" -lt 1 ] && req_to=1
   main_pid=$(systemctl show -p MainPID --value baserate-web.service)
   listen_pids=$(ss -tlnpH 'sport = :3000' | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | sort -u)
   if [ -n "$main_pid" ] && [ "$main_pid" != "0" ] && [ "$listen_pids" = "$main_pid" ] \
-     && curl -sf --cacert /etc/baserate/tls/origin.crt https://172.18.0.1:3000/api/health >/dev/null; then
+     && curl -sf --max-time "$req_to" --cacert /etc/baserate/tls/origin.crt https://172.18.0.1:3000/api/health >/dev/null; then
     ready=1
     break
   fi
@@ -232,13 +239,18 @@ immediately:
 
 ```bash
 systemctl is-active baserate-web.service        # active
-for i in $(seq 1 20); do
-  curl -sf --cacert /etc/baserate/tls/origin.crt -o /dev/null https://127.0.0.1:3000/ && break; sleep 3
+deadline=$((SECONDS + 60))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  rem=$((deadline - SECONDS))
+  req_to=$((rem < 5 ? rem : 5))
+  [ "$req_to" -lt 1 ] && req_to=1
+  curl -sf --max-time "$req_to" --cacert /etc/baserate/tls/origin.crt -o /dev/null https://127.0.0.1:3000/ && break
+  sleep 3
 done
-curl -s --cacert /etc/baserate/tls/origin.crt -o /dev/null -w '%{http_code}\n' https://127.0.0.1:3000/   # 200
-curl -s --cacert /etc/baserate/tls/origin.crt https://127.0.0.1:3000/api/health          # ok:true, registry_pools
-curl -s -o /dev/null -w '%{http_code}\n' https://baserate.sieralabs.com/  # 200
-curl -s -o /dev/null -w '%{http_code}\n' http://baserate.sieralabs.com/    # 301
+curl -s --max-time 10 --cacert /etc/baserate/tls/origin.crt -o /dev/null -w '%{http_code}\n' https://127.0.0.1:3000/   # 200
+curl -s --max-time 10 --cacert /etc/baserate/tls/origin.crt https://127.0.0.1:3000/api/health          # ok:true, registry_pools
+curl -s --max-time 10 -o /dev/null -w '%{http_code}\n' https://baserate.sieralabs.com/  # 200
+curl -s --max-time 10 -o /dev/null -w '%{http_code}\n' http://baserate.sieralabs.com/    # 301
 ```
 
 Kill-test (automatic recovery — `systemctl stop` suppresses `Restart=always`,
@@ -250,11 +262,16 @@ shell, so check it first):
 pid=$(systemctl show -p MainPID --value baserate-web.service)
 case $pid in ''|0|*[!0-9]*) echo "no main process: $pid"; exit 1;; esac
 kill -9 "$pid"
-for i in $(seq 1 20); do
-  curl -sf --cacert /etc/baserate/tls/origin.crt -o /dev/null https://127.0.0.1:3000/ && break; sleep 3
+deadline=$((SECONDS + 60))
+while [ "$SECONDS" -lt "$deadline" ]; do
+  rem=$((deadline - SECONDS))
+  req_to=$((rem < 5 ? rem : 5))
+  [ "$req_to" -lt 1 ] && req_to=1
+  curl -sf --max-time "$req_to" --cacert /etc/baserate/tls/origin.crt -o /dev/null https://127.0.0.1:3000/ && break
+  sleep 3
 done
 systemctl is-active baserate-web.service        # active (after the wait:
                                                  # "activating" is normal
                                                  # during the restart delay)
-curl -s --cacert /etc/baserate/tls/origin.crt -o /dev/null -w '%{http_code}\n' https://127.0.0.1:3000/   # 200 again
+curl -s --max-time 10 --cacert /etc/baserate/tls/origin.crt -o /dev/null -w '%{http_code}\n' https://127.0.0.1:3000/   # 200 again
 ```

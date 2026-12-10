@@ -14,6 +14,9 @@
     featuredStale: false, bootFailed: false, age: null, askSeq: 0 };                      /* age: an earlier age the visitor asked for */
   const MAX_CARD_CACHE = 32;
   const cardKey = (addr, age) => `${addr}::${age != null && isFinite(age) ? Number(age) : ''}`;
+  function delCardCache(k) {
+    state.cards.delete(k);
+  }
   function getCardCache(k) {
     const hit = state.cards.get(k);
     if (!hit) return undefined;
@@ -929,6 +932,19 @@
           return;
         }
         render(body, askedAt);
+      } else if (
+        status >= 400 && status < 500 && status !== 429
+        && body && (body.error === 'history_truncated' || body.error === 'unknown_pool'
+                    || body.error === 'bad_address' || body.error === 'bad_age')
+      ) {
+        delCardCache(cardKey(clean, effAge));
+        const known = ERROR_COPY[body.error];
+        if (known) {
+          fail(...known);
+        } else {
+          const detail = body.detail || body.error || `HTTP ${status}`;
+          fail('No card for this pool.', `${detail.charAt(0).toUpperCase()}${detail.slice(1)}.`);
+        }
       } else if (Date.now() - state.readAt > 2 * REREAD_MS) {
         /* re-reads keep failing: stop presenting the card as live, and
            show the age it was scored at, like the stamp beside it */
@@ -995,15 +1011,27 @@
       const [status, data] = await getJSON('/api/health');
       if (status !== 200 || !data || !data.ok) return;
       const regEl = $('#stat-registry');
+      const regSubEl = $('#stat-registry-sub');
       const unbEl = $('#stat-unbiased');
+      const unbSubEl = $('#stat-unbiased-sub');
       const ledgerEl = $('#stat-ledger');
       const brierEl = $('#stat-brier');
       const brierSubEl = $('#stat-brier-sub');
       if (regEl && data.registry_pools != null) regEl.textContent = count(data.registry_pools);
       if (unbEl && data.cohort_unbiased != null) unbEl.textContent = count(data.cohort_unbiased);
+      if (regSubEl && unbSubEl) {
+        if (data.stats_stale) {
+          const at = data.stats_collected_at ? ` (${String(data.stats_collected_at).slice(11, 16)} UTC)` : '';
+          regSubEl.textContent = `Cached pool count — stale${at}`;
+          unbSubEl.textContent = `Cached cohort count — stale${at}`;
+        } else {
+          regSubEl.textContent = 'Solana pools recorded at birth';
+          unbSubEl.textContent = 'Survivorship-free cohort';
+        }
+      }
       if (ledgerEl && data.registry_pools != null) {
         const k = Math.floor(Number(data.registry_pools) / 1000);
-        ledgerEl.textContent = `${count(k)}k+ Solana pool birth ledger`;
+        ledgerEl.textContent = `${count(k)}k+ pool cohort queryable via /api/ask`;
       }
       if (brierEl && data.heldout_brier != null) brierEl.textContent = Number(data.heldout_brier).toFixed(5);
       if (brierSubEl && data.heldout_skill_pct != null) {
@@ -1271,7 +1299,7 @@
     });
   });
 
-  const focusBtn = $('#hero-focus-cta');
+  const focusBtn = $('#hero-launch-btn');
   if (focusBtn) {
     focusBtn.addEventListener('click', () => {
       setTimeout(() => {

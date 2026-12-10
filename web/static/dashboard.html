@@ -76,6 +76,7 @@
           <strong id="checkout-summary">Pro Agent API · 10 USDC (50,000 req/day · 300 RPM)</strong>
         </div>
         <button type="button" class="cta-primary" id="btn-checkout-now">Pay 10 USDC with Solflare →</button>
+        <button type="button" class="btn dd-revoke" id="btn-release-pruned" hidden>Release Unverified Order</button>
       </div>
       <p class="dd-msg checkout-bar-msg" id="checkout-msg" hidden aria-live="polite"></p>
     </div>
@@ -119,10 +120,10 @@
       <section class="dash-card is-pro">
         <div class="dc-top">
           <span class="biz-stage">Solana Mainnet USDC</span>
-          <span class="biz-price">On-Chain Instant Activation</span>
+          <span class="biz-price">Activates after on-chain confirmation</span>
         </div>
         <h3>Buy / Upgrade API Key with Solflare USDC</h3>
-        <p class="dash-p">Pay directly with SPL Mainnet USDC (<code>EPjFWd…TDt1v</code>) via Solflare. The server verifies net treasury settlement on-chain before minting your key.</p>
+        <p class="dash-p">Pay directly with SPL Mainnet USDC (<code>EPjFWd…TDt1v</code>) via Solflare. The server verifies finalized treasury settlement on-chain before minting your key. If the treasury USDC token account does not exist yet, Solana requires a small one-time SOL rent deposit alongside the network fee and listed USDC price.</p>
         <div class="paid-label-row">
           <label class="sr-only" for="paid-label">API key name</label>
           <input id="paid-label" maxlength="64" placeholder="Production key label (e.g. Trading Engine)">
@@ -144,7 +145,7 @@
               <strong>Enterprise &amp; Quant</strong>
               <span class="tb-price">50 USDC</span>
             </div>
-            <p>500,000 req/day · 1,200 RPM · Unbiased ledger</p>
+            <p>500,000 req/day · 1,200 RPM · /api/ask cohort</p>
             <div class="tb-actions">
               <button type="button" class="biz-cta is-primary btn-buy-usdc" data-tier="enterprise">Pay 50 USDC with Solflare</button>
             </div>

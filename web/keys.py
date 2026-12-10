@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import hmac
+import inspect
 import json
 import os
 import secrets
@@ -27,6 +28,7 @@ MEMO_PROGRAM_IDS = frozenset({
 })
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 ATOKEN_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+COMPUTE_BUDGET_PROGRAM_ID = "ComputeBudget111111111111111111111111111111"
 
 
 _ED25519_P = (1 << 255) - 19
@@ -232,17 +234,6 @@ def default_mainnet_rpc():
     env_url = (os.environ.get("BASERATE_MAINNET_RPC") or "").strip()
     if env_url:
         return validate_rpc_url(env_url)
-    key_url_file = "/root/long-tail/devnet-rpc-url"
-    try:
-        if os.path.isfile(key_url_file):
-            with open(key_url_file, "r", encoding="utf-8") as f:
-                raw = f.read().strip()
-            if "devnet.helius-rpc.com" in raw:
-                return validate_rpc_url(
-                    raw.replace("devnet.helius-rpc.com", "mainnet.helius-rpc.com")
-                )
-    except (OSError, ValueError):
-        pass
     return "https://api.mainnet-beta.solana.com"
 
 
@@ -279,6 +270,57 @@ def _bounded_timeout(default_to, deadline_mono=None):
     return max(0.5, min(float(default_to), rem))
 
 
+def _read_resp_bounded(resp, deadline_mono, max_bytes=16 * 1024 * 1024):
+    """Read HTTP response body while enforcing an overall wall-clock deadline."""
+    read1_fn = getattr(resp, "read1", None)
+    raw_sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
+    use_read1 = callable(read1_fn)
+    takes_amt = False
+    if not use_read1:
+        try:
+            params = list(inspect.signature(resp.read).parameters.values())
+            takes_amt = any(
+                p.kind in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                    inspect.Parameter.VAR_POSITIONAL,
+                )
+                for p in params
+            )
+        except (TypeError, ValueError):
+            takes_amt = False
+
+    if not use_read1 and not takes_amt:
+        raw_bytes = resp.read()
+        if time.monotonic() >= deadline_mono:
+            raise TimeoutError("verification_timed_out")
+        if len(raw_bytes) > max_bytes:
+            raise RuntimeError("RPC response exceeded maximum allowed size")
+        return raw_bytes
+
+    chunks = []
+    total = 0
+    while True:
+        left = deadline_mono - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("verification_timed_out")
+        if raw_sock is not None and hasattr(raw_sock, "settimeout"):
+            try:
+                raw_sock.settimeout(max(0.01, left))
+            except Exception:
+                pass
+        chunk = read1_fn(16384) if use_read1 else resp.read(16384)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise RuntimeError("RPC response exceeded maximum allowed size")
+        chunks.append(chunk)
+        if time.monotonic() >= deadline_mono:
+            raise TimeoutError("verification_timed_out")
+    return b"".join(chunks)
+
+
 def rpc_call(rpc_url, method, params, timeout=12):
     safe_url = validate_rpc_url(rpc_url)
     parsed = urllib.parse.urlparse(safe_url)
@@ -286,6 +328,8 @@ def rpc_call(rpc_url, method, params, timeout=12):
         (parsed.scheme or "").lower() == "http"
         and (parsed.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
     )
+    eff_timeout = _bounded_timeout(timeout)
+    deadline_mono = time.monotonic() + max(0.01, float(eff_timeout))
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
     req = urllib.request.Request(
         safe_url,
@@ -298,8 +342,14 @@ def rpc_call(rpc_url, method, params, timeout=12):
         if is_loopback_http
         else urllib.request.build_opener(_NoRedirectHandler)
     )
-    with opener.open(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with opener.open(req, timeout=eff_timeout) as resp:
+            raw_bytes = _read_resp_bounded(resp, deadline_mono)
+            data = json.loads(raw_bytes.decode("utf-8"))
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise TimeoutError("verification_timed_out") from exc
+        raise
     if isinstance(data, dict) and data.get("error"):
         raise RuntimeError(f"RPC {method} error: {data['error']}")
     return data.get("result") if isinstance(data, dict) else None
@@ -320,8 +370,8 @@ def _read_compact_u16(buf, pos):
     raise ValueError("invalid compact-u16")
 
 
-def parse_signed_tx(tx_b64):
-    """Extract primary base58 signature and message recentBlockhash from a serialized tx."""
+def inspect_signed_tx(tx_b64):
+    """Parse signatures, keys, blockhash, and compiled instructions from a serialized tx."""
     raw = base64.b64decode(str(tx_b64 or "").strip(), validate=True)
     sig_count, pos = _read_compact_u16(raw, 0)
     if sig_count < 1 or sig_count > 16 or pos + sig_count * 64 + 4 > len(raw):
@@ -330,18 +380,165 @@ def parse_signed_tx(tx_b64):
     if first_sig == b"\x00" * 64:
         raise ValueError("transaction is unsigned")
     pos += sig_count * 64
-    if raw[pos] & 0x80:
-        # Versioned v0 message prefix byte precedes header
+    msg_start = pos
+    message_bytes = raw[msg_start:]
+    is_versioned = bool(raw[pos] & 0x80)
+    if is_versioned:
+        if (raw[pos] & 0x7F) != 0:
+            raise ValueError("unsupported transaction version")
         pos += 1
-    if pos + 3 >= len(raw):
+    if pos + 3 > len(raw):
         raise ValueError("truncated message header")
+    num_required_sigs = raw[pos]
     pos += 3
+    if num_required_sigs < 1 or num_required_sigs != sig_count:
+        raise ValueError("invalid message signature header")
     key_count, pos = _read_compact_u16(raw, pos)
-    if key_count < 1 or pos + key_count * 32 + 32 > len(raw):
+    if key_count < num_required_sigs or key_count > 256 or pos + key_count * 32 + 32 > len(raw):
         raise ValueError("invalid message account keys")
+    account_keys = [
+        b58encode(raw[pos + idx * 32 : pos + (idx + 1) * 32])
+        for idx in range(key_count)
+    ]
     pos += key_count * 32
     blockhash_bytes = raw[pos : pos + 32]
-    return b58encode(first_sig), b58encode(blockhash_bytes)
+    pos += 32
+    ix_count, pos = _read_compact_u16(raw, pos)
+    if ix_count > 64:
+        raise ValueError("too many transaction instructions")
+    instructions = []
+    for _ in range(ix_count):
+        if pos >= len(raw):
+            raise ValueError("truncated instruction program index")
+        prog_idx = raw[pos]
+        pos += 1
+        if prog_idx >= key_count:
+            raise ValueError("instruction program index out of range")
+        acct_count, pos = _read_compact_u16(raw, pos)
+        if acct_count > 64 or pos + acct_count > len(raw):
+            raise ValueError("invalid instruction accounts")
+        acct_indices = raw[pos : pos + acct_count]
+        pos += acct_count
+        if any(idx >= key_count for idx in acct_indices):
+            raise ValueError("instruction account index out of range")
+        data_len, pos = _read_compact_u16(raw, pos)
+        if pos + data_len > len(raw):
+            raise ValueError("truncated instruction data")
+        ix_data = raw[pos : pos + data_len]
+        pos += data_len
+        instructions.append({
+            "program_id": account_keys[prog_idx],
+            "accounts": [account_keys[idx] for idx in acct_indices],
+            "data": ix_data,
+        })
+    has_alt = False
+    if is_versioned:
+        alt_count, pos = _read_compact_u16(raw, pos)
+        has_alt = alt_count > 0
+    if not has_alt and pos != len(raw):
+        raise ValueError("trailing bytes in transaction message")
+    return {
+        "signature": b58encode(first_sig),
+        "first_sig_bytes": first_sig,
+        "message_bytes": message_bytes,
+        "blockhash": b58encode(blockhash_bytes),
+        "num_required_sigs": num_required_sigs,
+        "account_keys": account_keys,
+        "instructions": instructions,
+        "has_alt": has_alt,
+    }
+
+
+def parse_signed_tx(tx_b64):
+    """Extract primary base58 signature and message recentBlockhash from a serialized tx."""
+    parsed = inspect_signed_tx(tx_b64)
+    return parsed["signature"], parsed["blockhash"]
+
+
+def validate_checkout_tx(tx_b64, expected_wallet, intent):
+    """Verify wallet signature and ensure tx only performs the authorized USDC checkout."""
+    parsed = inspect_signed_tx(tx_b64)
+    if parsed["has_alt"]:
+        raise ValueError("address lookup tables not permitted in checkout transaction")
+    keys_list = parsed["account_keys"]
+    if parsed["num_required_sigs"] != 1 or not keys_list or keys_list[0] != expected_wallet:
+        raise ValueError("transaction fee payer and sole signer must match authenticated wallet")
+    try:
+        VerifyKey(b58decode(expected_wallet)).verify(
+            parsed["message_bytes"], parsed["first_sig_bytes"]
+        )
+    except (ValueError, BadSignatureError) as exc:
+        raise ValueError("invalid transaction signature for authenticated wallet") from exc
+
+    treasury = intent["treasury"]
+    mint = intent["usdc_mint"]
+    treasury_ata = find_associated_token_address(treasury, mint)
+    if not treasury_ata:
+        raise ValueError("could not derive treasury token account")
+    expected_memo = f"baserate:{intent['id']}"
+    min_atomic = int(intent["amount_atomic"])
+
+    saw_transfer = False
+    saw_memo = False
+    for ix in parsed["instructions"]:
+        pid = ix["program_id"]
+        accts = ix["accounts"]
+        data = ix["data"]
+        if pid == COMPUTE_BUDGET_PROGRAM_ID:
+            if len(data) > 32:
+                raise ValueError("invalid compute budget instruction")
+            continue
+        if pid == ATOKEN_PROGRAM_ID:
+            if (
+                len(accts) < 6
+                or accts[0] != expected_wallet
+                or accts[1] != treasury_ata
+                or accts[2] != treasury
+                or accts[3] != mint
+                or data not in (b"", b"\x00", b"\x01")
+            ):
+                raise ValueError("associated token account instruction does not match treasury USDC ATA")
+            continue
+        if pid == TOKEN_PROGRAM_ID:
+            if len(data) == 10 and data[0] == 12:
+                if (
+                    len(accts) < 4
+                    or accts[0] == treasury_ata
+                    or accts[1] != mint
+                    or accts[2] != treasury_ata
+                    or accts[3] != expected_wallet
+                    or data[9] != USDC_DECIMALS
+                    or int.from_bytes(data[1:9], "little") < min_atomic
+                ):
+                    raise ValueError("USDC TransferChecked instruction does not match checkout intent")
+                saw_transfer = True
+            elif len(data) == 9 and data[0] == 3:
+                if (
+                    len(accts) < 3
+                    or accts[0] == treasury_ata
+                    or accts[1] != treasury_ata
+                    or accts[2] != expected_wallet
+                    or int.from_bytes(data[1:9], "little") < min_atomic
+                ):
+                    raise ValueError("USDC Transfer instruction does not match checkout intent")
+                saw_transfer = True
+            else:
+                raise ValueError("unsupported SPL Token instruction in checkout transaction")
+            continue
+        if pid in MEMO_PROGRAM_IDS:
+            try:
+                memo_txt = data.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError("checkout memo must be valid UTF-8") from exc
+            if memo_txt != expected_memo:
+                raise ValueError("payment memo does not match checkout intent")
+            saw_memo = True
+            continue
+        raise ValueError("transaction contains instructions outside checkout scope")
+
+    if not saw_transfer or not saw_memo:
+        raise ValueError("transaction missing required USDC transfer or checkout memo")
+    return parsed["signature"], parsed["blockhash"]
 
 
 def _extract_memos(tx_res):
@@ -563,7 +760,7 @@ def _probe_rpc_unlanded_expiry(query_url, tx_sig, blockhash_valid_height,
     final_res = rpc_call(
         query_url,
         "getTransaction",
-        [tx_sig, {"encoding": "jsonParsed", "commitment": "confirmed",
+        [tx_sig, {"encoding": "jsonParsed", "commitment": "finalized",
                   "maxSupportedTransactionVersion": 0}],
         timeout=_bounded_timeout(10, deadline_mono),
     )
@@ -608,13 +805,15 @@ def _probe_rpc_unlanded_expiry(query_url, tx_sig, blockhash_valid_height,
         return False, False, None
     start_slot = int(issued_slot)
     probe_sigs = []
+    prev_block_slot = None
     if scan_store is not None:
         saved = scan_store.get_expiry_scan_progress(tx_sig, query_url, int(issued_slot))
         if saved is not None:
-            saved_through, saved_probes = saved
+            saved_through, saved_probes, saved_last_block = saved
             if int(saved_through) >= int(issued_slot):
                 start_slot = int(saved_through) + 1
                 probe_sigs = list(saved_probes)
+                prev_block_slot = saved_last_block
     for w_start in range(start_slot, int(check_slot) + 1, 32):
         rem = _remaining_budget(deadline_mono)
         if rem is not None and rem <= 0:
@@ -655,13 +854,28 @@ def _probe_rpc_unlanded_expiry(query_url, tx_sig, blockhash_valid_height,
                 timeout=_bounded_timeout(8, deadline_mono),
             )
             parent_slot = nblk.get("parentSlot") if isinstance(nblk, dict) else None
-            if parent_slot is None or int(parent_slot) >= w_start:
+            if not isinstance(parent_slot, int) or isinstance(parent_slot, bool):
+                return False, False, None
+            if prev_block_slot is not None:
+                if int(parent_slot) != int(prev_block_slot):
+                    return False, False, None
+            elif int(parent_slot) >= int(issued_slot):
                 return False, False, None
             if scan_store is not None:
-                scan_store.save_expiry_scan_progress(tx_sig, query_url, int(issued_slot), w_end, probe_sigs)
+                scan_store.save_expiry_scan_progress(
+                    tx_sig, query_url, int(issued_slot), w_end, probe_sigs,
+                    last_block_slot=prev_block_slot,
+                )
             continue
-        window_sig = None
+        if any(not isinstance(b, int) or isinstance(b, bool) for b in blocks):
+            return False, False, None
+        if blocks != sorted(set(blocks)) or blocks[0] < w_start or blocks[-1] > w_end:
+            return False, False, None
+        window_probe_added = False
         for bslot in blocks:
+            rem_blk = _remaining_budget(deadline_mono)
+            if rem_blk is not None and rem_blk <= 0:
+                raise TimeoutError("verification_timed_out")
             sblk = rpc_call(
                 query_url,
                 "getBlock",
@@ -674,16 +888,37 @@ def _probe_rpc_unlanded_expiry(query_url, tx_sig, blockhash_valid_height,
                 timeout=_bounded_timeout(8, deadline_mono),
             )
             sigs = sblk.get("signatures") if isinstance(sblk, dict) else None
-            if not isinstance(sigs, list):
+            parent_slot = sblk.get("parentSlot") if isinstance(sblk, dict) else None
+            if (
+                not isinstance(sigs, list)
+                or not isinstance(parent_slot, int)
+                or isinstance(parent_slot, bool)
+            ):
+                return False, False, None
+            if prev_block_slot is None:
+                if int(parent_slot) >= int(issued_slot):
+                    return False, False, None
+            elif int(parent_slot) != int(prev_block_slot):
                 return False, False, None
             if tx_sig in sigs:
                 return True, False, int(bslot)
-            if window_sig is None and sigs:
-                window_sig = sigs[0]
-        if window_sig is not None:
-            probe_sigs.append(window_sig)
-        if scan_store is not None:
-            scan_store.save_expiry_scan_progress(tx_sig, query_url, int(issued_slot), w_end, probe_sigs)
+            prev_block_slot = int(bslot)
+            if not window_probe_added and sigs:
+                if sigs[0] not in probe_sigs and len(probe_sigs) < 256:
+                    probe_sigs.append(sigs[0])
+                window_probe_added = True
+            if scan_store is not None:
+                scan_store.save_expiry_scan_progress(
+                    tx_sig, query_url, int(issued_slot), int(bslot), probe_sigs,
+                    last_block_slot=prev_block_slot,
+                )
+        if scan_store is not None and int(w_end) > int(prev_block_slot):
+            scan_store.save_expiry_scan_progress(
+                tx_sig, query_url, int(issued_slot), w_end, probe_sigs,
+                last_block_slot=prev_block_slot,
+            )
+    if prev_block_slot is None or int(prev_block_slot) != int(check_slot):
+        return False, False, None
     if probe_sigs:
         probe_st = rpc_call(
             query_url,
@@ -705,22 +940,96 @@ def _probe_rpc_unlanded_expiry(query_url, tx_sig, blockhash_valid_height,
     return True, True, None
 
 
+def _probe_pruned_unverified(hist_url, rpc_url, tx_sig, blockhash_valid_height,
+                             issued_slot, deadline_mono=None):
+    """Confirm whether all configured RPCs pruned past issued_slot after blockhash expiry."""
+    urls = [hist_url, rpc_url] if hist_url and hist_url != rpc_url else [rpc_url]
+    for qurl in urls:
+        first_avail = rpc_call(
+            qurl, "getFirstAvailableBlock", [],
+            timeout=_bounded_timeout(8, deadline_mono),
+        )
+        fin_slot = rpc_call(
+            qurl, "getSlot", [{"commitment": "finalized"}],
+            timeout=_bounded_timeout(8, deadline_mono),
+        )
+        if first_avail is None or int(first_avail) <= int(issued_slot) or fin_slot is None:
+            return "not_pruned", None
+        fin_blk = rpc_call(
+            qurl,
+            "getBlock",
+            [int(fin_slot), {
+                "commitment": "finalized",
+                "transactionDetails": "none",
+                "rewards": False,
+                "maxSupportedTransactionVersion": 0,
+            }],
+            timeout=_bounded_timeout(8, deadline_mono),
+        )
+        fin_height = fin_blk.get("blockHeight") if isinstance(fin_blk, dict) else None
+        if fin_height is None or int(fin_height) <= int(blockhash_valid_height):
+            return "not_expired", None
+        final_res = rpc_call(
+            qurl,
+            "getTransaction",
+            [tx_sig, {"encoding": "jsonParsed", "commitment": "finalized",
+                      "maxSupportedTransactionVersion": 0}],
+            timeout=_bounded_timeout(10, deadline_mono),
+        )
+        if final_res is not None:
+            slot_val = final_res.get("slot") if isinstance(final_res, dict) else None
+            return "found", (qurl, int(slot_val) if slot_val is not None else None, final_res)
+        sig_statuses = rpc_call(
+            qurl,
+            "getSignatureStatuses",
+            [[tx_sig], {"searchTransactionHistory": True}],
+            timeout=_bounded_timeout(10, deadline_mono),
+        )
+        vals = (sig_statuses or {}).get("value") if isinstance(sig_statuses, dict) else None
+        status_slot = (
+            (sig_statuses.get("context") or {}).get("slot")
+            if isinstance(sig_statuses, dict) and isinstance(sig_statuses.get("context"), dict)
+            else None
+        )
+        st0 = vals[0] if isinstance(vals, list) and len(vals) == 1 else None
+        if (
+            isinstance(st0, dict)
+            and st0.get("slot") is not None
+            and status_slot is not None
+            and int(status_slot) >= int(fin_slot)
+        ):
+            return "found", (qurl, int(st0["slot"]), None)
+        if (
+            not isinstance(vals, list)
+            or vals != [None]
+            or status_slot is None
+            or int(status_slot) < int(fin_slot)
+        ):
+            return "inconclusive", None
+    return "pruned_unverified", None
+
+
 def _fetch_landed_from_slot(query_url, tx_sig, landed_slot, treasury, mint, min_atomic,
                             expected_sender=None, expected_memo=None, deadline_mono=None):
     """Fetch a transaction found in finalized block contents and verify USDC credit."""
-    res = rpc_call(
-        query_url,
-        "getTransaction",
-        [tx_sig, {"encoding": "jsonParsed", "commitment": "confirmed",
-                  "maxSupportedTransactionVersion": 0}],
-        timeout=_bounded_timeout(12, deadline_mono),
-    )
-    if isinstance(res, dict) and isinstance(res.get("meta"), dict):
-        return _verify_tx_payload(
-            res, treasury, mint, min_atomic,
-            expected_sender=expected_sender,
-            expected_memo=expected_memo,
+    try:
+        res = rpc_call(
+            query_url,
+            "getTransaction",
+            [tx_sig, {"encoding": "jsonParsed", "commitment": "finalized",
+                      "maxSupportedTransactionVersion": 0}],
+            timeout=_bounded_timeout(12, deadline_mono),
         )
+        if isinstance(res, dict) and isinstance(res.get("meta"), dict):
+            return _verify_tx_payload(
+                res, treasury, mint, min_atomic,
+                expected_sender=expected_sender,
+                expected_memo=expected_memo,
+            )
+    except TimeoutError:
+        raise
+    except Exception:
+        pass
     fblk = rpc_call(
         query_url,
         "getBlock",
@@ -758,22 +1067,21 @@ def verify_usdc_transfer(rpc_url, tx_sig, treasury, mint, min_atomic,
     """Fetch a Mainnet transaction and verify net USDC credit to treasury and order memo."""
     del last_valid_block_height  # Never trust unverified browser-supplied height
     last_err = "transaction not found on Solana Mainnet yet"
-    saw_landed_tx = False
+    tx_seen_on_chain = False
     fallback_slot = None
     for attempt in range(max(1, retries)):
         try:
             res = rpc_call(
                 rpc_url,
                 "getTransaction",
-                [tx_sig, {"encoding": "jsonParsed", "commitment": "confirmed",
+                [tx_sig, {"encoding": "jsonParsed", "commitment": "finalized",
                           "maxSupportedTransactionVersion": 0}],
                 timeout=_bounded_timeout(12, deadline_mono),
             )
             if res is not None:
+                tx_seen_on_chain = True
                 if isinstance(res, dict) and res.get("slot") is not None:
                     fallback_slot = int(res["slot"])
-                if not isinstance(res, dict) or res.get("meta") is not None:
-                    saw_landed_tx = True
                 return _verify_tx_payload(
                     res, treasury, mint, min_atomic,
                     expected_sender=expected_sender,
@@ -799,15 +1107,14 @@ def verify_usdc_transfer(rpc_url, tx_sig, treasury, mint, min_atomic,
             arch_res = rpc_call(
                 hist_url,
                 "getTransaction",
-                [tx_sig, {"encoding": "jsonParsed", "commitment": "confirmed",
+                [tx_sig, {"encoding": "jsonParsed", "commitment": "finalized",
                           "maxSupportedTransactionVersion": 0}],
                 timeout=_bounded_timeout(12, deadline_mono),
             )
             if arch_res is not None:
+                tx_seen_on_chain = True
                 if fallback_slot is None and isinstance(arch_res, dict) and arch_res.get("slot") is not None:
                     fallback_slot = int(arch_res["slot"])
-                if not isinstance(arch_res, dict) or arch_res.get("meta") is not None:
-                    saw_landed_tx = True
                 return _verify_tx_payload(
                     arch_res, treasury, mint, min_atomic,
                     expected_sender=expected_sender,
@@ -820,7 +1127,7 @@ def verify_usdc_transfer(rpc_url, tx_sig, treasury, mint, min_atomic,
     if rem is not None and rem <= 0:
         return False, "verification_timed_out", None
 
-    if not saw_landed_tx and fallback_slot is not None:
+    if fallback_slot is not None:
         for slot_url in ([hist_url, rpc_url] if hist_url and hist_url != rpc_url else [rpc_url]):
             try:
                 return _fetch_landed_from_slot(
@@ -828,15 +1135,21 @@ def verify_usdc_transfer(rpc_url, tx_sig, treasury, mint, min_atomic,
                     expected_sender=expected_sender, expected_memo=expected_memo,
                     deadline_mono=deadline_mono,
                 )
-            except TimeoutError:
-                return False, "verification_timed_out", None
-            except Exception as exc:
+            except TimeoutError as exc:
+                rem = _remaining_budget(deadline_mono)
+                if rem is not None and rem <= 0:
+                    return False, "verification_timed_out", None
                 last_err = str(exc)
+            except Exception as exc:
+                if last_err == "transaction not found on Solana Mainnet yet":
+                    last_err = str(exc)
 
-    if not saw_landed_tx and tx_blockhash and blockhash_valid_height is not None and issued_slot is not None:
+    if not tx_seen_on_chain and tx_blockhash and blockhash_valid_height is not None and issued_slot is not None:
+        arch_pruned = not (hist_url and hist_url != rpc_url)
+        prim_pruned = False
         if hist_url and hist_url != rpc_url:
             try:
-                _, arch_expired, arch_landed = _probe_rpc_unlanded_expiry(
+                arch_complete, arch_expired, arch_landed = _probe_rpc_unlanded_expiry(
                     hist_url, tx_sig, blockhash_valid_height, issued_slot,
                     deadline_mono=deadline_mono, scan_store=scan_store,
                 )
@@ -848,15 +1161,21 @@ def verify_usdc_transfer(rpc_url, tx_sig, treasury, mint, min_atomic,
                     )
                 if arch_expired:
                     return False, "transaction_expired_unlanded", None
-            except TimeoutError:
-                return False, "verification_timed_out", None
-            except Exception as exc:
+                if not arch_complete:
+                    arch_pruned = True
+            except TimeoutError as exc:
+                rem = _remaining_budget(deadline_mono)
+                if rem is not None and rem <= 0:
+                    return False, "verification_timed_out", None
                 last_err = str(exc)
+            except Exception as exc:
+                if last_err == "transaction not found on Solana Mainnet yet":
+                    last_err = str(exc)
             rem = _remaining_budget(deadline_mono)
             if rem is not None and rem <= 0:
                 return False, "verification_timed_out", None
         try:
-            _, expired, landed_slot = _probe_rpc_unlanded_expiry(
+            prim_complete, expired, landed_slot = _probe_rpc_unlanded_expiry(
                 rpc_url, tx_sig, blockhash_valid_height, issued_slot,
                 deadline_mono=deadline_mono, scan_store=scan_store,
             )
@@ -868,10 +1187,43 @@ def verify_usdc_transfer(rpc_url, tx_sig, treasury, mint, min_atomic,
                 )
             if expired:
                 return False, "transaction_expired_unlanded", None
+            if not prim_complete:
+                prim_pruned = True
         except TimeoutError:
             return False, "verification_timed_out", None
         except Exception as exc:
             last_err = str(exc)
+        if arch_pruned and prim_pruned:
+            try:
+                pst, pinfo = _probe_pruned_unverified(
+                    hist_url, rpc_url, tx_sig, blockhash_valid_height, issued_slot,
+                    deadline_mono=deadline_mono,
+                )
+                if pst == "found" and pinfo is not None:
+                    qurl, slot_val, final_res = pinfo
+                    if final_res is not None and isinstance(final_res.get("meta"), dict):
+                        try:
+                            return _verify_tx_payload(
+                                final_res, treasury, mint, min_atomic,
+                                expected_sender=expected_sender, expected_memo=expected_memo,
+                            )
+                        except TimeoutError:
+                            raise
+                        except Exception:
+                            pass
+                    if slot_val is not None:
+                        return _fetch_landed_from_slot(
+                            qurl, tx_sig, slot_val, treasury, mint, min_atomic,
+                            expected_sender=expected_sender, expected_memo=expected_memo,
+                            deadline_mono=deadline_mono,
+                        )
+                if pst == "pruned_unverified":
+                    return False, "history_pruned_unverified", None
+            except TimeoutError:
+                return False, "verification_timed_out", None
+            except Exception as exc:
+                if last_err == "transaction not found on Solana Mainnet yet":
+                    last_err = str(exc)
     return False, last_err, None
 
 
@@ -982,6 +1334,8 @@ class KeyStore:
                         issued_slot INTEGER,
                         failed_sig TEXT,
                         expired_sig TEXT,
+                        abandoned_sig TEXT,
+                        client_op_id TEXT,
                         tx_signature TEXT UNIQUE,
                         key_id TEXT,
                         created_at TEXT NOT NULL,
@@ -996,6 +1350,8 @@ class KeyStore:
                     ("issued_slot", "ALTER TABLE billing_intents ADD COLUMN issued_slot INTEGER"),
                     ("failed_sig", "ALTER TABLE billing_intents ADD COLUMN failed_sig TEXT"),
                     ("expired_sig", "ALTER TABLE billing_intents ADD COLUMN expired_sig TEXT"),
+                    ("abandoned_sig", "ALTER TABLE billing_intents ADD COLUMN abandoned_sig TEXT"),
+                    ("client_op_id", "ALTER TABLE billing_intents ADD COLUMN client_op_id TEXT"),
                 ):
                     if name not in bcols:
                         conn.execute(ddl)
@@ -1013,11 +1369,15 @@ class KeyStore:
                         rpc_url TEXT NOT NULL,
                         issued_slot INTEGER NOT NULL,
                         verified_through INTEGER NOT NULL,
+                        last_block_slot INTEGER,
                         probe_sigs_json TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
                         PRIMARY KEY (tx_sig, rpc_url, issued_slot)
                     )
                 """)
+                ecols = {r["name"] for r in conn.execute("PRAGMA table_info(expiry_scan_progress)").fetchall()}
+                if "last_block_slot" not in ecols:
+                    conn.execute("ALTER TABLE expiry_scan_progress ADD COLUMN last_block_slot INTEGER")
                 lcols = {r["name"] for r in conn.execute("PRAGMA table_info(blockhash_leases)").fetchall()}
                 if "issued_slot" not in lcols:
                     conn.execute("ALTER TABLE blockhash_leases ADD COLUMN issued_slot INTEGER")
@@ -1158,6 +1518,18 @@ class KeyStore:
                 if row is None or time.time() > float(row["expires_at"]):
                     return None
                 return row["wallet"]
+
+    def revoke_session(self, token):
+        if not token or not isinstance(token, str):
+            return False
+        th = hash_secret(token.strip())
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    "DELETE FROM wallet_sessions WHERE token_hash = ?",
+                    (th,),
+                )
+                return cur.rowcount > 0
 
     def _rotate_key_conn(self, conn, wallet, key_id):
         row = conn.execute(
@@ -1366,11 +1738,23 @@ class KeyStore:
                 return "ok", self._record_dict(conn, row, day)
 
     # -- Solana Mainnet USDC billing --------------------------------------
-    def create_billing_intent(self, wallet, tier, label="Pro Bot Key"):
+    def get_billing_intent(self, wallet, intent_id):
+        if not wallet or not intent_id:
+            return None
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM billing_intents WHERE id = ? AND wallet = ?",
+                    (intent_id, wallet),
+                ).fetchone()
+                return dict(row) if row is not None else None
+
+    def create_billing_intent(self, wallet, tier, label="Pro Bot Key", client_op_id=None):
         if tier not in ("pro", "enterprise"):
             return None, "bad_tier"
         meta = TIERS[tier]
         clean = " ".join(str(label or "").split())[:MAX_LABEL_LEN] or meta["name"]
+        op_id = str(client_op_id or "").strip()[:80] or None
         intent_id = "ord_" + secrets.token_hex(6)
         now_ts = time.time()
         now_iso = _utc_iso(now_ts)
@@ -1403,6 +1787,23 @@ class KeyStore:
                                 "saved_at": active["created_at"],
                             }
                         }, "pending_payment_exists"
+                    active_op = active["client_op_id"] if "client_op_id" in active.keys() else None
+                    if op_id and active_op and active_op == op_id and active["tier"] == tier:
+                        return {
+                            "intent_id": active["id"],
+                            "wallet": active["wallet"],
+                            "tier": active["tier"],
+                            "tier_name": meta["name"],
+                            "price_usdc": meta["price_usdc"],
+                            "amount_atomic": int(active["amount_atomic"]),
+                            "usdc_mint": active["usdc_mint"],
+                            "decimals": USDC_DECIMALS,
+                            "treasury": active["treasury"],
+                            "memo": f"baserate:{active['id']}",
+                            "daily_limit": meta["daily_limit"],
+                            "rpm_limit": meta["rpm_limit"],
+                            "recovered_reservation": True,
+                        }, None
                     return {
                         "active_intent": {
                             "intent_id": active["id"],
@@ -1413,9 +1814,10 @@ class KeyStore:
                     }, "checkout_in_progress"
                 conn.execute(
                     "INSERT INTO billing_intents (id, wallet, tier, label, amount_atomic, "
-                    "usdc_mint, treasury, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                    "usdc_mint, treasury, status, client_op_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
                     (intent_id, wallet, tier, clean, meta["amount_atomic"],
-                     USDC_MINT_MAINNET, self.treasury, now_iso),
+                     USDC_MINT_MAINNET, self.treasury, op_id, now_iso),
                 )
                 conn.commit()
             except Exception:
@@ -1454,6 +1856,56 @@ class KeyStore:
                 )
                 conn.commit()
                 return res.rowcount > 0
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+    def abandon_pruned_intent(self, wallet, intent_id, tx_signature):
+        """Release a bound intent only after proving all RPCs pruned past issued_slot post-expiry."""
+        sig = (tx_signature or "").strip()
+        if not wallet or not intent_id or not sig:
+            return False, "bad_request"
+        with self._lock:
+            with self._connect() as conn:
+                intent = conn.execute(
+                    "SELECT * FROM billing_intents WHERE id = ? AND wallet = ?",
+                    (intent_id, wallet),
+                ).fetchone()
+        if intent is None or intent["status"] != "pending" or (intent["pending_sig"] or "") != sig:
+            return False, "cannot_abandon"
+        bound_height = intent["last_valid_block_height"]
+        bound_slot = intent["issued_slot"] if "issued_slot" in intent.keys() else None
+        if bound_height is None or bound_slot is None:
+            return False, "abandon_not_eligible"
+        try:
+            pst, _ = _probe_pruned_unverified(
+                self.archive_rpc_url, self.rpc_url, sig,
+                int(bound_height), int(bound_slot),
+            )
+        except TimeoutError:
+            return False, "verification_timed_out"
+        except Exception as exc:
+            return False, str(exc) or "abandon_check_failed"
+        if pst == "found":
+            return False, "transaction_found_confirm_instead"
+        if pst != "pruned_unverified":
+            return False, "abandon_not_eligible"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                res = conn.execute(
+                    "UPDATE billing_intents SET status = 'abandoned', abandoned_sig = ?, "
+                    "pending_sig = NULL "
+                    "WHERE id = ? AND wallet = ? AND status = 'pending' AND pending_sig = ?",
+                    (sig, intent_id, wallet, sig),
+                )
+                conn.commit()
+                if res.rowcount != 1:
+                    return False, "cannot_abandon"
+                return True, None
             except Exception:
                 conn.rollback()
                 raise
@@ -1597,7 +2049,7 @@ class KeyStore:
         with self._lock:
             with self._connect() as conn:
                 row = conn.execute(
-                    "SELECT verified_through, probe_sigs_json FROM expiry_scan_progress "
+                    "SELECT verified_through, last_block_slot, probe_sigs_json FROM expiry_scan_progress "
                     "WHERE tx_sig = ? AND rpc_url = ? AND issued_slot = ?",
                     (tx_sig, rpc_id, int(issued_slot)),
                 ).fetchone()
@@ -1607,21 +2059,28 @@ class KeyStore:
             probes = json.loads(row["probe_sigs_json"] or "[]")
         except Exception:
             probes = []
-        return int(row["verified_through"]), [str(p) for p in probes if p]
+        lbs = row["last_block_slot"] if "last_block_slot" in row.keys() else None
+        return (
+            int(row["verified_through"]),
+            [str(p) for p in probes if p],
+            int(lbs) if lbs is not None else None,
+        )
 
-    def save_expiry_scan_progress(self, tx_sig, rpc_url, issued_slot, verified_through, probe_sigs):
+    def save_expiry_scan_progress(self, tx_sig, rpc_url, issued_slot, verified_through,
+                                  probe_sigs, last_block_slot=None):
         rpc_id = self._rpc_checkpoint_id(rpc_url)
         with self._lock:
             with self._connect() as conn:
                 conn.execute(
                     "INSERT OR REPLACE INTO expiry_scan_progress "
-                    "(tx_sig, rpc_url, issued_slot, verified_through, probe_sigs_json, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    "(tx_sig, rpc_url, issued_slot, verified_through, last_block_slot, probe_sigs_json, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         tx_sig,
                         rpc_id,
                         int(issued_slot),
                         int(verified_through),
+                        int(last_block_slot) if last_block_slot is not None else None,
                         json.dumps(list(probe_sigs)),
                         _utc_iso(),
                     ),
@@ -1684,20 +2143,27 @@ class KeyStore:
                     if exp_sig and exp_sig == sig:
                         return None, "transaction_expired_unlanded"
                     return None, "checkout_expired_or_cancelled"
+                if (intent["failed_sig"] or "") == sig:
+                    return None, "signature_failed_on_chain"
+                abandoned_sig = intent["abandoned_sig"] if "abandoned_sig" in intent.keys() else None
+                if intent["status"] == "abandoned":
+                    if (abandoned_sig or "") != sig:
+                        return None, "checkout_expired_or_cancelled"
+                elif intent["status"] != "pending":
+                    return None, "checkout_expired_or_cancelled"
                 replay = conn.execute(
                     "SELECT id FROM billing_intents WHERE tx_signature = ?", (sig,)
                 ).fetchone()
                 if replay is not None:
                     return None, "signature_already_used"
-                if (intent["failed_sig"] or "") == sig:
-                    return None, "signature_failed_on_chain"
                 if intent["pending_sig"] and intent["pending_sig"] != sig:
                     return None, "pending_signature_exists"
 
         bound_bh = None
         bound_height = None
         bound_slot = None
-        if (intent["pending_sig"] or "") == sig and intent["tx_blockhash"]:
+        bound_sig = intent["pending_sig"] or (intent["abandoned_sig"] if "abandoned_sig" in intent.keys() else None)
+        if (bound_sig or "") == sig and intent["tx_blockhash"]:
             bound_bh = intent["tx_blockhash"]
             bound_height = intent["last_valid_block_height"]
             bound_slot = intent["issued_slot"] if "issued_slot" in intent.keys() else None
@@ -1726,19 +2192,20 @@ class KeyStore:
                                 "UPDATE billing_intents SET status = 'expired', expired_sig = ?, "
                                 "pending_sig = NULL, tx_blockhash = NULL, "
                                 "last_valid_block_height = NULL, issued_slot = NULL "
-                                "WHERE id = ? AND wallet = ? AND status = 'pending' AND pending_sig = ?",
-                                (sig, intent_id, wallet, sig),
+                                "WHERE id = ? AND wallet = ? "
+                                "AND ((status = 'pending' AND pending_sig = ?) OR (status = 'abandoned' AND abandoned_sig = ?))",
+                                (sig, intent_id, wallet, sig, sig),
                             )
                         else:
                             conn.execute(
                                 "UPDATE billing_intents SET failed_sig = ?, "
-                                "status = CASE WHEN pending_sig = ? THEN 'failed' ELSE status END, "
+                                "status = CASE WHEN pending_sig = ? OR abandoned_sig = ? THEN 'failed' ELSE status END, "
                                 "pending_sig = CASE WHEN pending_sig = ? THEN NULL ELSE pending_sig END, "
-                                "tx_blockhash = CASE WHEN pending_sig = ? THEN NULL ELSE tx_blockhash END, "
-                                "last_valid_block_height = CASE WHEN pending_sig = ? THEN NULL ELSE last_valid_block_height END, "
-                                "issued_slot = CASE WHEN pending_sig = ? THEN NULL ELSE issued_slot END "
-                                "WHERE id = ? AND wallet = ? AND status = 'pending'",
-                                (sig, sig, sig, sig, sig, sig, intent_id, wallet),
+                                "tx_blockhash = CASE WHEN pending_sig = ? OR abandoned_sig = ? THEN NULL ELSE tx_blockhash END, "
+                                "last_valid_block_height = CASE WHEN pending_sig = ? OR abandoned_sig = ? THEN NULL ELSE last_valid_block_height END, "
+                                "issued_slot = CASE WHEN pending_sig = ? OR abandoned_sig = ? THEN NULL ELSE issued_slot END "
+                                "WHERE id = ? AND wallet = ? AND status IN ('pending', 'abandoned')",
+                                (sig, sig, sig, sig, sig, sig, sig, sig, sig, sig, intent_id, wallet),
                             )
             return None, err or "verification_failed"
 
@@ -1773,9 +2240,11 @@ class KeyStore:
                 claim = conn.execute(
                     "UPDATE billing_intents SET status = 'confirmed', "
                     "tx_signature = ?, key_id = ?, confirmed_at = ? "
-                    "WHERE id = ? AND wallet = ? AND status = 'pending' "
-                    "AND (pending_sig IS NULL OR pending_sig = ?)",
-                    (sig, key_id, now_iso, intent_id, wallet, sig),
+                    "WHERE id = ? AND wallet = ? AND ("
+                    "(status = 'pending' AND (pending_sig IS NULL OR pending_sig = ?)) "
+                    "OR (status = 'abandoned' AND abandoned_sig = ? AND tx_signature IS NULL)"
+                    ")",
+                    (sig, key_id, now_iso, intent_id, wallet, sig, sig),
                 )
                 if claim.rowcount != 1:
                     conn.rollback()

@@ -45,7 +45,18 @@
     activeAuthOp: 0,
     payMsgTarget: '#pay-msg',
     keysListEpoch: 0,
+    pendingCreateOp: null,
+    unreleasedIntentId: '',
+    unreleasedAt: 0,
+    prunedPending: null,
   };
+
+  function genOpId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  }
 
   function b58encode(bytes) {
     if (!bytes || !bytes.length) return '';
@@ -86,7 +97,6 @@
     if (window.solflare && window.solflare.isSolflare) return window.solflare;
     if (window.solflare) return window.solflare;
     if (window.solana && window.solana.isSolflare) return window.solana;
-    if (window.solana) return window.solana;
     return null;
   }
 
@@ -166,7 +176,8 @@
     }
   }
 
-  function saveSession(token, wallet) {
+  function saveSession(token, wallet, opts) {
+    const o = opts || {};
     const prevWallet = state.wallet;
     state.sessionEpoch += 1;
     state.token = token || '';
@@ -181,6 +192,10 @@
       state.pendingCheckoutDone = false;
       state.payMsgTarget = '#pay-msg';
       state.activeCheckoutOp = 0;
+      state.pendingCreateOp = null;
+      state.unreleasedIntentId = '';
+      state.unreleasedAt = 0;
+      state.prunedPending = null;
       setCheckoutBusy(false);
       state.keysListEpoch += 1;
       const sb = $('#secret-banner');
@@ -199,13 +214,15 @@
       setMsg('#checkout-msg', '');
       setMsg('#free-msg', '');
     }
-    try {
-      if (state.token && state.wallet) {
-        localStorage.setItem(SESSION_KEY, JSON.stringify({ token: state.token, wallet: state.wallet }));
-      } else {
-        localStorage.removeItem(SESSION_KEY);
-      }
-    } catch (_) {}
+    if (!o.skipStorage) {
+      try {
+        if (state.token && state.wallet) {
+          localStorage.setItem(SESSION_KEY, JSON.stringify({ token: state.token, wallet: state.wallet }));
+        } else {
+          localStorage.removeItem(SESSION_KEY);
+        }
+      } catch (_) {}
+    }
   }
 
   function isActiveSession(epoch, wallet) {
@@ -293,11 +310,25 @@
     } catch (_) {}
   }
 
+  function syncCheckoutButtons() {
+    const holdBuy = Boolean(state.unreleasedIntentId);
+    document.querySelectorAll('.btn-buy-usdc').forEach((b) => {
+      if (b) b.disabled = state.checkoutInFlight || holdBuy;
+    });
+    const nowBtn = $('#btn-checkout-now');
+    if (nowBtn) {
+      const isBuyMode = (nowBtn.dataset.mode || '') === 'buy';
+      nowBtn.disabled = state.checkoutInFlight || (isBuyMode && holdBuy);
+    }
+    const trialBtn = $('#btn-pro-trial');
+    if (trialBtn) trialBtn.disabled = state.checkoutInFlight;
+    const relBtn = $('#btn-release-pruned');
+    if (relBtn) relBtn.disabled = state.checkoutInFlight;
+  }
+
   function setCheckoutBusy(busy) {
     state.checkoutInFlight = Boolean(busy);
-    document.querySelectorAll('.btn-buy-usdc, #btn-checkout-now, #btn-pro-trial').forEach((b) => {
-      if (b) b.disabled = state.checkoutInFlight;
-    });
+    syncCheckoutButtons();
   }
 
   function beginCheckoutBusy() {
@@ -354,6 +385,16 @@
     if (bar) {
       const pending = readPendingPayment(state.wallet);
       const nowBtn = $('#btn-checkout-now');
+      const relBtn = $('#btn-release-pruned');
+      if (relBtn) {
+        const showRel = Boolean(
+          pending
+          && state.prunedPending
+          && state.prunedPending.intent_id === pending.intent_id
+          && state.prunedPending.tx_signature === pending.tx_signature
+        );
+        relBtn.hidden = !showRel;
+      }
       if (pending) {
         const pmeta = PLAN_META[pending.tier] || { name: pending.tier, price: '' };
         $('#checkout-summary').textContent =
@@ -387,6 +428,7 @@
         }
         bar.hidden = true;
       }
+      syncCheckoutButtons();
     }
   }
 
@@ -877,6 +919,32 @@
       || msg.includes('payment memo does not match this billing intent');
   }
 
+  async function cancelReservationBounded(intentId, token, extraBody) {
+    if (!intentId || !token) return { status: 0, released: false };
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => {
+      try { ctl.abort(); } catch (_) {}
+    }, 8000) : null;
+    try {
+      const r = await fetch('/api/billing/cancel', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-Session-Token': token,
+        },
+        body: JSON.stringify(Object.assign({ intent_id: intentId }, extraBody || {})),
+        signal: ctl ? ctl.signal : undefined,
+      });
+      const data = await r.json().catch(() => null);
+      return { status: r.status, released: Boolean(r.ok && data && data.ok && data.released), data };
+    } catch (_) {
+      return { status: 0, released: false, data: null };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   async function confirmBillingWithRecovery(intentId, txSig, myEpoch, myWallet, opts) {
     const o = opts || {};
     setPayMsg('4/4 Verifying USDC settlement on Solana Mainnet…', false);
@@ -892,6 +960,9 @@
     if (!isActiveSession(myEpoch, myWallet)) return false;
     if (cst === 200 && cdata && cdata.ok && cdata.api_key) {
       state.confirmEpoch += 1;
+      if (state.prunedPending && state.prunedPending.intent_id === intentId) {
+        state.prunedPending = null;
+      }
       clearPendingPayment(myWallet, intentId);
       state.rawKeys[cdata.record.id] = cdata.api_key;
       showSecretBanner(cdata.api_key);
@@ -914,18 +985,32 @@
       return true;
     }
     const detail = (cdata && cdata.detail) || '';
+    const lowDetail = String(detail).toLowerCase();
     if (cst >= 400 && cst < 500 && isDefinitivePaymentError(detail)) {
       state.confirmEpoch += 1;
+      if (state.prunedPending && state.prunedPending.intent_id === intentId) {
+        state.prunedPending = null;
+      }
       clearPendingPayment(myWallet, intentId);
       applyRequestedPlan();
-      if (String(detail).toLowerCase().includes('transaction_expired_unlanded')) {
+      if (lowDetail.includes('transaction_expired_unlanded')) {
         throw new Error('Transaction blockhash expired before landing (no USDC transferred). Click Buy again to submit a fresh transaction.');
       }
-      if (String(detail).toLowerCase().includes('already_confirmed')) {
+      if (lowDetail.includes('signature_failed_on_chain') || lowDetail.includes('on-chain transaction failed:')) {
+        throw new Error('Transaction landed on Solana Mainnet but failed on-chain (network fees may apply; no USDC moved). Click Buy again to start a new order.');
+      }
+      if (lowDetail.includes('already_confirmed')) {
         await loadKeys();
         throw new Error('This payment was already confirmed. Click Rotate Secret on your activated key below to generate a fresh API secret.');
       }
       throw new Error(detail || `Payment rejected (tx ${txSig})`);
+    }
+    if (lowDetail.includes('history_pruned_unverified')) {
+      state.prunedPending = { intent_id: intentId, tx_signature: txSig };
+      applyRequestedPlan();
+      throw new Error(
+        `Configured Solana RPCs pruned history before confirmation (${shortAddr(txSig)}). Check Solscan/Solflare first; if no USDC left your wallet, click Release Unverified Order above.`,
+      );
     }
     applyRequestedPlan();
     throw new Error(
@@ -966,8 +1051,10 @@
           } else if (
             sst === 400
             && sdata
-            && (sdata.error === 'checkout_expired_or_cancelled' || sdata.error === 'unknown_blockhash')
+            && sdata.error === 'unknown_blockhash'
+            && !pendingRec.relayed
           ) {
+            state.confirmEpoch += 1;
             clearPendingPayment(myWallet, pendingRec.intent_id);
             applyRequestedPlan();
             throw new Error('Checkout reservation expired before broadcast. Click Buy again to start a new order.');
@@ -977,7 +1064,8 @@
             throw sendErr;
           }
           // Relay acknowledgment is separate from settlement: check on-chain confirmation
-          // with the original signature while preserving tx_base64 until resolved.
+          // with the original signature (and let server distinguish failed vs unlanded) while
+          // preserving tx_base64 until resolved.
           if (!isActiveSession(myEpoch, myWallet)) return;
         }
       }
@@ -1017,6 +1105,14 @@
       return;
     }
 
+    if (state.unreleasedIntentId) {
+      setPayMsg(
+        'Reservation release could not be confirmed yet — click Refresh to release or wait up to 3 minutes before retrying.',
+        true,
+      );
+      return;
+    }
+
     const provider = getSolflareProvider();
     if (!provider) {
       setPayMsg('Solflare extension not detected in this browser.', true);
@@ -1033,6 +1129,11 @@
     let reservedIntentId = '';
     const capturedToken = state.token;
     let signedOrBroadcast = false;
+    let cleanupAttempted = false;
+    const opId = (state.pendingCreateOp && state.pendingCreateOp.tier === tier)
+      ? state.pendingCreateOp.opId
+      : genOpId();
+    state.pendingCreateOp = { tier, opId };
     try {
       if (!provider.publicKey || provider.publicKey.toString() !== myWallet) {
         await provider.connect();
@@ -1046,10 +1147,12 @@
       const label = ($('#paid-label').value || '').trim();
       const [ist, intent] = await api('/api/billing/intent', {
         method: 'POST',
-        body: { tier, label },
+        body: { tier, label, client_op_id: opId },
       });
-      if (ist === 201 && intent && intent.ok && intent.intent_id) {
+      if ((ist === 201 || ist === 200) && intent && intent.ok && intent.intent_id) {
         reservedIntentId = intent.intent_id;
+      } else if (ist >= 400 && ist < 500) {
+        state.pendingCreateOp = null;
       }
       if (!isActiveSession(myEpoch, myWallet)) return;
       if (ist === 409 && intent) {
@@ -1059,7 +1162,7 @@
         }
         throw new Error(intent.detail || 'Another tab already holds an active checkout for this wallet.');
       }
-      if (ist !== 201 || !intent || !intent.ok) {
+      if ((ist !== 201 && ist !== 200) || !intent || !intent.ok) {
         throw new Error((intent && intent.detail) || 'Failed to create billing intent');
       }
 
@@ -1105,6 +1208,7 @@
         throw new Error('Browser storage unavailable to record your recovery receipt before broadcast. Enable storage and try again.');
       }
       signedOrBroadcast = true;
+      state.pendingCreateOp = null;
       applyRequestedPlan();
 
       setPayMsg('3/4 Broadcasting transaction to Solana Mainnet…', false);
@@ -1132,31 +1236,39 @@
         rotate: false,
       });
     } catch (err) {
+      let releaseWarn = '';
       if (reservedIntentId && !signedOrBroadcast && capturedToken) {
-        fetch('/api/billing/cancel', {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${capturedToken}`,
-          },
-          body: JSON.stringify({ intent_id: reservedIntentId }),
-        }).catch(() => {});
+        cleanupAttempted = true;
+        const cancelRes = await cancelReservationBounded(reservedIntentId, capturedToken);
+        if (isActiveSession(myEpoch, myWallet)) {
+          state.pendingCreateOp = null;
+          if (cancelRes.released) {
+            state.unreleasedIntentId = '';
+            state.unreleasedAt = 0;
+          } else {
+            state.unreleasedIntentId = reservedIntentId;
+            state.unreleasedAt = Date.now();
+            syncCheckoutButtons();
+            releaseWarn = ' (Reservation release could not be confirmed yet — wait up to 3 minutes or click Refresh before retrying.)';
+          }
+        }
       }
       if (isActiveSession(myEpoch, myWallet)) {
-        setPayMsg(err.message || 'USDC checkout failed or cancelled.', true);
+        setPayMsg((err.message || 'USDC checkout failed or cancelled.') + releaseWarn, true);
       }
     } finally {
-      if (reservedIntentId && !signedOrBroadcast && capturedToken && !isActiveSession(myEpoch, myWallet)) {
-        fetch('/api/billing/cancel', {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${capturedToken}`,
-          },
-          body: JSON.stringify({ intent_id: reservedIntentId }),
-        }).catch(() => {});
+      if (reservedIntentId && !signedOrBroadcast && capturedToken && !cleanupAttempted) {
+        const cancelRes = await cancelReservationBounded(reservedIntentId, capturedToken);
+        if (isActiveSession(myEpoch, myWallet)) {
+          state.pendingCreateOp = null;
+          if (cancelRes.released) {
+            state.unreleasedIntentId = '';
+            state.unreleasedAt = 0;
+          } else {
+            state.unreleasedIntentId = reservedIntentId;
+            state.unreleasedAt = Date.now();
+          }
+        }
       }
       endCheckoutBusy(checkoutOp);
     }
@@ -1169,13 +1281,39 @@
   });
 
   $('#btn-disconnect').addEventListener('click', async () => {
+    const oldToken = state.token;
     state.authOpSeq += 1;
     state.activeAuthOp = 0;
     setAuthBtnsDisabled(false);
     saveSession('', '');
     showAuth();
+    if (oldToken) {
+      fetch('/api/auth/session', {
+        method: 'DELETE',
+        keepalive: true,
+        headers: {
+          Accept: 'application/json',
+          'X-Session-Token': oldToken,
+        },
+      }).catch(() => {});
+    }
     const provider = getSolflareProvider();
     try { if (provider && provider.disconnect) await provider.disconnect(); } catch (_) {}
+  });
+
+  window.addEventListener('storage', (ev) => {
+    if (ev.key !== SESSION_KEY && ev.key !== null) return;
+    let parsed = null;
+    try { parsed = JSON.parse(ev.newValue || 'null'); } catch (_) {}
+    const nextToken = (parsed && parsed.token) || '';
+    const nextWallet = (parsed && parsed.wallet) || '';
+    if (state.token && (!nextToken || nextToken !== state.token || nextWallet !== state.wallet)) {
+      state.authOpSeq += 1;
+      state.activeAuthOp = 0;
+      setAuthBtnsDisabled(false);
+      saveSession('', '', { skipStorage: true });
+      showAuth('Signed out in another browser tab.');
+    }
   });
 
   $('#btn-refresh-all').addEventListener('click', async () => {
@@ -1184,6 +1322,19 @@
     const b = $('#btn-refresh-all');
     b.disabled = true;
     try {
+      if (state.unreleasedIntentId && state.token) {
+        const cancelRes = await cancelReservationBounded(state.unreleasedIntentId, state.token);
+        if (!isActiveSession(myEpoch, myWallet)) return;
+        const staleExpired = cancelRes.status === 200
+          && (Date.now() - state.unreleasedAt) >= 180000
+          && !readPendingPayment(myWallet);
+        if (cancelRes.released || staleExpired) {
+          state.unreleasedIntentId = '';
+          state.unreleasedAt = 0;
+          syncCheckoutButtons();
+          setPayMsg('Previous checkout reservation released.', false);
+        }
+      }
       await Promise.all([loadContext(), loadKeys()]);
     } catch (_) {
       if (isActiveSession(myEpoch, myWallet)) {
@@ -1277,6 +1428,49 @@
         await claimProTrial();
       } else if (requestedTier === 'pro' || requestedTier === 'enterprise') {
         await buyWithSolflare(requestedTier);
+      }
+    });
+  }
+
+  const releasePrunedBtn = $('#btn-release-pruned');
+  if (releasePrunedBtn) {
+    releasePrunedBtn.addEventListener('click', async () => {
+      const pp = state.prunedPending;
+      if (!pp || state.checkoutInFlight || !state.token) return;
+      if (
+        typeof window.confirm === 'function'
+        && !window.confirm(
+          `Confirm that you checked Solscan/Solflare for tx ${pp.tx_signature} and verified no USDC left your wallet? ` +
+          'This releases your blocked checkout reservation without sending another transfer.',
+        )
+      ) {
+        return;
+      }
+      const myEpoch = state.sessionEpoch;
+      const myWallet = state.wallet;
+      const op = beginCheckoutBusy();
+      setPayMsgTarget('#checkout-msg');
+      try {
+        setPayMsg('Verifying RPC history pruning before releasing order…', false);
+        const res = await cancelReservationBounded(pp.intent_id, state.token, {
+          abandon_pruned: true,
+          tx_signature: pp.tx_signature,
+        });
+        if (!isActiveSession(myEpoch, myWallet)) return;
+        if (res.released) {
+          state.confirmEpoch += 1;
+          state.prunedPending = null;
+          clearPendingPayment(myWallet, pp.intent_id);
+          applyRequestedPlan();
+          setPayMsg('Unverified order released cleanly. Click Pay/Buy when ready to start a fresh checkout.', false);
+          invalidateKeysReads();
+          await Promise.all([loadContext(), loadKeys()]).catch(() => {});
+        } else {
+          const msg = (res.data && (res.data.detail || res.data.error)) || 'Could not release order yet.';
+          setPayMsg(`Could not release order: ${msg}`, true);
+        }
+      } finally {
+        endCheckoutBusy(op);
       }
     });
   }
@@ -1407,9 +1601,13 @@
         const ms = Math.round(performance.now() - t0);
         const rem = r.headers.get('X-RateLimit-Remaining');
         const body = await r.json().catch(() => null);
-        await loadKeys();
+        try {
+          await loadKeys();
+        } catch (_) {}
         if (!isActiveSession(myEpoch, myWallet) || state.rawKeys[id] !== raw) return;
-        const refreshedOut = document.querySelector(`[data-key-id="${CSS.escape(id)}"] .kr-test-out`);
+        const refreshedOut = document.querySelector(`[data-key-id="${CSS.escape(id)}"] .kr-test-out`) || out;
+        const refreshedBtn = document.querySelector(`.btn-test-key[data-id="${CSS.escape(id)}"]`) || testBtn;
+        if (refreshedBtn) refreshedBtn.disabled = false;
         if (refreshedOut) {
           refreshedOut.hidden = false;
           if (r.ok) {

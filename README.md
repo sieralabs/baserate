@@ -13,7 +13,7 @@
 <p>
   <a href="https://www.coingecko.com/en/api"><img src="https://img.shields.io/badge/Data-CoinGecko_Pro_API-8DC63F?style=flat-square&logo=coingecko&logoColor=white" alt="CoinGecko Pro API" /></a>
   <a href="https://solana.com"><img src="https://img.shields.io/badge/Solana-Mainnet_USDC_%2B_Devnet_Memo-9945FF?style=flat-square&logo=solana&logoColor=white" alt="Solana" /></a>
-  <a href="#verify--tests"><img src="https://img.shields.io/badge/Core_Tests-262%2F262_Passing-10b981?style=flat-square" alt="Tests Passing" /></a>
+  <a href="#verify--tests"><img src="https://img.shields.io/badge/Core_Tests-234%2F234_Passing-10b981?style=flat-square" alt="Tests Passing" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12_(Stdlib_%2B_PyNaCl)-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License: MIT" /></a>
 </p>
@@ -40,8 +40,9 @@ Built by **SIERA Labs** for the **Superteam × CoinGecko Trading Track**, **Base
 | :--- | :--- | :--- |
 | **Birth Registry** | `616,600+` Solana pools recorded at birth | Continuous 5-min CoinGecko capture (`capture/capture_daemon.py` → `registry.db`) |
 | **Survivorship-Free Cohort** | `48,038` labelled pools with full 15m OHLCV | Closed-candle lookback without survivorship pruning |
-| **Held-Out Brier Score** | `0.07363` vs `0.08211` baseline (**`+10.3%` skill**) | `1,483` unseen out-of-sample test births ([`docs/heldout-24h.json`](docs/heldout-24h.json)) |
-| **Calibration Accuracy** | `< 3 pts` error across every bin with `N ≥ 100` | Explicit `N < 300` censorship avoids thin-sample false confidence |
+| **Held-Out 24h Brier Score** | `0.07363` vs `0.08211` baseline (**`+10.3%` skill**) | `1,483` unseen out-of-sample test births ([`docs/heldout-24h.json`](docs/heldout-24h.json)) |
+| **24h Calibration Accuracy** | `< 3 pts` error across every bin with `N ≥ 100` | Explicit `N < 300` censorship avoids thin-sample false confidence |
+| **Held-Out 7d Brier Score** | `0.00942` vs `0.00956` baseline (**`+1.5%` skill**) | `13,464` unseen 29 Nov test births ([`docs/heldout-7d.md`](docs/heldout-7d.md)); published miss on `0.85–0.90` (`N = 152`, `+3.8 pts`), while `0.90–0.95` (`+0.6 pts`) and `0.95–1.00` (`-0.2 pts`, 98% of pools) stay `< 3 pts` |
 | **Deterministic Execution** | Zero-lookahead 15m candles + Wilson 95% CIs | Public JSON endpoints, NL-SQL explorer, Blinks, Telegram bot & SDK billing |
 
 ---
@@ -124,7 +125,7 @@ Solana serves four native production roles across settlement, distribution, auth
 
 4. **Infrastructure & Sponsors:**
    - **Superteam × CoinGecko Trading Track:** Designed end-to-end as real pre-trade Solana infrastructure bridging CoinGecko market data and on-chain execution.
-   - **Helius RPC:** Low-latency Mainnet-Beta blockhash/balance context & confirmed tx verification (`web/keys.py`), plus Devnet Memo submission.
+   - **Helius RPC:** Low-latency Mainnet-Beta blockhash/balance context & finalized tx verification (`web/keys.py`), plus Devnet Memo submission.
    - **Solflare Wallet:** First-class Sign-In With Solana and SPL Mainnet USDC checkout (`web/static/dashboard.js`).
    - **E2B Cloud Sandboxes:** Sandboxed historical 7-day birth-registry backfill (`capture/sweep_e2b.py`, `capture/sweep_driver.py`).
 
@@ -272,7 +273,7 @@ Run the core web, billing, NL-SQL, Telegram bot, and lookalike engine test suite
 python3 -m unittest tests.test_web tests.test_ask tests.test_bot tests.test_engine
 ```
 
-Latest verification run on the host with headless Chromium and Playwright installed: **`Ran 234 tests ... OK`** (covers PyNaCl Ed25519 SIWS auth, Mainnet USDC settlement verification, API quota enforcement, 14-day Pro trial guards, `/api/score`, `/api/ask`, `/api/blink`, Telegram formatting, and Playwright `TestBrowser`; note that `TestBrowser` skips automatically when Playwright or Chromium is unavailable). You can run the Playwright UI suite explicitly with:
+Latest verification run on the host with headless Chromium and Playwright installed: **`Ran 234 tests ... OK`** (covers PyNaCl Ed25519 SIWS auth, Mainnet USDC settlement verification, API quota enforcement, 14-day Pro trial guards, `/api/score`, `/api/ask`, `/api/blink`, Telegram formatting, and Playwright `TestBrowser`; note that `TestBrowser` skips automatically when Playwright or Chromium is unavailable), and the full suite via `python3 -m unittest discover -s tests` (including `tests/test_features.py` and `tests/test_engine_cohort.py`) passes **`Ran 250 tests ... OK`**. You can run the Playwright UI suite explicitly with:
 
 ```bash
 python3 -m unittest tests.test_web.TestBrowser
