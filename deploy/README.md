@@ -166,7 +166,9 @@ else
   fi
   # Snapshot UFW's raw user rule files before the firewall rewrite below. Restoring
   # these files is more faithful than trying to reconstruct rules and ordering from
-  # human-readable `ufw status` output.
+  # human-readable `ufw status` output. IMPORTANT: freeze unrelated UFW changes
+  # from this point until either successful-cutover archival or rollback; rollback
+  # restores these host-wide files exactly.
   if [ -f /etc/ufw/user.rules ]; then
     cp -p /etc/ufw/user.rules "$staging_dir/ufw-user.rules" || exit 1
   else
@@ -200,6 +202,9 @@ for pid_text in sys.argv[2:]:
             env = [a.decode("utf-8", "surrogateescape") for a in f.read().split(b"\0") if a]
         cwd = os.readlink(f"/proc/{pid}/cwd")
         exe = os.readlink(f"/proc/{pid}/exe")
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="surrogateescape") as f:
+            stat = f.read()
+        starttime = stat[stat.rfind(")") + 2:].split()[19]
         status = {}
         with open(f"/proc/{pid}/status", encoding="utf-8") as f:
             for line in f:
@@ -226,7 +231,7 @@ for pid_text in sys.argv[2:]:
     groups = [int(x) for x in status.get("Groups", []) if x.isdigit()]
     entries.append({
         "pid": pid, "argv": argv, "cwd": cwd, "env": env, "exe": exe,
-        "uid": uid, "gid": gid, "groups": groups,
+        "starttime": starttime, "uid": uid, "gid": gid, "groups": groups,
     })
 out = os.path.join(recovery_dir, "legacy-processes.json")
 with open(out, "x", encoding="utf-8") as f:
@@ -258,6 +263,39 @@ fi
 # The Traefik route and origin certificate are pinned to the Docker bridge host
 # address. Refuse a surprising network instead of opening the wrong destination.
 [ "$origin_ip" = "172.18.0.1" ] || { echo "unexpected coolify-proxy gateway: $origin_ip" >&2; exit 1; }
+# A broad port-3000 deny is expected and the inserted rule deliberately exempts
+# only coolify-proxy from it. A deny/reject whose source is exactly coolify-proxy
+# is different: treat it as an intentional operator policy and abort before the
+# first firewall mutation instead of silently overriding that policy.
+python3 - "$proxy_ip" <<'PY' || exit 1
+import re, subprocess, sys
+proxy_ip = sys.argv[1]
+out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+rule_re = re.compile(
+    r"^\[\s*(?P<num>\d+)\]\s+"
+    r"(?P<to>.*?)\s{2,}"
+    r"(?P<action>ALLOW|LIMIT|DENY|REJECT)\s+"
+    r"(?P<direction>IN|OUT|FWD)\s+"
+    r"(?P<src>.*?)(?:\s+#.*)?$"
+)
+specific = []
+for line in out.splitlines():
+    m = rule_re.match(line)
+    if not m or m.group("direction") != "IN" or m.group("action") not in ("DENY", "REJECT"):
+        continue
+    src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip().split()
+    src0 = src[0].removesuffix("/32") if src else ""
+    dest = re.sub(r"\s*\(v6\)", "", m.group("to")).strip().lower().split()
+    port_spec = dest[-1] if dest else ""
+    if src0 == proxy_ip and port_spec in ("3000", "3000/tcp"):
+        specific.append(m.group("num"))
+if specific:
+    sys.exit(
+        "proxy-specific UFW deny/reject rule(s) for port 3000 exist at number(s) "
+        + ", ".join(specific)
+        + "; remove or intentionally adjust that policy before rerunning the cutover"
+    )
+PY
 # Use the narrow destination-specific rule so it is not suppressed as a duplicate
 # of an older wider `to any` proxy allowance that must be replaced. That older
 # lower-priority copy is removed only after this replacement is already rule 1.
@@ -411,6 +449,34 @@ PY
 cp deploy/baserate-web.service /etc/systemd/system/baserate-web.service || exit 1
 systemctl daemon-reload || exit 1
 systemctl enable baserate-web.service || exit 1
+# Bind each pending signal to the same process instance that was snapshotted.
+# A reused numeric PID with a different start time or argv is never signalled.
+if [ -n "$legacy_pids" ]; then
+  legacy_pids=$(python3 - "$recovery_dir/legacy-processes.json" <<'PY' || exit 1
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = json.load(f)
+entries = data.get("processes", []) if isinstance(data, dict) else data
+validated = []
+for ent in entries:
+    pid = int(ent.get("pid", 0))
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode("utf-8", "surrogateescape") for a in f.read().split(b"\0") if a]
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="surrogateescape") as f:
+            stat = f.read()
+        starttime = stat[stat.rfind(")") + 2:].split()[19]
+    except OSError:
+        # The original process is already gone, so there is nothing to signal.
+        print(f"legacy pid {pid} exited before cutover; no signal needed", file=sys.stderr)
+        continue
+    if argv != (ent.get("argv") or []) or starttime != str(ent.get("starttime", "")):
+        sys.exit(f"legacy pid {pid} identity changed before cutover; refusing to signal a reused PID")
+    validated.append(str(pid))
+print(" ".join(validated))
+PY
+  ) || exit 1
+fi
 for pid in $legacy_pids; do
   kill "$pid" || exit 1
 done
@@ -502,6 +568,11 @@ the attempt, and restarts a captured hand-started server with its original argv,
 working directory, environment, uid/gid, and supplementary groups. It also
 restores the raw pre-cutover UFW user rule files and reloads UFW, so neither the
 new exact proxy rule nor any stale-rule deletion remains active after rollback.
+Because that firewall restore is host-wide, do not make unrelated UFW changes
+while this snapshot is pending; if such changes may have occurred, reconcile them
+manually instead of running this whole-file rollback. A successful rollback ends
+by archiving the snapshot so a later attempt must capture the then-current host
+state instead of reusing stale firewall or unit metadata.
 
 ```bash
 cd /root/long-tail/baserate || exit 1
@@ -724,6 +795,12 @@ if [ -f "$recovery_dir/baserate.yaml" ] && [ "$pre_cutover_public" = "1" ]; then
     exit 1
   fi
 fi
+archive_root=/etc/baserate/recovery-archive
+mkdir -p "$archive_root" || exit 1
+chmod 700 "$archive_root" || exit 1
+rollback_archive="$archive_root/rolled-back-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+mv -T "$recovery_dir" "$rollback_archive" || exit 1
+printf 'rollback complete; recovery snapshot archived at %s\n' "$rollback_archive"
 ```
 
 The archived or still-pending recovery snapshot can contain process environment
