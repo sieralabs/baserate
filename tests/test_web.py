@@ -4835,10 +4835,12 @@ class TestKeysHTTP(_TestAPIBase):
             conn.execute(
                 "INSERT INTO api_usage_daily (key_id, day, requests, score_calls, ask_calls) "
                 "VALUES (?, ?, ?, 0, ?)",
-                (key_id, server.keys._utc_day(), 500, 500),
+                (key_id, "2026-01-15", 500, 500),
             )
             conn.commit()
-        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+        fixed_now = server.datetime(2026, 1, 15, 12, 0, tzinfo=server.timezone.utc)
+        with mock.patch.object(server.keys, "_utc_now", return_value=fixed_now), \
+             mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
              mock.patch.object(server.Handler, "_utc_midnight_retry_s", return_value=43200):
             c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
             c.request("GET", "/api/featured", headers={"X-API-Key": raw_key})

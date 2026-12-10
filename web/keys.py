@@ -523,7 +523,10 @@ def rpc_call(rpc_url, method, params, timeout=12):
             box["abandoned"] = True
             raise RPCConnectTimeoutError("verification_timed_out")
         if "error" in box:
-            raise box["error"]
+            err = box["error"]
+            if isinstance(err, TimeoutError):
+                raise RPCConnectTimeoutError("verification_timed_out") from err
+            raise err
         left_after = deadline_mono - time.monotonic()
         if left_after <= 0:
             try:
@@ -2180,8 +2183,19 @@ class KeyStore:
             return False, "transaction_found_confirm_instead"
         if pst != "pruned_unverified":
             return False, "abandon_not_eligible"
-        with self._lock:
-            conn = self._connect()
+        budget = _remaining_budget()
+        if budget is not None and budget <= 0:
+            return False, "verification_timed_out"
+        if budget is None:
+            self._lock.acquire()
+            lock_timeout = 10
+        elif not self._lock.acquire(timeout=budget):
+            return False, "verification_timed_out"
+        else:
+            lock_timeout = max(0.01, min(10, budget))
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=lock_timeout, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 res = conn.execute(
@@ -2194,11 +2208,18 @@ class KeyStore:
                 if res.rowcount != 1:
                     return False, "cannot_abandon"
                 return True, None
+            except sqlite3.OperationalError as exc:
+                conn.rollback()
+                if "locked" in str(exc).lower() and budget is not None:
+                    return False, "verification_timed_out"
+                raise
             except Exception:
                 conn.rollback()
                 raise
             finally:
                 conn.close()
+        finally:
+            self._lock.release()
 
     def _recover_confirmed_intent(self, conn, wallet, intent, sig, info=None):
         """Rotate and return a fresh secret for an already-confirmed intent on retry."""
