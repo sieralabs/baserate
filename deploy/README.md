@@ -535,7 +535,8 @@ if [ -d "$recovery_dir" ]; then
   if [ "${snapshot_prepared:-0}" = "1" ] || [ -f "$recovery_dir/cutover-started" ]; then
     touch "$recovery_dir/cutover-started" || exit 1
   else
-    echo "not adopting markerless preflight snapshot at $recovery_dir during a standalone firewall refresh" >&2
+    echo "refusing firewall refresh: $recovery_dir is a markerless preflight snapshot that may be stale; rerun the full cutover from step 1 (it archives and rebuilds the recovery point) or remove that directory before mutating the firewall without a usable rollback point" >&2
+    exit 1
   fi
 fi
 ufw insert 1 allow in from "$proxy_ip" to "$origin_ip" port 3000 proto tcp || exit 1
@@ -771,6 +772,9 @@ def is_ip_token(tok):
         return False
 
 for line in txt.splitlines():
+    # UFW appends operator comments after the rule as "# ..."; strip them before
+    # parsing so comment text cannot masquerade as an action or direction.
+    line = line.split("#", 1)[0].rstrip()
     act = re.search(r"\b(ALLOW|LIMIT)\b", line)
     if not act:
         continue
@@ -955,7 +959,10 @@ restores the raw pre-cutover UFW user rule files and reloads UFW, so neither the
 new exact proxy rule nor any stale-rule deletion remains active after rollback.
 Because that firewall restore is host-wide, do not make unrelated UFW changes
 while this snapshot is pending; if such changes may have occurred, reconcile them
-manually instead of running this whole-file rollback. A successful rollback ends
+manually instead of running this whole-file rollback. Keep the coolify-proxy
+container stable while a cutover is pending too: if it is recreated with a new
+address, the restored rules still reference the old one, so re-run the step-3
+firewall block after the rollback to reconcile proxy access. A successful rollback ends
 by archiving the snapshot so a later attempt must capture the then-current host
 state instead of reusing stale firewall or unit metadata.
 
