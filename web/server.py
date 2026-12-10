@@ -102,7 +102,10 @@ def _copy_sqlite_db(src, dst):
             published = True
         except FileExistsError:
             published = False
-        os.remove(tmp)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         return published
     except Exception:
         try:
@@ -871,7 +874,13 @@ class Handler(BaseHTTPRequestHandler):
                                     "so this checkout reservation was released for a corrected replacement"
                                 )
                         return _result_error(400, "rpc_send_failed", detail)
-                    except (TimeoutError, urllib.error.URLError, OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    except keys.RPCConnectTimeoutError as exc:
+                        return _result_error(
+                            502,
+                            "rpc_send_not_submitted",
+                            f"Solana RPC connection setup timed out before the transaction could be submitted ({exc}); retry this same signed transaction.",
+                        )
+                    except (TimeoutError, urllib.error.URLError, OSError, EOFError, UnicodeDecodeError, keys.RPCResponseTooLargeError, json.JSONDecodeError) as exc:
                         return _result_error(
                             502,
                             "rpc_send_ambiguous",
@@ -1080,11 +1089,8 @@ class Handler(BaseHTTPRequestHandler):
             with Handler._confirm_inflight_lock:
                 if not rotate:
                     rc_hit = Handler._reconciled_keys.pop(ckey, None)
-            if _reconciled_current(rc_hit):
-                return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
-            with Handler._confirm_inflight_lock:
-                entry = Handler._confirm_inflight.get(ckey)
-                if entry is None:
+                entry = None if rc_hit is not None else Handler._confirm_inflight.get(ckey)
+                if rc_hit is None and entry is None:
                     entry = {
                         "event": threading.Event(),
                         "joined": threading.Event(),
@@ -1094,6 +1100,10 @@ class Handler(BaseHTTPRequestHandler):
                     }
                     Handler._confirm_inflight[ckey] = entry
                     leader = True
+            if rc_hit is not None:
+                if _reconciled_current(rc_hit):
+                    return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
+                continue
             if leader:
                 confirm_sem = Handler._billing_confirm_sem
                 if not confirm_sem.acquire(timeout=0.5):

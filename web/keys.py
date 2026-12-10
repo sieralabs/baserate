@@ -10,6 +10,8 @@ import os
 import secrets
 import sqlite3
 import threading
+
+_CONNECT_WORKER_SEM = threading.BoundedSemaphore(16)
 import time
 import urllib.error
 import urllib.parse
@@ -223,6 +225,14 @@ class RPCError(RuntimeError):
         super().__init__(f"RPC {method} error: {error}")
 
 
+class RPCConnectTimeoutError(TimeoutError):
+    """Connection setup timed out before the RPC request could be written."""
+
+
+class RPCResponseTooLargeError(RuntimeError):
+    """The RPC acknowledgement exceeded the configured response-size limit."""
+
+
 def is_definitive_send_rejection(exc):
     """True only for Solana sendTransaction preflight rejections before relay.
 
@@ -323,7 +333,7 @@ def _read_resp_bounded(resp, deadline_mono, max_bytes=16 * 1024 * 1024):
     """Read HTTP response body while enforcing an overall wall-clock deadline."""
     expected_len = _parse_content_length(resp)
     if expected_len is not None and expected_len > max_bytes:
-        raise RuntimeError("RPC response exceeded maximum allowed size")
+        raise RPCResponseTooLargeError("RPC response exceeded maximum allowed size")
     read1_fn = getattr(resp, "read1", None)
     raw_sock = getattr(getattr(getattr(resp, "fp", None), "raw", None), "_sock", None)
     use_read1 = callable(read1_fn)
@@ -347,7 +357,7 @@ def _read_resp_bounded(resp, deadline_mono, max_bytes=16 * 1024 * 1024):
         if time.monotonic() >= deadline_mono:
             raise TimeoutError("verification_timed_out")
         if len(raw_bytes) > max_bytes:
-            raise RuntimeError("RPC response exceeded maximum allowed size")
+            raise RPCResponseTooLargeError("RPC response exceeded maximum allowed size")
         if expected_len is not None and len(raw_bytes) < expected_len:
             raise EOFError("RPC response body truncated before Content-Length")
         return raw_bytes
@@ -368,7 +378,7 @@ def _read_resp_bounded(resp, deadline_mono, max_bytes=16 * 1024 * 1024):
             break
         total += len(chunk)
         if total > max_bytes:
-            raise RuntimeError("RPC response exceeded maximum allowed size")
+            raise RPCResponseTooLargeError("RPC response exceeded maximum allowed size")
         chunks.append(chunk)
         if time.monotonic() >= deadline_mono:
             raise TimeoutError("verification_timed_out")
@@ -482,17 +492,27 @@ def rpc_call(rpc_url, method, params, timeout=12):
         if left <= 0:
             raise TimeoutError("verification_timed_out")
         conn.timeout = max(0.01, left)
-        box = {}
+        box = {"abandoned": False}
+        if not _CONNECT_WORKER_SEM.acquire(timeout=left):
+            raise RPCConnectTimeoutError("verification_timed_out")
         def _connect():
             try:
                 base_connect()
+                if box.get("abandoned"):
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
             except BaseException as exc:
                 box["error"] = exc
+            finally:
+                _CONNECT_WORKER_SEM.release()
         th = threading.Thread(target=_connect, daemon=True)
         th.start()
         th.join(left)
         if th.is_alive():
-            raise TimeoutError("verification_timed_out")
+            box["abandoned"] = True
+            raise RPCConnectTimeoutError("verification_timed_out")
         if "error" in box:
             raise box["error"]
         left_after = deadline_mono - time.monotonic()

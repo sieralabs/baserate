@@ -2533,8 +2533,6 @@ class TestKeysHTTP(_TestAPIBase):
             if method == "getAccountInfo":
                 raise OSError("rpc timeout")
             if method == "getLatestBlockhash":
-                if mode["bh"] == "fail":
-                    raise TimeoutError("blockhash unavailable")
                 return {"context": {"slot": 100}, "value": {"blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 200}}
             return None
 
@@ -4568,9 +4566,11 @@ class TestKeysHTTP(_TestAPIBase):
         barrier = threading.Barrier(3)
         results = []
 
+        release_rpc = threading.Event()
+
         def slow_send(*_args, **_kwargs):
             calls["n"] += 1
-            time.sleep(0.3)
+            release_rpc.wait(timeout=2.0)
             return sig
 
         def post_send():
@@ -4591,6 +4591,18 @@ class TestKeysHTTP(_TestAPIBase):
             for th in threads:
                 th.start()
             barrier.wait(timeout=3)
+            joined = False
+            deadline = time.monotonic() + 2.0
+            try:
+                while time.monotonic() < deadline:
+                    with server.Handler._send_tx_lock:
+                        joined = any(entry.get("count") == 2 for entry in server.Handler._send_tx_entries.values())
+                    if joined:
+                        break
+                    time.sleep(0.01)
+                self.assertTrue(joined, "second retry did not join the shared relay entry")
+            finally:
+                release_rpc.set()
             for th in threads:
                 th.join(timeout=5)
         self.assertEqual(len(results), 2)
