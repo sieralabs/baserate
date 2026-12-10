@@ -396,7 +396,7 @@ def profile_covers_tcp_3000(name):
     covers = False
     exact_only = True
     invalid = False
-    for pspec in re.split(r"[\s,|]+", m.group(1).strip()):
+    for pspec in re.split(r"[\s|]+", m.group(1).strip()):
         if not pspec:
             continue
         base, _, proto = pspec.partition("/")
@@ -522,7 +522,7 @@ if [ -d "$recovery_dir" ]; then
 fi
 ufw insert 1 allow in from "$proxy_ip" to "$origin_ip" port 3000 proto tcp || exit 1
 python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
-import re, subprocess, sys
+import ipaddress, re, subprocess, sys
 proxy_ip = sys.argv[1]
 origin_ip = sys.argv[2]
 out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
@@ -538,35 +538,102 @@ port_token_re = re.compile(r"^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp|any))
 def port_token(token):
     return port_token_re.match(token.strip().lower())
 
-def covers_tcp_3000(spec):
-    m = port_token(spec)
-    if not m:
+def numeric_exact_3000(specs):
+    """True only when every port in the rule is exactly 3000 and TCP is covered."""
+    if not specs:
         return False
-    proto = (m.group(2) or "any").lower()
-    if proto == "udp":
+    tcp = False
+    for spec in specs:
+        m = port_token(spec)
+        if not m:
+            return False
+        proto = (m.group(2) or "any").lower()
+        for item in m.group(1).split(","):
+            if ":" in item:
+                lo, hi = map(int, item.split(":", 1))
+                if lo != 3000 or hi != 3000:
+                    return False
+            elif int(item) != 3000:
+                return False
+            if proto in ("tcp", "any"):
+                tcp = True
+    return tcp
+
+app_cache = {}
+
+def profile_exact_3000(name):
+    """Resolve a UFW application profile; True only if it covers nothing but TCP 3000."""
+    key = name.lower()
+    if key in app_cache:
+        return app_cache[key]
+    try:
+        info = subprocess.check_output(["ufw", "app", "info", name], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        app_cache[key] = False
         return False
-    for item in m.group(1).split(","):
-        if ":" in item:
-            lo, hi = map(int, item.split(":", 1))
-            if lo <= 3000 <= hi:
-                return True
-        elif int(item) == 3000:
-            return True
-    return False
+    m = re.search(r"^Ports?:[ \t]*(.*(?:\n[ \t]+\S.*)*)", info, re.M | re.I)
+    exact = bool(m)
+    tcp = False
+    if m:
+        for group in re.split(r"[\s|]+", m.group(1).strip()):
+            if not group:
+                continue
+            base, _, proto = group.partition("/")
+            proto = (proto or "any").lower()
+            for item in base.split(","):
+                if ":" in item and re.fullmatch(r"\d+:\d+", item):
+                    lo, hi = map(int, item.split(":", 1))
+                    only3000 = lo == 3000 and hi == 3000
+                elif re.fullmatch(r"\d+", item):
+                    only3000 = int(item) == 3000
+                else:
+                    only3000 = False
+                if not only3000:
+                    exact = False
+                elif proto in ("tcp", "any"):
+                    tcp = True
+    result = exact and tcp
+    app_cache[key] = result
+    return result
+
+def is_ip_token(tok):
+    if tok in ("any", "anywhere"):
+        return True
+    try:
+        ipaddress.ip_network(tok, strict=False)
+        return True
+    except ValueError:
+        return False
 
 rules = []
 for line in out.splitlines():
     m = rule_re.match(line)
     if not m:
         continue
-    dest = re.sub(r"\s*\(v6\)", "", m.group("to")).strip().lower()
+    dest_raw = re.sub(r"\s*\(v6\)", "", m.group("to")).strip()
+    dest = dest_raw.lower()
     src = re.sub(r"\s*\(v6\)", "", m.group("src")).strip()
     src0 = src.split()[0] if src.split() else ""
     if src0.endswith("/32"):
         src0 = src0[:-3]
     parts = dest.split()
-    dest_ip = parts[0].removesuffix("/32") if len(parts) > 1 else ""
-    port_specs = [tok for tok in parts if port_token(tok)]
+    raw_parts = dest_raw.split()
+    if "on" in parts:
+        idx = parts.index("on")
+        core = parts[:idx]
+        raw_core = raw_parts[:idx]
+    else:
+        core = parts
+        raw_core = raw_parts
+    dest_ip = core[0].removesuffix("/32") if len(core) > 1 else ""
+    port_specs = [tok for tok in core if port_token(tok)]
+    named = [tok for tok in core if not port_token(tok) and not is_ip_token(tok)]
+    if named:
+        # Application profile names may start with digits (for example
+        # "3000 Admin"); never treat their name tokens as port numbers.
+        exact3000only = profile_exact_3000(" ".join(raw_core))
+    else:
+        exact3000only = numeric_exact_3000(port_specs)
     rules.append({
         "num": int(m.group("num")),
         "dest": dest,
@@ -575,7 +642,7 @@ for line in out.splitlines():
         "direction": m.group("direction"),
         "src": src0,
         "direct3000": any(tok in ("3000", "3000/tcp") for tok in port_specs),
-        "covers3000": any(covers_tcp_3000(tok) for tok in port_specs),
+        "exact3000only": exact3000only,
     })
 desired = any(
     r["num"] == 1 and r["action"] == "ALLOW" and r["direction"] == "IN"
@@ -584,10 +651,15 @@ desired = any(
 )
 if not desired:
     sys.exit("exact coolify-proxy-to-origin allow is not UFW rule 1; leaving stale port-3000 rules untouched")
+# Remove only rules devoted exclusively to port 3000. Rules mixing 3000 with
+# other ports, and unresolvable application profiles, are left untouched so
+# services such as SSH keep their existing access; if one of them still
+# exposes TCP 3000 to a non-proxy source, the verification below halts the
+# cutover so the operator can split or narrow that rule manually.
 stale = [
     r["num"] for r in rules
     if r["num"] != 1 and r["action"] in ("ALLOW", "LIMIT")
-    and r["direction"] == "IN" and r["covers3000"]
+    and r["direction"] == "IN" and r["exact3000only"]
 ]
 for num in sorted(stale, reverse=True):
     subprocess.run(["ufw", "--force", "delete", str(num)], check=True)
@@ -616,18 +688,19 @@ def profile_covers_3000(name):
         app_cache[name] = True
         return True
     hit = False
-    for pspec in re.split(r"[\s,|]+", m.group(1).strip()):
+    for pspec in re.split(r"[\s|]+", m.group(1).strip()):
         if not pspec:
             continue
         base, _, proto = pspec.partition("/")
         if proto.lower() == "udp":
             continue
-        if ":" in base and re.fullmatch(r"\d+:\d+", base):
-            lo, hi = map(int, base.split(":", 1))
-            if lo <= 3000 <= hi:
+        for item in base.split(","):
+            if ":" in item and re.fullmatch(r"\d+:\d+", item):
+                lo, hi = map(int, item.split(":", 1))
+                if lo <= 3000 <= hi:
+                    hit = True
+            elif re.fullmatch(r"\d+", item) and int(item) == 3000:
                 hit = True
-        elif re.fullmatch(r"\d+", base) and int(base) == 3000:
-            hit = True
     app_cache[name] = hit
     return hit
 
