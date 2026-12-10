@@ -595,7 +595,7 @@
   <path d="${path}" fill="none" stroke="#5eead4" stroke-width="2" stroke-opacity=".34"
         stroke-linejoin="round" stroke-linecap="round"/>
   <g clip-path="url(#pastClip)">
-    <path d="${path}" class="chart-line-anim" fill="none" stroke="#5eead4" stroke-width="2.2"
+    <path d="${path}" pathLength="100" class="chart-line-anim" fill="none" stroke="#5eead4" stroke-width="2.2"
           stroke-linejoin="round" stroke-linecap="round"/>
   </g>
   <g class="scrub-layer" hidden>
@@ -709,7 +709,7 @@
   </defs>
   ${grid}
   <path d="${band}" fill="url(#priceFill)" stroke="none"/>
-  <path d="${line}" class="chart-line-anim" fill="none" stroke="#5eead4" stroke-width="2"
+  <path d="${line}" pathLength="100" class="chart-line-anim" fill="none" stroke="#5eead4" stroke-width="2"
         stroke-linejoin="round" stroke-linecap="round"/>
   ${dots}
   <g class="scrub-layer" hidden>
@@ -917,6 +917,12 @@
       drainPendingSilent();
       return;            /* a newer user request owns the card */
     }
+    const isTerminalCardError = (st, payload) => (
+      st >= 400 && st < 500 && st !== 429 && payload && (
+        payload.error === 'history_truncated' || payload.error === 'unknown_pool'
+        || payload.error === 'bad_address' || payload.error === 'bad_age'
+      )
+    );
     if (opts.silent) {
       /* a background refresh only ever replaces the card it refreshed */
       if (silentSeq !== state.silentSeq || state.busy || !state.card ||
@@ -932,11 +938,7 @@
           return;
         }
         render(body, askedAt);
-      } else if (
-        status >= 400 && status < 500 && status !== 429
-        && body && (body.error === 'history_truncated' || body.error === 'unknown_pool'
-                    || body.error === 'bad_address' || body.error === 'bad_age')
-      ) {
+      } else if (isTerminalCardError(status, body)) {
         delCardCache(cardKey(clean, effAge));
         const known = ERROR_COPY[body.error];
         if (known) {
@@ -968,6 +970,9 @@
     if (status === 0) {
       fail('The API is not answering.', 'Check the connection and try again in a minute.');
       return;
+    }
+    if (isTerminalCardError(status, body)) {
+      delCardCache(cardKey(clean, effAge));
     }
     const known = body && ERROR_COPY[body.error];
     if (known) {

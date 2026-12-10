@@ -1111,7 +1111,7 @@
 
     if (state.unreleasedIntentId) {
       setPayMsg(
-        'Reservation release could not be confirmed yet — click Refresh to release or wait up to 3 minutes before retrying.',
+        'Reservation release could not be confirmed yet — click Refresh (or wait 3 minutes for auto-recheck) before retrying.',
         true,
       );
       return;
@@ -1256,7 +1256,22 @@
             state.unreleasedIntentId = reservedIntentId;
             state.unreleasedAt = Date.now();
             syncCheckoutButtons();
-            releaseWarn = ' (Reservation release could not be confirmed yet — wait up to 3 minutes or click Refresh before retrying.)';
+            const holdId = reservedIntentId;
+            setTimeout(async () => {
+              if (!isActiveSession(myEpoch, myWallet) || state.unreleasedIntentId !== holdId || !state.token) return;
+              const recheck = await cancelReservationBounded(holdId, state.token);
+              if (!isActiveSession(myEpoch, myWallet) || state.unreleasedIntentId !== holdId) return;
+              const expiredAfterWait = recheck.status === 200
+                && (Date.now() - state.unreleasedAt) >= 180000
+                && !readPendingPayment(myWallet);
+              if (recheck.released || expiredAfterWait) {
+                state.unreleasedIntentId = '';
+                state.unreleasedAt = 0;
+                syncCheckoutButtons();
+                setPayMsg('Previous checkout reservation expired and released. Click Buy when ready.', false);
+              }
+            }, 181000);
+            releaseWarn = ' (Reservation release could not be confirmed yet — wait 3 minutes for auto-recheck or click Refresh before retrying.)';
           }
         }
       }
@@ -1523,18 +1538,21 @@
 
   $('#btn-copy-curl').addEventListener('click', () => {
     if (!state.latestSecret) return;
+    const myEpoch = state.sessionEpoch;
+    const myWallet = state.wallet;
     const cmd = `curl -H "X-API-Key: ${state.latestSecret}" "${location.origin}/api/featured"`;
     const onFail = () => {
+      if (!isActiveSession(myEpoch, myWallet)) return;
       selectElementText($('#secret-val'));
       flashBtn($('#btn-copy-curl'), 'Copy Blocked');
-      setMsg('#pay-msg', `Clipboard blocked — copy curl manually: ${cmd}`, true);
+      setMsg('#pay-msg', 'Clipboard blocked — the latest API key has been selected above to copy manually into curl.', true);
     };
     if (!navigator.clipboard || !navigator.clipboard.writeText) {
       onFail();
       return;
     }
     navigator.clipboard.writeText(cmd).then(
-      () => flashBtn($('#btn-copy-curl'), 'Copied curl!'),
+      () => { if (isActiveSession(myEpoch, myWallet)) flashBtn($('#btn-copy-curl'), 'Copied curl!'); },
       onFail,
     );
   });
@@ -1549,6 +1567,7 @@
       state.rotatingKeys[id] = true;
       rotBtn.disabled = true;
       rotBtn.textContent = 'Rotating…';
+      let rotated = false;
       try {
         const [st, data] = await api('/api/keys/rotate', {
           method: 'POST',
@@ -1557,17 +1576,25 @@
         if (!isActiveSession(myEpoch, myWallet)) return;
         delete state.rotatingKeys[id];
         if (st === 200 && data && data.ok && data.api_key) {
+          rotated = true;
           state.rawKeys[id] = data.api_key;
           showSecretBanner(data.api_key);
+          renderKeys();
           invalidateKeysReads();
-          await loadKeys();
+          try {
+            await loadKeys();
+          } catch (_) {
+            if (isActiveSession(myEpoch, myWallet)) {
+              setMsg('#pay-msg', 'API key rotated and shown above, but telemetry refresh failed — click Refresh shortly.', true);
+            }
+          }
         } else {
           setMsg('#pay-msg', (data && data.detail) || 'Could not rotate API key secret.', true);
           renderKeys();
         }
       } catch (_) {
         delete state.rotatingKeys[id];
-        if (isActiveSession(myEpoch, myWallet)) {
+        if (!rotated && isActiveSession(myEpoch, myWallet)) {
           setMsg('#pay-msg', 'Rotate request failed — check your connection and try again.', true);
           renderKeys();
         }
@@ -1666,6 +1693,12 @@
         const data = await r.json().catch(() => null);
         if (bootOp !== state.authOpSeq) return;
         if (r.status === 200 && data && data.ok && data.wallet) {
+          let latest = null;
+          try { latest = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch (_) {}
+          if (!latest || latest.token !== saved.token || latest.wallet !== data.wallet) {
+            showAuth('Signed out in another browser tab.');
+            return;
+          }
           saveSession(saved.token, data.wallet);
           const bootSessionEpoch = state.sessionEpoch;
           const bootWallet = data.wallet;
