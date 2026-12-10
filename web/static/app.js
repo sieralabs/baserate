@@ -8,9 +8,42 @@
   const $ = (s) => document.querySelector(s);
   /* seq: id of the newest request allowed to paint the card; busy: a
      user-started load is in flight (the background refresh waits) */
-  const state = { address: null, card: null, tick: null, seq: 0, busy: false, skew: 0,
-    silentSeq: 0, silentBusy: false, readAt: 0, featured: [], said: '', featuredRetry: null,
+  const state = { address: null, card: null, tick: null, staleTick: null, seq: 0, busy: false, skew: 0,
+    silentSeq: 0, silentBusy: false, pendingSilent: null, readAt: 0, featured: [],
+    cards: new Map(), loadCtl: null, said: '', featuredRetry: null,
     featuredStale: false, bootFailed: false, age: null, askSeq: 0 };                      /* age: an earlier age the visitor asked for */
+  const MAX_CARD_CACHE = 32;
+  const cardKey = (addr, age) => `${addr}::${age != null && isFinite(age) ? Number(age) : ''}`;
+  function delCardCache(k) {
+    state.cards.delete(k);
+  }
+  function getCardCache(k) {
+    const hit = state.cards.get(k);
+    if (!hit) return undefined;
+    state.cards.delete(k);
+    state.cards.set(k, hit);
+    return hit;
+  }
+  function cacheCard(card, askedAt, ageVal, strictNewer = false) {
+    if (!card || !card.pool || !card.pool.address) return;
+    const p = card.pool;
+    const parsedObs = Date.parse(p.as_of);
+    const obsAt = isFinite(parsedObs) ? parsedObs : (askedAt + state.skew);
+    const k = cardKey(p.address, ageVal);
+    const prev = state.cards.get(k);
+    const prevObs = prev ? (prev.obsAt != null ? prev.obsAt : prev.readAt) : -Infinity;
+    const isNewer = strictNewer
+      ? obsAt > prevObs
+      : (obsAt > prevObs || (obsAt === prevObs && askedAt >= (prev ? prev.readAt : 0)));
+    if (!prev || isNewer) {
+      state.cards.delete(k);
+      state.cards.set(k, { card, readAt: askedAt, obsAt });
+      while (state.cards.size > MAX_CARD_CACHE) {
+        const oldestKey = state.cards.keys().next().value;
+        state.cards.delete(oldestKey);
+      }
+    }
+  }
   const TIMEOUT_MS = 30000;                      /* the server answers within ~20 s */
   const REREAD_MS = 5 * 60000;
   const ADDRESS_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -69,10 +102,10 @@
     return withDate || !sameDay ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${hm}` : hm;
   }
 
-  async function getJSON(url) {
+  async function getJSON(url, externalCtl) {
     /* a stalled request gives up after 30 s instead of holding the card;
        an answer whose body cannot be read counts as no answer (status 0) */
-    const ctl = new AbortController();
+    const ctl = externalCtl || new AbortController();
     const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
     try {
       const r = await fetch(url, { headers: { Accept: 'application/json' }, signal: ctl.signal });
@@ -127,6 +160,12 @@
     $('#share').disabled = !state.card;
     $('#rescore').disabled = !address;
     $('#apibtn').disabled = !address;
+    const gt = $('#gtlink');
+    if (gt) {
+      gt.href = address
+        ? `https://www.geckoterminal.com/solana/pools/${encodeURIComponent(address)}`
+        : 'https://www.geckoterminal.com';
+    }
     if (address) {
       $('#apicode').textContent = curlFor(address);
       $('#apilink').href = apiPath(address);
@@ -142,6 +181,9 @@
     state.address = card.pool.address;
     state.readAt = askedAt;                        /* re-reads count from when this one was asked */
     const p = card.pool;
+    cacheCard(card, askedAt, state.age, false);
+    const resBtn = $('#rescore');
+    if (resBtn) resBtn.textContent = 'Rescore';
     const s = card.score || {};
     const odds = s.odds || {};
     const el = $('#card');
@@ -153,20 +195,58 @@
     $('#meta').textContent = metaLine(card);
     $('.age-lab').hidden = false;
 
-    /* the age ticks only on a live read at the pool's current age; any
-       copy, or an earlier age asked for, shows the age it was scored at */
+    /* the age ticks only on a live read at the pool's current age whose
+       candle read (pool.as_of) is recent; stale server-cached reads stay labelled cached copy */
     const born = Date.parse(p.created_at);
-    const ticking = p.data === 'live' && state.age == null;
+    const asOfMs = Date.parse(p.as_of);
+    const isLiveAtRender = p.data === 'live' && isFinite(asOfMs);
+    const stampText = stamp(described(card));
     const showAge = () => {
+      const freshLive = isLiveAtRender && (now() - asOfMs) <= REREAD_MS;
+      const ticking = freshLive && state.age == null;
       const h = ticking ? (now() - born) / 3.6e6 : p.age_hours;
       $('#age').textContent = fmtAge(Math.max(0, h));
+      const label = freshLive
+        ? 'live'
+        : ({ live: 'cached copy', cached: 'cached copy', cohort_snapshot: 'cohort snapshot' }[p.data] || p.data);
+      $('#asof').textContent = `${label} · as of ${stampText}`;
+      if (!ticking && state.tick) {
+        clearInterval(state.tick);
+        state.tick = null;
+      }
     };
-    showAge();
     clearInterval(state.tick);
-    if (ticking) state.tick = setInterval(showAge, 1000);
-
-    const label = { live: 'live', cached: 'cached copy', cohort_snapshot: 'cohort snapshot' }[p.data] || p.data;
-    $('#asof').textContent = `${label} · as of ${stamp(described(card))}`;
+    state.tick = null;
+    clearTimeout(state.staleTick);
+    state.staleTick = null;
+    showAge();
+    if (isLiveAtRender && (now() - asOfMs) <= REREAD_MS) {
+      if (state.age == null) {
+        state.tick = setInterval(showAge, 1000);
+      } else {
+        const armStaleTimer = () => {
+          clearTimeout(state.staleTick);
+          state.staleTick = null;
+          if (state.card !== card || !isLiveAtRender) return;
+          const elapsed = now() - asOfMs;
+          if (elapsed <= REREAD_MS) {
+            const delayMs = Math.max(100, REREAD_MS - elapsed + 250);
+            state.staleTick = setTimeout(() => {
+              state.staleTick = null;
+              if (state.card !== card) return;
+              if ((now() - asOfMs) <= REREAD_MS) {
+                armStaleTimer();
+              } else {
+                showAge();
+              }
+            }, delayMs);
+          } else {
+            showAge();
+          }
+        };
+        armStaleTimer();
+      }
+    }
     setActions(p.address);
     fillProvenance(card);
     markChip(p.address);
@@ -305,18 +385,154 @@
   /* ---------- chart frame ---------- */
   function frame(wrap) {
     /* build at the container's real width so 1 SVG unit = 1 CSS px */
-    const W = Math.max(240, Math.min(760, Math.round(wrap.clientWidth || 620)));
+    const W = Math.max(240, Math.min(860, Math.round(wrap.clientWidth || 620)));
     const narrow = W < 480;
     return { W, H: narrow ? 210 : 236, L: narrow ? 40 : 46, R: 14, T: 16, B: 30, narrow };
   }
 
-  function marker(x, y, W, R, yBase) {
-    const lx = Math.min(x + 9, W - R - 64);
+  function marker(x, y, W, R, yBase, avoidY) {
+    const bw = 82;
+    const bh = 19;
+    const bx = Math.max(46, Math.min(x + 8, W - R - bw));
+    const aboveConflict = isFinite(avoidY) && Math.abs((y - 14) - avoidY) < 18 && y >= avoidY - 6;
+    const placeBelow = y - bh - 7 < 2 || aboveConflict;
+    const by = placeBelow ? Math.min(yBase - bh - 3, y + 9) : y - bh - 7;
+    const ty = by + 12.5;
+    const tx = bx + bw / 2;
     return `
   <line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${y.toFixed(1)}" y2="${yBase.toFixed(1)}"
         stroke="rgba(243,245,248,.42)" stroke-width="1" stroke-dasharray="3 3"/>
+  <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" class="you-ring"/>
   <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" class="you-dot" stroke="#141416" stroke-width="2"/>
-  <text x="${lx.toFixed(1)}" y="${Math.max(12, y - 10).toFixed(1)}" class="you">you are here</text>`;
+  <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw}" height="${bh}" rx="4"
+        fill="rgba(20,20,22,0.92)" stroke="rgba(214,173,242,0.48)" stroke-width="1"/>
+  <text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" class="you">you are here</text>`;
+  }
+
+  function captureChartFocus(wrap) {
+    const prev = wrap.querySelector('svg');
+    const focused = Boolean(prev && document.activeElement === prev);
+    const idx = focused && prev.dataset.scrubIdx != null ? Number(prev.dataset.scrubIdx) : -1;
+    return { restoreFocus: focused, restoreIdx: isFinite(idx) ? idx : -1 };
+  }
+
+  function attachScrub(wrap, opts) {
+    const svg = wrap.querySelector('svg');
+    const layer = svg && svg.querySelector('.scrub-layer');
+    const sLine = svg && svg.querySelector('.scrub-line');
+    const sDot = svg && svg.querySelector('.scrub-dot');
+    const tip = wrap.querySelector('.chart-tip');
+    if (!svg || !layer || !sLine || !sDot || !tip || !opts.points.length) return;
+
+    svg.setAttribute('tabindex', '0');
+    const baseAria = svg.getAttribute('aria-label') || 'Interactive chart';
+    svg.setAttribute('aria-label', `${baseAria}. Use Left or Right arrow keys to inspect points.`);
+    tip.setAttribute('role', 'status');
+    tip.setAttribute('aria-live', 'polite');
+
+    let activeIdx = -1;
+    let kbIdx = -1;
+    const showPoint = (best, idx, fromPointer = false) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+      activeIdx = idx;
+      if (!fromPointer) {
+        kbIdx = idx;
+      }
+      svg.dataset.scrubIdx = String(kbIdx >= 0 ? kbIdx : idx);
+      const px = opts.x(best);
+      const py = opts.y(best);
+      sLine.setAttribute('x1', px.toFixed(1));
+      sLine.setAttribute('x2', px.toFixed(1));
+      sDot.setAttribute('cx', px.toFixed(1));
+      sDot.setAttribute('cy', py.toFixed(1));
+      layer.removeAttribute('hidden');
+
+      tip.innerHTML = opts.format(best);
+      tip.hidden = false;
+      const cssX = (px / opts.W) * rect.width;
+      const tw = tip.offsetWidth || 130;
+      const left = Math.max(4, Math.min(cssX + 10, rect.width - tw - 4));
+      const finalLeft = cssX + 10 + tw > rect.width - 4 ? Math.max(4, cssX - tw - 10) : left;
+      tip.style.left = `${finalLeft.toFixed(1)}px`;
+    };
+
+    const showAtClientX = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width) return;
+      const svgX = ((clientX - rect.left) / rect.width) * opts.W;
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      opts.points.forEach((pt, idx) => {
+        const px = opts.x(pt);
+        const d = Math.abs(px - svgX);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = idx;
+        }
+      });
+      showPoint(opts.points[bestIdx], bestIdx, true);
+    };
+
+    const hide = (clearKb = true) => {
+      if (clearKb) {
+        kbIdx = -1;
+        delete svg.dataset.scrubIdx;
+      }
+      activeIdx = kbIdx;
+      layer.setAttribute('hidden', '');
+      tip.hidden = true;
+    };
+
+    const leaveHover = () => {
+      if (document.activeElement === svg && kbIdx >= 0 && kbIdx < opts.points.length) {
+        showPoint(opts.points[kbIdx], kbIdx, false);
+        return;
+      }
+      hide(false);
+    };
+
+    svg.addEventListener('pointermove', (e) => showAtClientX(e.clientX));
+    svg.addEventListener('pointerdown', (e) => showAtClientX(e.clientX));
+    svg.addEventListener('pointerleave', leaveHover);
+    svg.addEventListener('pointercancel', leaveHover);
+    svg.addEventListener('focus', () => {
+      if (kbIdx >= 0 && kbIdx < opts.points.length) {
+        showPoint(opts.points[kbIdx], kbIdx, false);
+      } else if (activeIdx < 0 && !opts.restoreFocus) {
+        showPoint(opts.points[0], 0, false);
+      }
+    });
+    svg.addEventListener('blur', () => hide(true));
+    svg.addEventListener('keydown', (e) => {
+      const curIdx = kbIdx >= 0 ? kbIdx : activeIdx;
+      const last = opts.points.length - 1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const next = curIdx < 0 ? 0 : Math.min(last, curIdx + 1);
+        showPoint(opts.points[next], next, false);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const prev = curIdx < 0 ? last : Math.max(0, curIdx - 1);
+        showPoint(opts.points[prev], prev, false);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        showPoint(opts.points[0], 0, false);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        showPoint(opts.points[last], last, false);
+      } else if (e.key === 'Escape') {
+        hide();
+      }
+    });
+
+    if (opts.restoreFocus) {
+      try { svg.focus({ preventScroll: true }); } catch (_) { svg.focus(); }
+      if (opts.restoreIdx >= 0) {
+        const targetIdx = Math.min(opts.points.length - 1, opts.restoreIdx);
+        showPoint(opts.points[targetIdx], targetIdx);
+      }
+    }
   }
 
   /* ---------- life curve ---------- */
@@ -364,6 +580,7 @@
       grid += `<text x="${x(h)}" y="${H - 12}" text-anchor="middle" class="ax">${h}h</text>`;
     });
 
+    const focusState = captureChartFocus(wrap);
     wrap.innerHTML = `
 <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Share of ${esc(pad)} pools still trading past each age">
   <defs>
@@ -378,11 +595,26 @@
   <path d="${path}" fill="none" stroke="#5eead4" stroke-width="2" stroke-opacity=".34"
         stroke-linejoin="round" stroke-linecap="round"/>
   <g clip-path="url(#pastClip)">
-    <path d="${path}" fill="none" stroke="#5eead4" stroke-width="2.2"
+    <path d="${path}" pathLength="100" class="chart-line-anim" fill="none" stroke="#5eead4" stroke-width="2.2"
           stroke-linejoin="round" stroke-linecap="round"/>
   </g>
+  <g class="scrub-layer" hidden>
+    <line class="scrub-line" x1="0" x2="0" y1="${T}" y2="${(H - B).toFixed(1)}"
+          stroke="rgba(94,234,212,.55)" stroke-width="1" stroke-dasharray="2 3"/>
+    <circle class="scrub-dot" cx="0" cy="0" r="4.2" fill="#5eead4" stroke="#141416" stroke-width="2"/>
+  </g>
   ${inRange ? marker(xm, ym, W, R, y(YMIN)) : ''}
-</svg>`;
+</svg><div class="chart-tip" hidden></div>`;
+
+    attachScrub(wrap, {
+      W,
+      points: pts,
+      x: (q) => x(q.h),
+      y: (q) => y(q.alive),
+      format: (q) => `<b>${q.h}h</b> · ${pct(q.alive, q.alive < 0.1 ? 1 : 0)} alive` +
+        (q.n_alive != null && life.n_pools ? ` <span>(${count(q.n_alive)} / ${count(life.n_pools)})</span>` : ''),
+      ...focusState,
+    });
 
     /* a small cohort reads as counts: "385 in every 1,000" of 13 pools is false precision */
     const small = life.n_pools < 300;
@@ -466,6 +698,7 @@
     const at = pts.filter((q) => q.h <= Math.floor(age)).pop() || pts[0];
     const xm = x(Math.max(1, Math.min(HMAX, age)));
 
+    const focusState = captureChartFocus(wrap);
     wrap.innerHTML = `
 <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Median price path for ${esc(pad)} pools, as a multiple of the first-trade price">
   <defs>
@@ -476,10 +709,25 @@
   </defs>
   ${grid}
   <path d="${band}" fill="url(#priceFill)" stroke="none"/>
-  <path d="${line}" fill="none" stroke="#5eead4" stroke-width="2"
+  <path d="${line}" pathLength="100" class="chart-line-anim" fill="none" stroke="#5eead4" stroke-width="2"
         stroke-linejoin="round" stroke-linecap="round"/>
-  ${dots}${ageIn && hasOwn ? marker(xm, y(own), W, R, y(LO)) : ''}
-</svg>`;
+  ${dots}
+  <g class="scrub-layer" hidden>
+    <line class="scrub-line" x1="0" x2="0" y1="${T}" y2="${(H - B).toFixed(1)}"
+          stroke="rgba(94,234,212,.55)" stroke-width="1" stroke-dasharray="2 3"/>
+    <circle class="scrub-dot" cx="0" cy="0" r="4.2" fill="#5eead4" stroke="#141416" stroke-width="2"/>
+  </g>
+  ${ageIn && hasOwn ? marker(xm, y(own), W, R, y(LO), y(at.p50)) : ''}
+</svg><div class="chart-tip" hidden></div>`;
+
+    attachScrub(wrap, {
+      W,
+      points: pts,
+      x: (q) => x(q.h),
+      y: (q) => y(q.p50),
+      format: (q) => `<b>${q.h}h</b> · median ${mul(q.p50)} <span>(${mul(q.p25)}–${mul(q.p75)} · ${count(q.n)})</span>`,
+      ...focusState,
+    });
 
     const median = `the median ${esc(pad)} pool still trading in that hour sat at <b>${mul(at.p50)}</b> ` +
       `(middle half ${mul(at.p25)}–${mul(at.p75)}, ${count(at.n)} pools)`;
@@ -558,6 +806,9 @@
   function fail(title, detail) {
     state.card = null;
     clearInterval(state.tick);
+    state.tick = null;
+    clearTimeout(state.staleTick);
+    state.staleTick = null;
     const el = $('#card');
     el.setAttribute('aria-busy', 'false');
     el.classList.add('is-error');
@@ -591,44 +842,111 @@
   /* ---------- data ---------- */
   async function load(address, opts = {}) {
     const clean = (address || '').trim();
+    const reqAge = opts.age != null && isFinite(opts.age) && opts.age >= 0 ? Number(opts.age) : null;
     if (!opts.silent) {
       state.seq += 1;                         /* anything in flight loses the card */
+      state.pendingSilent = null;
+      if (state.loadCtl) {
+        try { state.loadCtl.abort(); } catch (_) {}
+        state.loadCtl = null;
+      }
       state.busy = false;
       state.address = ADDRESS_RE.test(clean) ? clean : null;
-      state.age = opts.age != null && isFinite(opts.age) && opts.age >= 0 ? Number(opts.age) : null;
+      state.age = reqAge;
+      if (state.address) markChip(state.address);
     }
     if (!ADDRESS_RE.test(clean)) {
       if (!opts.silent) fail(...ERROR_COPY.bad_address);
       return;
     }
-    if (opts.silent && (state.busy || state.silentBusy)) return;   /* one at a time */
+    if (!opts.silent && !opts.fresh) {
+      const hit = getCardCache(cardKey(clean, state.age));
+      if (hit && hit.card) {
+        const ageMs = Date.now() - hit.readAt;
+        render(hit.card, hit.readAt);
+        if (!opts.preserveUrl) history.replaceState(null, '', cardUrl(clean));
+        if (ageMs > 30000) {
+          load(clean, { silent: true, age: state.age });
+        }
+        return;
+      }
+    }
+    if (opts.silent && (state.busy || state.silentBusy)) {
+      state.pendingSilent = { address: clean, opts };
+      return;
+    }
     const seq = state.seq;
     const silentSeq = opts.silent ? ++state.silentSeq : 0;
+    let ctl = null;
     if (opts.silent) {
       state.silentBusy = true;
     } else {
       state.busy = true;
-      skeleton();
+      ctl = new AbortController();
+      state.loadCtl = ctl;
+      if (opts.fresh && state.card && state.card.pool.address === clean) {
+        const resBtn = $('#rescore');
+        if (resBtn) resBtn.textContent = 'Rescoring…';
+      } else {
+        skeleton();
+      }
     }
     const fresh = opts.fresh ? '&fresh=1' : '';
     /* re-reads and Rescore keep the age the visitor asked for */
-    const age = state.age != null ? `&age=${encodeURIComponent(state.age)}` : '';
+    const effAge = reqAge != null ? reqAge : state.age;
+    const age = effAge != null ? `&age=${encodeURIComponent(effAge)}` : '';
     const askedAt = Date.now();
     let status = 0;
     let body = null;
     try {
-      [status, body] = await getJSON(`/api/score?address=${encodeURIComponent(clean)}${fresh}${age}`);
+      [status, body] = await getJSON(`/api/score?address=${encodeURIComponent(clean)}${fresh}${age}`, ctl);
     } catch (_) {
       status = 0;
     }
+    if (ctl && state.loadCtl === ctl) state.loadCtl = null;
     if (opts.silent && silentSeq === state.silentSeq) state.silentBusy = false;
-    if (seq !== state.seq) return;            /* a newer user request owns the card */
+    const drainPendingSilent = () => {
+      if (state.pendingSilent && state.address === state.pendingSilent.address
+          && !state.busy && !state.silentBusy) {
+        const next = state.pendingSilent;
+        state.pendingSilent = null;
+        load(next.address, next.opts);
+      }
+    };
+    if (seq !== state.seq) {
+      drainPendingSilent();
+      return;            /* a newer user request owns the card */
+    }
+    const isTerminalCardError = (st, payload) => (
+      st >= 400 && st < 500 && st !== 429 && payload && (
+        payload.error === 'history_truncated' || payload.error === 'unknown_pool'
+        || payload.error === 'bad_address' || payload.error === 'bad_age'
+      )
+    );
     if (opts.silent) {
       /* a background refresh only ever replaces the card it refreshed */
       if (silentSeq !== state.silentSeq || state.busy || !state.card ||
-          state.card.pool.address !== clean) return;
+          state.card.pool.address !== clean || effAge !== state.age) {
+        drainPendingSilent();
+        return;
+      }
       if (status === 200 && body && body.ok) {
+        const curAsOf = state.card && state.card.pool ? Date.parse(state.card.pool.as_of) : NaN;
+        const nextAsOf = body.pool ? Date.parse(body.pool.as_of) : NaN;
+        if (isFinite(curAsOf) && isFinite(nextAsOf) && nextAsOf < curAsOf) {
+          drainPendingSilent();
+          return;
+        }
         render(body, askedAt);
+      } else if (isTerminalCardError(status, body)) {
+        delCardCache(cardKey(clean, effAge));
+        const known = ERROR_COPY[body.error];
+        if (known) {
+          fail(...known);
+        } else {
+          const detail = body.detail || body.error || `HTTP ${status}`;
+          fail('No card for this pool.', `${detail.charAt(0).toUpperCase()}${detail.slice(1)}.`);
+        }
       } else if (Date.now() - state.readAt > 2 * REREAD_MS) {
         /* re-reads keep failing: stop presenting the card as live, and
            show the age it was scored at, like the stamp beside it */
@@ -637,17 +955,24 @@
         $('#age').textContent = fmtAge(p.age_hours);
         $('#asof').textContent = `last read · as of ${stamp(described(state.card))}`;
       }
+      drainPendingSilent();
       return;
     }
     state.busy = false;
+    const resBtn = $('#rescore');
+    if (resBtn) resBtn.textContent = 'Rescore';
     if (status === 200 && body && body.ok) {
       render(body, askedAt);
-      history.replaceState(null, '', cardUrl(clean));
+      if (!opts.preserveUrl) history.replaceState(null, '', cardUrl(clean));
+      drainPendingSilent();
       return;
     }
     if (status === 0) {
       fail('The API is not answering.', 'Check the connection and try again in a minute.');
       return;
+    }
+    if (isTerminalCardError(status, body)) {
+      delCardCache(cardKey(clean, effAge));
     }
     const known = body && ERROR_COPY[body.error];
     if (known) {
@@ -686,6 +1011,41 @@
     $('#prov-pad').textContent = card.pool.launchpad;
   }
 
+  async function refreshHealth() {
+    try {
+      const [status, data] = await getJSON('/api/health');
+      if (status !== 200 || !data || !data.ok) return;
+      const regEl = $('#stat-registry');
+      const regSubEl = $('#stat-registry-sub');
+      const unbEl = $('#stat-unbiased');
+      const unbSubEl = $('#stat-unbiased-sub');
+      const ledgerEl = $('#stat-ledger');
+      const brierEl = $('#stat-brier');
+      const brierSubEl = $('#stat-brier-sub');
+      if (regEl && data.registry_pools != null) regEl.textContent = count(data.registry_pools);
+      if (unbEl && data.cohort_unbiased != null) unbEl.textContent = count(data.cohort_unbiased);
+      if (regSubEl && unbSubEl) {
+        if (data.stats_stale) {
+          const at = data.stats_collected_at ? ` (${String(data.stats_collected_at).slice(11, 16)} UTC)` : '';
+          regSubEl.textContent = `Cached pool count — stale${at}`;
+          unbSubEl.textContent = `Cached cohort count — stale${at}`;
+        } else {
+          regSubEl.textContent = 'Solana pools recorded at birth';
+          unbSubEl.textContent = 'Survivorship-free cohort';
+        }
+      }
+      if (ledgerEl && data.cohort_unbiased != null) {
+        const k = Math.floor(Number(data.cohort_unbiased) / 1000);
+        ledgerEl.textContent = `${count(k)}k+ survivorship-free cohort via /api/ask`;
+      }
+      if (brierEl && data.heldout_brier != null) brierEl.textContent = Number(data.heldout_brier).toFixed(5);
+      if (brierSubEl && data.heldout_skill_pct != null) {
+        const sk = Number(data.heldout_skill_pct);
+        brierSubEl.textContent = `Held-out Brier (${sk >= 0 ? '+' : ''}${sk.toFixed(1)}% skill)`;
+      }
+    } catch (_) { /* hero defaults stay visible */ }
+  }
+
   async function refreshFeatured() {
     let items = [];
     let reachable = false;
@@ -713,6 +1073,13 @@
       return [items, answered];
     }
     state.featured = items;
+    items.forEach((it) => {
+      if (!it || !it.pool || !it.pool.address) return;
+      const snapAge = it.pool.data === 'cohort_snapshot' ? it.pool.age_hours : null;
+      const parsed = Date.parse(it.pool.as_of) - state.skew;
+      const obsAt = isFinite(parsed) ? Math.min(parsed, Date.now()) : Date.now();
+      cacheCard(it, obsAt, snapAge, true);
+    });
     renderChips(items);
     /* nothing opened yet (a failed boot): the recovered set opens the card */
     if (state.bootFailed && state.seq === 0 && !state.card && openFirst(items)) {
@@ -815,8 +1182,19 @@
 
     g.fillStyle = '#858b94';
     g.font = `400 18px ${TEXT}`;
-    g.fillText('Base Rate · SIERA Labs · dead = no trade in 24h, or price ≤ 10% of its peak', 64, 598);
+    g.fillText('Base Rate · SIERA Labs · Powered by CoinGecko API · dead = no trade in 24h, or price ≤ 10% of peak', 64, 598);
     return c;
+  }
+
+  function flashShare(label) {
+    const btn = $('#share');
+    if (!btn) return;
+    if (!btn._origLabel) btn._origLabel = btn.textContent;
+    btn.textContent = label;
+    clearTimeout(btn._shareTimer);
+    btn._shareTimer = setTimeout(() => {
+      btn.textContent = btn._origLabel || 'Share card';
+    }, 1600);
   }
 
   function share() {
@@ -833,6 +1211,7 @@
       if (coarse && navigator.canShare && navigator.canShare({ files: [file] })) {
         try {
           await navigator.share({ files: [file], title: 'Base Rate card' });
+          flashShare('Shared!');
           return;
         } catch (e) {
           if (e && e.name === 'AbortError') return;
@@ -844,6 +1223,7 @@
       document.body.appendChild(a);
       a.click();
       a.remove();
+      flashShare('Saved PNG!');
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     }, 'image/png');
   }
@@ -915,6 +1295,46 @@
     if (question) askCohort(question);
   });
 
+  document.querySelectorAll('.ask-suggest').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const q = (btn.dataset.q || '').trim();
+      if (!q) return;
+      $('#askq').value = q;
+      askCohort(q);
+    });
+  });
+
+  const focusBtn = $('#hero-launch-btn');
+  if (focusBtn) {
+    focusBtn.addEventListener('click', () => {
+      setTimeout(() => {
+        const addrEl = $('#addr');
+        if (addrEl) addrEl.focus({ preventScroll: true });
+      }, 280);
+    });
+  }
+
+  const dockItems = Array.from(document.querySelectorAll('.dock-item'));
+  if (dockItems.length) {
+    const updateDock = () => {
+      const cutoff = window.innerHeight * 0.42;
+      let activeId = 'overview';
+      ['overview', 'scorer', 'ask', 'calibration', 'method'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el && el.getBoundingClientRect().top <= cutoff) activeId = id;
+      });
+      dockItems.forEach((item) => {
+        item.classList.toggle('is-active', item.dataset.dock === activeId);
+      });
+    };
+    window.addEventListener('scroll', updateDock, { passive: true });
+    dockItems.forEach((item) => {
+      item.addEventListener('click', () => {
+        dockItems.forEach((d) => d.classList.toggle('is-active', d === item));
+      });
+    });
+  }
+
   $('#chips').addEventListener('click', (e) => {
     const chip = e.target.closest('.chip');
     if (!chip) return;
@@ -959,10 +1379,13 @@
     if (Date.now() - state.readAt > REREAD_MS) load(state.address, { silent: true });
   });
 
-  /* the chips and the live count follow the server's 15-minute refresh */
+  /* the chips and the live count follow the server's 15-minute refresh; registry scale polls every 30s */
   setInterval(() => {
     if (document.visibilityState === 'visible') refreshFeatured();
   }, 5 * 60000);
+  setInterval(() => {
+    if (document.visibilityState === 'visible') refreshHealth();
+  }, 30000);
 
   let resizeT = null;
   let lastWidth = window.innerWidth;
@@ -980,21 +1403,21 @@
     if (!first) return false;
     if (first.pool.data === 'cohort_snapshot') {
       /* an offline snapshot opens at the age it was scored at, like its chip */
-      load(first.pool.address, { age: first.pool.age_hours });
+      load(first.pool.address, { age: first.pool.age_hours, preserveUrl: true });
       return true;
     }
     state.age = null;
     /* the copy was read when the server read it, not now */
     const readAt = Date.parse(first.pool.as_of) - state.skew;
     render(first, isFinite(readAt) ? Math.min(readAt, Date.now()) : undefined);
-    history.replaceState(null, '', cardUrl(first.pool.address));
-    /* the featured copy can be minutes old: re-read it now */
+    /* the featured copy can be minutes old: re-read it now without altering the landing URL */
     load(first.pool.address, { silent: true });
     return true;
   }
 
   async function boot() {
     setActions(null);
+    refreshHealth();
     const params = new URLSearchParams(location.search);
     const wanted = params.get('pool');
     if (wanted) {

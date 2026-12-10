@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Base Rate — survival odds for any Solana token</title>
-<meta name="description" content="Calibrated survival odds for any Solana token at its current age: the 500 past pools that looked most like it, and what happened next.">
+<meta name="description" content="Calibrated survival odds for any Solana token at its current age: the 500 past pools that looked most like it, out-of-sample benchmark proof, and what happened next.">
 <meta name="theme-color" content="#141416">
 <meta property="og:title" content="Base Rate — survival odds for any Solana token">
 <meta property="og:description" content="Paste a pool. See what the 500 pools most like it did next.">
@@ -17,122 +17,525 @@
 <body>
 
 <header class="top">
-  <a class="brand" href="/">Base Rate<span class="brand-mark" aria-hidden="true">β</span></a>
-  <div class="top-right">
-    <span class="pulse" id="pulse" aria-hidden="true"></span>
-    <span class="top-status" id="status">connecting</span>
-    <a class="top-link" href="#method">method</a>
+  <div class="top-inner">
+    <a class="brand" href="#overview">Base Rate<span class="brand-mark" aria-hidden="true">β</span></a>
+    <nav class="nav-links" aria-label="Primary navigation">
+      <a href="#scorer">Scorer</a>
+      <a href="#calibration">Calibration</a>
+      <a href="#business">Pricing</a>
+      <a href="#method">Method</a>
+    </nav>
+    <div class="top-right">
+      <div class="status-pill">
+        <span class="pulse" id="pulse" aria-hidden="true"></span>
+        <span class="top-status" id="status">connecting</span>
+      </div>
+      <a class="nav-cta" href="/dashboard">Dashboard</a>
+    </div>
   </div>
+  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
 </header>
+
+<section class="hero" id="overview">
+  <div class="hero-stage" aria-hidden="true">
+    <canvas id="hero-canvas"></canvas>
+    <div class="hero-vignette"></div>
+  </div>
+
+  <div class="hero-inner">
+    <div class="hero-copy">
+      <p class="eyebrow">Solana · Pre-Trade Risk Infrastructure · Lookalike v1</p>
+      <h1>Survival odds for any token, <em>at the age you meet it.</em></h1>
+      <p class="sub">Base Rate locates the 500 past pools on the same launchpad with matching age and closed-candle readings, strips out survivorship bias, and publishes calibrated mortality odds with Wilson 95% intervals.</p>
+
+      <div class="hero-actions">
+        <a class="cta-primary" href="#scorer" id="hero-launch-btn">Launch Live Scorer</a>
+        <a class="cta-secondary" href="#calibration">View Calibration Proof</a>
+        <a class="cta-ghost" href="https://t.me/baserate_solana_bot" target="_blank" rel="noopener">Telegram Bot ↗</a>
+      </div>
+
+      <div class="hero-attribution" aria-label="Data source and ecosystem attribution">
+        <a class="cg-pill" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">
+          <img src="/brand/coingecko-mark.svg" alt="CoinGecko" width="18" height="18">
+          <span>Powered by <strong>CoinGecko API</strong></span>
+        </a>
+        <a class="cg-pill" href="https://solana.com" target="_blank" rel="noopener noreferrer">
+          <img src="/brand/solana-mark.png" alt="Solana" width="18" height="18" class="sol-mark">
+          <span>Built on <strong>Solana</strong></span>
+        </a>
+        <a class="cg-pill" href="https://www.geckoterminal.com" target="_blank" rel="noopener noreferrer">
+          <span>On-chain data via <strong>GeckoTerminal</strong> ↗</span>
+        </a>
+      </div>
+
+      <div class="proof-bar" aria-label="Live registry scale">
+        <div class="proof-stat">
+          <b id="stat-registry">—</b>
+          <span id="stat-registry-sub">Solana pools recorded at birth</span>
+        </div>
+        <div class="proof-stat">
+          <b id="stat-unbiased">—</b>
+          <span id="stat-unbiased-sub">Survivorship-free cohort</span>
+        </div>
+        <div class="proof-stat">
+          <b id="stat-brier">0.07363</b>
+          <span id="stat-brier-sub">Held-out Brier (+10.3% skill)</span>
+        </div>
+        <div class="proof-stat">
+          <b>&lt; 3 pts</b>
+          <span>Calibration error (N &ge; 100)</span>
+        </div>
+      </div>
+    </div>
+
+    <aside class="hero-panel" aria-label="Out-of-sample benchmark summary">
+      <div class="hp-head">
+        <span class="hp-tag">HELD-OUT BENCHMARK</span>
+        <span class="hp-pill">1,483 Test Pools</span>
+      </div>
+      <div class="hp-metric">
+        <strong>+10.3%</strong>
+        <span>Brier skill over launchpad baseline (<b>0.07363</b> vs 0.08211) on out-of-sample births</span>
+      </div>
+      <div class="hp-bins">
+        <div class="hp-bin">
+          <div class="hp-bin-row"><span>0.80–0.85 bin · N=138</span><b>+0.9 pts</b></div>
+          <div class="hp-bar"><span style="width:84.1%"></span></div>
+          <small>Predicted 83.2% · Actual 84.1%</small>
+        </div>
+        <div class="hp-bin">
+          <div class="hp-bin-row"><span>0.90–0.95 bin · N=480</span><b>-2.0 pts</b></div>
+          <div class="hp-bar"><span style="width:91.7%"></span></div>
+          <small>Predicted 93.7% · Actual 91.7%</small>
+        </div>
+        <div class="hp-bin">
+          <div class="hp-bin-row"><span>0.95–1.00 bin · N=665</span><b>-0.4 pts</b></div>
+          <div class="hp-bar"><span style="width:97.4%"></span></div>
+          <small>Predicted 97.8% · Actual 97.4%</small>
+        </div>
+      </div>
+      <div class="hp-foot">
+        <span>Zero future leakage</span>
+        <span>N &lt; 300 censored</span>
+        <span>Devnet Memo verifiable</span>
+      </div>
+    </aside>
+  </div>
+</section>
 
 <main>
 
-  <section class="lede">
-    <p class="eyebrow">Solana · pre-trade check</p>
-    <h1>Survival odds for any token,<br><em>at the age you meet it.</em></h1>
-    <p class="sub">Base Rate finds the 500 past pools that looked most like this one at the
-      same age, in the same launchpad, and reports what happened next.</p>
+  <section class="workspace" id="scorer" aria-label="Interactive pool scorer workspace">
+    <div class="scorer-bar">
+      <div class="deck-head">
+        <span class="sec-kicker">01 / Live Pool Scorer</span>
+        <p class="deck-sub">Paste any Solana DEX pool address or pick a live token below to score point-in-time cohort odds.</p>
+      </div>
+
+      <form class="find" id="find" autocomplete="off" role="search">
+        <label class="sr-only" for="addr">Solana pool address</label>
+        <input id="addr" name="address" placeholder="Paste a Solana pool address"
+               spellcheck="false" autocapitalize="off" autocorrect="off" inputmode="text">
+        <button type="submit">Score it</button>
+      </form>
+
+      <div class="chips-wrap">
+        <div class="chips" id="chips" role="group" aria-label="Live pools"></div>
+      </div>
+    </div>
+
+    <article class="card" id="card" aria-busy="true">
+      <header class="card-head">
+        <div>
+          <div class="sym-row">
+            <span class="sym" id="sym">—</span>
+            <span class="pad" id="pad" hidden></span>
+          </div>
+          <p class="meta" id="meta">Loading pool…</p>
+        </div>
+        <div class="age-box">
+          <span class="age" id="age">—</span>
+          <span class="age-lab">old</span>
+        </div>
+      </header>
+
+      <div class="card-hero-grid">
+        <div class="card-odds-col">
+          <div class="odds">
+            <div class="big" id="big"><span class="skeleton">··%</span></div>
+            <p class="verdict" id="verdict">Reading the labelled cohort…</p>
+            <p class="sr-only" id="announce" aria-live="polite"></p>
+            <p class="ci" id="ci"></p>
+          </div>
+          <div class="strip" id="strip7d" hidden></div>
+        </div>
+
+        <div class="card-facts-col">
+          <div class="match" id="match" hidden>
+            <p class="match-lab" id="match-lab"></p>
+            <ul class="match-list" id="match-list"></ul>
+          </div>
+          <section class="exit" id="exit" hidden></section>
+        </div>
+      </div>
+
+      <div class="card-charts">
+        <figure class="life" id="life-fig">
+          <figcaption>
+            <span class="fig-lab" id="life-lab">The launchpad's life curve</span>
+            <span class="fig-sub" id="life-sub"></span>
+          </figcaption>
+          <div class="chart-wrap" id="chart"></div>
+          <p class="readout" id="readout"></p>
+        </figure>
+
+        <figure class="life" id="price-fig">
+          <figcaption>
+            <span class="fig-lab">Median price path</span>
+            <span class="fig-sub" id="price-sub"></span>
+          </figcaption>
+          <div class="chart-wrap" id="pricechart"></div>
+          <p class="readout" id="pricereadout"></p>
+        </figure>
+      </div>
+
+      <div class="card-attribution">
+        <a class="cg-source" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">
+          <img src="/brand/coingecko-dark.png" alt="CoinGecko API" height="18">
+          <span>Data provided by CoinGecko API</span>
+        </a>
+        <a class="gt-source" id="gtlink" href="https://www.geckoterminal.com" target="_blank" rel="noopener noreferrer">
+          On-chain pool &amp; OHLCV via GeckoTerminal ↗
+        </a>
+      </div>
+
+      <div class="card-actions">
+        <button class="btn" id="rescore" type="button">Rescore</button>
+        <button class="btn" id="share" type="button">Share card</button>
+        <button class="btn ghost" id="apibtn" type="button" aria-expanded="false"
+                aria-controls="apipop">Show the API</button>
+        <span class="as-of" id="asof"></span>
+      </div>
+
+      <div class="api-pop" id="apipop" hidden>
+        <p class="api-lab">One GET, no auth, same numbers as the card:</p>
+        <pre><code id="apicode"></code></pre>
+        <div class="api-row">
+          <a id="apilink" href="#" target="_blank" rel="noopener">Open the JSON</a>
+          <button class="copy" id="apicopy" type="button">Copy curl</button>
+        </div>
+      </div>
+    </article>
+
+    <div class="workspace-lower">
+      <section class="ask" id="ask" aria-labelledby="ask-title">
+        <div class="ask-head">
+          <h2 id="ask-title">Ask the cohort</h2>
+          <p>Plain English to read-only SQL. Every answer shows sample size N and exact query.</p>
+        </div>
+        <form class="ask-form" id="askform" autocomplete="off">
+          <label class="sr-only" for="askq">Ask the cohort</label>
+          <input id="askq" name="q" maxlength="500" spellcheck="false"
+                 placeholder="Ask cohort stats (e.g. dead@24h by launchpad)">
+          <button type="submit">Ask</button>
+        </form>
+        <div class="ask-suggests" aria-label="Suggested cohort questions">
+          <button type="button" class="ask-suggest" data-q="which launchpad has the lowest dead@24h for tokens under $100k mcap?">Lowest dead@24h &lt;$100k</button>
+          <button type="button" class="ask-suggest" data-q="what is the dead@24h rate for pump-fun pools?">Pump.fun dead@24h</button>
+          <button type="button" class="ask-suggest" data-q="compare launchpads by worst dead@7d">Compare worst dead@7d</button>
+        </div>
+        <div class="ask-result" id="askresult" hidden aria-live="polite">
+          <p class="ask-answer" id="askanswer"></p>
+          <details class="ask-query">
+            <summary>Query run</summary>
+            <pre><code id="asksql"></code></pre>
+          </details>
+        </div>
+      </section>
+
+      <div class="deck-card">
+        <div class="dc-row">
+          <span class="dc-title">Edge &amp; Agent Access</span>
+          <span class="dc-badge">No Auth GET</span>
+        </div>
+        <p class="dc-copy">Run Base Rate inside trading bots, Telegram chats, or Solana Blinks with identical deterministic cohort outputs.</p>
+        <div class="dc-links">
+          <a href="https://t.me/baserate_solana_bot" target="_blank" rel="noopener">@baserate_solana_bot ↗</a>
+          <a href="/actions.json" target="_blank" rel="noopener">Solana Actions ↗</a>
+          <a href="/api/health" target="_blank" rel="noopener">/api/health ↗</a>
+        </div>
+      </div>
+    </div>
   </section>
 
-  <form class="find" id="find" autocomplete="off" role="search">
-    <label class="sr-only" for="addr">Solana pool address</label>
-    <input id="addr" name="address" placeholder="Paste a pool address"
-           spellcheck="false" autocapitalize="off" autocorrect="off" inputmode="text">
-    <button type="submit">Score it</button>
-  </form>
-  <div class="chips" id="chips" role="group" aria-label="Live pools"></div>
-
-  <section class="ask" id="ask" aria-labelledby="ask-title">
-    <div class="ask-head">
-      <h2 id="ask-title">Ask the cohort</h2>
-      <p>Plain English in, registry numbers out. Every answer shows its N and the query it ran.</p>
+  <section class="calibration" id="calibration">
+    <div class="section-head">
+      <span class="sec-kicker">02 / Empirical Verification</span>
+      <h2>Out-of-sample 24h calibration</h2>
+      <p>Every model claim is graded on unseen future births (29 Nov births scored at age 6h for status at 30h). Uncalibrated regions stay explicitly flagged instead of overstating precision.</p>
     </div>
-    <form class="ask-form" id="askform" autocomplete="off">
-      <label class="sr-only" for="askq">Ask the cohort</label>
-      <input id="askq" name="q" maxlength="500" spellcheck="false"
-             placeholder="which launchpad has the lowest dead@24h for tokens under $100k mcap?">
-      <button type="submit">Ask</button>
-    </form>
-    <div class="ask-result" id="askresult" hidden aria-live="polite">
-      <p class="ask-answer" id="askanswer"></p>
-      <details class="ask-query">
-        <summary>Query run</summary>
-        <pre><code id="asksql"></code></pre>
+
+    <div class="cal-kpis">
+      <div class="cal-kpi">
+        <span class="ck-lab">Test Cohort Size</span>
+        <strong>1,483 pools</strong>
+        <small>Strict out-of-sample evaluation</small>
+      </div>
+      <div class="cal-kpi">
+        <span class="ck-lab">Model Brier Score</span>
+        <strong>0.07363</strong>
+        <small>vs 0.08211 launchpad baseline</small>
+      </div>
+      <div class="cal-kpi">
+        <span class="ck-lab">Brier Skill Score</span>
+        <strong class="mint">+10.33%</strong>
+        <small>Gain over launchpad baseline</small>
+      </div>
+      <div class="cal-kpi">
+        <span class="ck-lab">Dense Bin Accuracy</span>
+        <strong>Within 3 pts</strong>
+        <small>Every N &ge; 100 bucket calibrated</small>
+      </div>
+    </div>
+
+    <div class="cal-table-wrap">
+      <table class="cal-table">
+        <thead>
+          <tr>
+            <th>Predicted Bin</th>
+            <th>N Pools</th>
+            <th>Mean Predicted</th>
+            <th>Actual Dead</th>
+            <th>Gap (pts)</th>
+            <th>Actual 95% CI</th>
+            <th>Grade</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td data-label="Predicted Bin">0.80 – 0.85</td>
+            <td data-label="Test Pools (N)">138</td>
+            <td data-label="Predicted Dead">83.2%</td>
+            <td data-label="Actual Dead">84.1%</td>
+            <td data-label="Gap" class="pos">+0.9 pts</td>
+            <td data-label="Actual 95% CI">[0.770, 0.892]</td>
+            <td data-label="Grade"><span class="pill-ok">Calibrated</span></td>
+          </tr>
+          <tr>
+            <td data-label="Predicted Bin">0.85 – 0.90</td>
+            <td data-label="Test Pools (N)">95</td>
+            <td data-label="Predicted Dead">88.2%</td>
+            <td data-label="Actual Dead">91.6%</td>
+            <td data-label="Gap" class="warn">+3.3 pts</td>
+            <td data-label="Actual 95% CI">[0.843, 0.957]</td>
+            <td data-label="Grade"><span class="pill-warn">N &lt; 100 tail</span></td>
+          </tr>
+          <tr>
+            <td data-label="Predicted Bin">0.90 – 0.95</td>
+            <td data-label="Test Pools (N)">480</td>
+            <td data-label="Predicted Dead">93.7%</td>
+            <td data-label="Actual Dead">91.7%</td>
+            <td data-label="Gap" class="pos">-2.0 pts</td>
+            <td data-label="Actual 95% CI">[0.888, 0.938]</td>
+            <td data-label="Grade"><span class="pill-ok">Calibrated</span></td>
+          </tr>
+          <tr>
+            <td data-label="Predicted Bin">0.95 – 1.00</td>
+            <td data-label="Test Pools (N)">665</td>
+            <td data-label="Predicted Dead">97.8%</td>
+            <td data-label="Actual Dead">97.4%</td>
+            <td data-label="Gap" class="pos">-0.4 pts</td>
+            <td data-label="Actual 95% CI">[0.959, 0.984]</td>
+            <td data-label="Grade"><span class="pill-ok">Calibrated</span></td>
+          </tr>
+          <tr>
+            <td data-label="Predicted Bin">0.75 – 0.80</td>
+            <td data-label="Test Pools (N)">86</td>
+            <td data-label="Predicted Dead">78.5%</td>
+            <td data-label="Actual Dead">60.5%</td>
+            <td data-label="Gap" class="warn">-18.0 pts</td>
+            <td data-label="Actual 95% CI">[0.499, 0.701]</td>
+            <td data-label="Grade"><span class="pill-warn">Sparse / uncalibrated (N &lt; 100)</span></td>
+          </tr>
+          <tr>
+            <td data-label="Predicted Bin">0.50 – 0.75</td>
+            <td data-label="Test Pools (N)">19</td>
+            <td data-label="Predicted Dead">69.2%</td>
+            <td data-label="Actual Dead">26.3%</td>
+            <td data-label="Gap" class="warn">-42.9 pts</td>
+            <td data-label="Actual 95% CI">N &lt; 100 sparse tail</td>
+            <td data-label="Grade"><span class="pill-warn">Sparse / uncalibrated (N &lt; 100)</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="usecases" id="usecases">
+    <div class="section-head">
+      <span class="sec-kicker">03 / Ecosystem Surfaces</span>
+      <h2>Built for traders, agents, and Solana wallets</h2>
+    </div>
+    <div class="uc-grid">
+      <article class="uc-card">
+        <span class="uc-num">01</span>
+        <h3>Pre-Trade Risk Sizing</h3>
+        <p>Check 24h mortality risk, median launchpad decay curves, and exit activity before sizing thin long-tail DEX entries.</p>
+        <a href="#scorer">Score a token live →</a>
+      </article>
+      <article class="uc-card">
+        <span class="uc-num">02</span>
+        <h3>Deterministic JSON &amp; NL-SQL API</h3>
+        <p>Zero-auth REST endpoints return point-in-time feature readings, Wilson intervals, and SQL provenance ready for autonomous execution bots.</p>
+        <a href="/api/health" target="_blank" rel="noopener">Inspect /api/health ↗</a>
+      </article>
+      <article class="uc-card">
+        <span class="uc-num">03</span>
+        <h3>Telegram Bot &amp; Solana Blinks</h3>
+        <p>Paste any contract or pool directly into Telegram or unfurl interactive Action cards natively across Solana-compatible feeds.</p>
+        <a href="https://t.me/baserate_solana_bot" target="_blank" rel="noopener">Open @baserate_solana_bot ↗</a>
+      </article>
+    </div>
+  </section>
+
+  <section class="business" id="business">
+    <div class="section-head">
+      <span class="sec-kicker">04 / Business Model &amp; API Pricing</span>
+      <h2>Open wedge on web. Metered APIs on Mainnet USDC.</h2>
+      <p>Public cards and Blinks drive organic discovery; trading bots, terminals, and DEX teams pay in Solana Mainnet USDC for high-rate pre-trade risk APIs and SQL cohort queries.</p>
+    </div>
+
+    <div class="biz-grid">
+      <article class="biz-card">
+        <div class="biz-body">
+          <div class="biz-top">
+            <span class="biz-stage is-live">Free Sandbox</span>
+            <span class="biz-tier-tag">Traders &amp; Prototypes</span>
+          </div>
+          <div class="biz-head">
+            <h3>Explorer API</h3>
+            <div class="biz-price-row">
+              <span class="biz-amount">0 USDC</span>
+              <span class="biz-unit">/ forever w/ Solflare</span>
+            </div>
+          </div>
+          <p class="biz-desc">Verify calibrated survival odds and prototype bots with instant self-serve keys.</p>
+          <ul class="biz-list">
+            <li>500 req / day · 60 RPM (cached &amp; /api/ask)</li>
+            <li>Live CoinGecko builds: shared 10-burst/IP</li>
+            <li>Wilson 95% CIs &amp; Solana Blinks</li>
+            <li>Up to 3 active keys per wallet</li>
+          </ul>
+        </div>
+        <a class="biz-cta" href="/dashboard?tier=free">Start Free →</a>
+      </article>
+
+      <article class="biz-card is-featured">
+        <div class="biz-body">
+          <div class="biz-top">
+            <span class="biz-stage is-live">14-Day Free Trial</span>
+            <span class="biz-tier-tag">Bots &amp; AI Agents</span>
+          </div>
+          <div class="biz-head">
+            <h3>Pro Agent API</h3>
+            <div class="biz-price-row">
+              <span class="biz-amount">0 USDC</span>
+              <span class="biz-unit">/ 14d free trial (then 10 USDC pass)</span>
+            </div>
+          </div>
+          <p class="biz-desc">Pre-trade circuit breaker for sniper bots, copy-trading terminals, and agents.</p>
+          <ul class="biz-list">
+            <li>50,000 req / day · 300 RPM (cached &amp; /api/ask)</li>
+            <li>Live CoinGecko builds: shared 10-burst/IP</li>
+            <li>14-day full Pro trial w/ Solflare</li>
+            <li>Paid pass activates after on-chain USDC confirmation</li>
+          </ul>
+        </div>
+        <a class="biz-cta is-primary" href="/dashboard?tier=pro&amp;trial=1">Start 14-Day Free Trial →</a>
+      </article>
+
+      <article class="biz-card">
+        <div class="biz-body">
+          <div class="biz-top">
+            <span class="biz-stage">Enterprise API</span>
+            <span class="biz-tier-tag">DEXs &amp; Quant Funds</span>
+          </div>
+          <div class="biz-head">
+            <h3>High-Volume API</h3>
+            <div class="biz-price-row">
+              <span class="biz-amount">50 USDC</span>
+              <span class="biz-unit">/ Mainnet USDC</span>
+            </div>
+          </div>
+          <p class="biz-desc">High-volume authenticated access to /api/score, /api/pool, and /api/ask cohort queries for DEX UIs, wallets, and quant desks.</p>
+          <ul class="biz-list">
+            <li>500,000 req / day · 1,200 RPM (cached &amp; /api/ask)</li>
+            <li>Live CoinGecko builds: shared 10-burst/IP</li>
+            <li id="stat-ledger">62k+ survivorship-free cohort via /api/ask</li>
+            <li>Wilson 95% CIs, Blinks &amp; Devnet proof trail</li>
+          </ul>
+        </div>
+        <a class="biz-cta" href="/dashboard?tier=enterprise&amp;checkout=1">Buy Enterprise · 50 USDC →</a>
+      </article>
+    </div>
+  </section>
+
+  <section class="faq" id="faq">
+    <div class="section-head">
+      <span class="sec-kicker">05 / Common Questions</span>
+      <h2>Clear answers on methodology, data integrity, and business</h2>
+    </div>
+
+    <div class="faq-grid">
+      <details class="faq-item" open>
+        <summary>How does Base Rate complement CoinGecko &amp; GeckoTerminal data?</summary>
+        <div class="faq-body">
+          <p>CoinGecko Pro On-chain API and GeckoTerminal give traders rich live discovery, liquidity metrics, and OHLCV candles across Solana DEXs. Base Rate builds directly on top of those CoinGecko birth feeds—recording every pool at birth (including pools that stop trading), matching 500 nearest launchpad-and-age lookalikes from closed candles, and publishing calibrated survival odds with Wilson 95% intervals.</p>
+        </div>
+      </details>
+
+      <details class="faq-item" open>
+        <summary>Does the scoring model leak future candle data?</summary>
+        <div class="faq-body">
+          <p>No. Every feature is computed strictly from 15-minute candles already closed at or before the pool's query age. Held-out validation on separate birth days (1,483 unseen test pools) scored a 0.07363 Brier score vs. 0.08211 launchpad baseline (+10.33% skill), with every N &ge; 100 calibration bin within 3 percentage points.</p>
+        </div>
+      </details>
+
+      <details class="faq-item">
+        <summary>Why are odds hidden when lookalikes are below 300?</summary>
+        <div class="faq-body">
+          <p>Precision without sufficient sample size is false confidence. When fewer than 300 comparable pools have an observable 24-hour or 7-day outcome at that age, Base Rate explicitly withholds the rate instead of extrapolating, and similarly locks the 7-day horizon until 300 lookalikes have a full week of closed candles.</p>
+        </div>
+      </details>
+
+      <details class="faq-item">
+        <summary>How do CoinGecko API, GeckoTerminal, and Solana work together?</summary>
+        <div class="faq-body">
+          <p>CoinGecko Pro On-chain API and GeckoTerminal supply birth pool discovery, <code>pools/multi</code> metadata, and 15-minute OHLCV candles behind both the offline cohort and live cards. On Solana, Base Rate distributes natively via Solana Actions / Blinks (<code>/actions.json</code>), Telegram (<code>@baserate_solana_bot</code>), and forward prediction hashes logged to Solana Devnet Memo.</p>
+        </div>
+      </details>
+
+      <details class="faq-item">
+        <summary>Why would teams pay when the web card and GET endpoint are free?</summary>
+        <div class="faq-body">
+          <p>Public cards and anonymous requests act as an open distribution wedge capped at 60 RPM per IP. Commercial keys unlock up to 500,000 req/day and 1,200 RPM across cached <code>/api/score</code>, <code>/api/pool</code>, and <code>/api/ask</code> cohort queries (while uncached live CoinGecko builds still share the 10-burst per-IP limit); custom institutional integrations or data licensing are available separately via <a href="mailto:hello@sieralabs.com" class="inline-link">hello@sieralabs.com</a>.</p>
+        </div>
+      </details>
+
+      <details class="faq-item">
+        <summary>Can existing analytics tools easily replicate the dataset?</summary>
+        <div class="faq-body">
+          <p>Public DEX dashboards typically prune dead pools after a few days, making unbiased historical cohorts hard to backfill later. Continuous birth capture paired with forward on-chain prediction hashes builds a compounding time-series moat that grows stronger every day the indexer runs.</p>
+        </div>
       </details>
     </div>
   </section>
 
-  <article class="card" id="card" aria-busy="true">
-
-    <div class="card-head">
-      <div class="id">
-        <div class="sym-row">
-          <h2 class="sym" id="sym">Loading</h2>
-          <span class="pad" id="pad">—</span>
-        </div>
-        <p class="meta" id="meta">waiting for the engine</p>
-      </div>
-      <div class="age-box">
-        <span class="age" id="age">—</span>
-        <span class="age-lab">old</span>
-      </div>
-    </div>
-
-    <div class="odds">
-      <div class="big" id="big"><span class="skeleton">00</span></div>
-      <p class="verdict" id="verdict">Reading the labelled cohort…</p>
-      <p class="sr-only" id="announce" aria-live="polite"></p>
-      <p class="ci" id="ci"></p>
-    </div>
-
-    <div class="match" id="match" hidden>
-      <p class="match-lab" id="match-lab"></p>
-      <ul class="match-list" id="match-list"></ul>
-    </div>
-
-    <div class="strip" id="strip7d" hidden></div>
-
-    <figure class="life" id="life-fig">
-      <figcaption>
-        <span class="fig-lab" id="life-lab">The launchpad's life curve</span>
-        <span class="fig-sub" id="life-sub"></span>
-      </figcaption>
-      <div class="chart-wrap" id="chart"></div>
-      <p class="readout" id="readout"></p>
-    </figure>
-
-    <figure class="life" id="price-fig">
-      <figcaption>
-        <span class="fig-lab">Median price path</span>
-        <span class="fig-sub" id="price-sub"></span>
-      </figcaption>
-      <div class="chart-wrap" id="pricechart"></div>
-      <p class="readout" id="pricereadout"></p>
-    </figure>
-
-    <section class="exit" id="exit" hidden></section>
-
-    <div class="card-actions">
-      <button class="btn" id="rescore" type="button">Rescore</button>
-      <button class="btn" id="share" type="button">Share card</button>
-      <button class="btn ghost" id="apibtn" type="button" aria-expanded="false"
-              aria-controls="apipop">Show the API</button>
-      <span class="as-of" id="asof"></span>
-    </div>
-
-    <div class="api-pop" id="apipop" hidden>
-      <p class="api-lab">One GET, no auth, same numbers as the card:</p>
-      <pre><code id="apicode"></code></pre>
-      <div class="api-row">
-        <a id="apilink" href="#" target="_blank" rel="noopener">Open the JSON</a>
-        <button class="copy" id="apicopy" type="button">Copy curl</button>
-      </div>
-    </div>
-
-  </article>
-
   <section class="method" id="method">
-    <h2>How the number is made</h2>
+    <div class="section-head">
+      <span class="sec-kicker">06 / Methodology &amp; Provenance</span>
+      <h2>How the number is made</h2>
+    </div>
 
     <div class="m-grid">
       <div class="m-item">
@@ -165,7 +568,9 @@
         <p><span id="prov-pools">—</span> Solana pools recorded at birth;
           <span id="prov-cohort">—</span> survivorship-free pools labelled with candles
           back the engine, <span id="prov-lp">—</span> of them on
-          <span id="prov-pad">this launchpad</span>. Live cards read CoinGecko:
+          <span id="prov-pad">this launchpad</span>. Live cards read
+          <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">CoinGecko API</a>
+          and <a href="https://www.geckoterminal.com" target="_blank" rel="noopener noreferrer">GeckoTerminal</a>:
           15-minute candles, the same pull the forward test scores, and pool data,
           each cached for two minutes; one <code>pools/multi</code> call refreshes the
           featured pools every 15 minutes. A card is cached for one minute;
@@ -182,12 +587,77 @@
 
 </main>
 
-<footer class="foot">
-  <span>Base Rate · SIERA Labs</span>
-  <span class="foot-sep">/</span>
-  <span>CoinGecko × Superteam · Trading track</span>
+<footer class="foot" id="integrations">
+  <div class="foot-grid">
+    <div class="foot-brand">
+      <a class="brand" href="#overview">Base Rate<span class="brand-mark" aria-hidden="true">β</span></a>
+      <p>Empirical survival oracle for Solana tokens. Built by SIERA Labs for the <a href="https://superteam.fun" target="_blank" rel="noopener noreferrer" class="inline-link">Superteam</a> × CoinGecko Trading Track.</p>
+      <div class="foot-badges">
+        <a class="cg-footer-badge" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">
+          <img src="/brand/coingecko-dark.png" alt="CoinGecko API" height="20">
+          <span>Data provided by CoinGecko API</span>
+        </a>
+        <a class="cg-footer-badge" href="https://solana.com" target="_blank" rel="noopener noreferrer">
+          <img src="/brand/solana-mark.png" alt="Solana" width="18" height="18" class="sol-mark">
+          <span>Built on Solana</span>
+        </a>
+      </div>
+    </div>
+    <div class="foot-col">
+      <h3>Product</h3>
+      <a href="#scorer">Live Pool Scorer</a>
+      <a href="#ask">Ask the Cohort SQL</a>
+      <a href="#calibration">Held-Out Calibration</a>
+      <a href="#business">Business Model</a>
+      <a href="/dashboard">Developer Dashboard</a>
+      <a href="#faq">FAQ</a>
+      <a href="#method">Methodology</a>
+    </div>
+    <div class="foot-col">
+      <h3>Ecosystem &amp; Source</h3>
+      <a href="https://github.com/sieralabs/baserate" target="_blank" rel="noopener">GitHub · sieralabs/baserate ↗</a>
+      <a href="https://t.me/baserate_solana_bot" target="_blank" rel="noopener">Telegram · @baserate_solana_bot ↗</a>
+      <a href="/actions.json" target="_blank" rel="noopener">Solana Actions · /actions.json ↗</a>
+      <a href="/api/health" target="_blank" rel="noopener">Live Telemetry · /api/health ↗</a>
+      <a href="mailto:hello@sieralabs.com">hello@sieralabs.com</a>
+    </div>
+  </div>
+  <div class="foot-bottom">
+    <span>Base Rate · SIERA Labs</span>
+    <span>
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">CoinGecko API</a>
+      × <a href="https://superteam.fun" target="_blank" rel="noopener noreferrer">Superteam</a>
+      · <a href="https://solana.com" target="_blank" rel="noopener noreferrer">Solana</a>
+      · <a href="https://www.geckoterminal.com" target="_blank" rel="noopener noreferrer">GeckoTerminal</a>
+    </span>
+  </div>
 </footer>
 
+<nav class="mobile-dock" aria-label="Mobile quick navigation">
+  <a href="#overview" class="dock-item is-active" data-dock="overview">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+    <span>Home</span>
+  </a>
+  <a href="#scorer" class="dock-item" data-dock="scorer">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+    <span>Score</span>
+  </a>
+  <a href="#ask" class="dock-item" data-dock="ask">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+    <span>Ask</span>
+  </a>
+  <a href="#calibration" class="dock-item" data-dock="calibration">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 19h16M7 15v-4M12 15V7M17 15v-7"/></svg>
+    <span>Proof</span>
+  </a>
+  <a href="#method" class="dock-item" data-dock="method">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+    <span>Method</span>
+  </a>
+</nav>
+
 <script src="/app.js" defer></script>
+<script src="/vendor/three.min.js" defer></script>
+<script src="/hero-three.js" defer></script>
 </body>
 </html>
