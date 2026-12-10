@@ -25,7 +25,7 @@ server with `--host 0.0.0.0 --port 3000 --trust-proxy`:
   other container on the Docker network. Delete any pre-existing subnet
   rule allowing `172.18.0.0/16` to port 3000 (`ufw status numbered` then
   `ufw delete <num>`) before enabling `--trust-proxy`, and allow only the
-  `coolify-proxy` container's IP (installed in step 3 below). **Proxy IP contract:** step 3 pins port `3000` to `coolify-proxy`'s current container IPv4 address — either configure a static IPv4 for `coolify-proxy` in its Docker Compose network configuration, or re-run step 3 and re-verify `https://baserate.sieralabs.com/api/health` whenever `coolify-proxy` is recreated or upgraded so a new container IP does not break the public route.
+  `coolify-proxy` container's IP to the host bridge address (installed in step 3 below). **Proxy IP contract:** step 3 pins port `3000` to `coolify-proxy`'s current container IPv4 address — either configure a static IPv4 for `coolify-proxy` in its Docker Compose network configuration, or re-run step 3 and re-verify `https://baserate.sieralabs.com/api/health` whenever `coolify-proxy` is recreated or upgraded so a new container IP does not break the public route.
 - `--trust-proxy` makes the per-client rate limiter use the last
   `X-Forwarded-For` hop instead of the Traefik container's own address.
   Only use it behind exactly one reverse proxy.
@@ -230,27 +230,39 @@ PY
   mv -T "$staging_dir" "$recovery_dir" || exit 1
 fi
 
-# 3. firewall before starting --trust-proxy: inspect coolify-proxy IP,
-#    insert the exact proxy allow as rule 1 BEFORE removing stale allowances, then
-#    remove stale port-3000 allow/limit rules below it. This ordering preserves proxy
-#    access if replacement is interrupted and puts the exemption ahead of any broad
-#    port-3000 DENY/REJECT rule. Note: re-run this block if coolify-proxy is recreated
-#    without a static IPv4.
+# 3. firewall before starting --trust-proxy: inspect the coolify-proxy IP and
+#    gateway, insert the exact proxy-to-origin allow as rule 1 BEFORE removing
+#    stale allowances, then remove stale port-3000 allow/limit rules below it.
+#    This ordering preserves proxy access if replacement is interrupted and puts
+#    the exemption ahead of any broad port-3000 DENY/REJECT rule. Note: re-run
+#    this block if coolify-proxy is recreated without a static IPv4.
 proxy_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{println}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$')
 if [ "$(printf '%s\n' "$proxy_ip" | grep -c .)" != "1" ]; then
   echo "expected exactly one coolify-proxy IPv4 address, got: $proxy_ip" >&2
   exit 1
 fi
-# If UFW skips this as a duplicate of a lower-priority rule, the validator below
-# aborts before deleting anything rather than risking a firewall gap; rerun retries
-# after a partially completed cutover still pass because the first inserted copy is
-# already rule 1. Mark the snapshot as live immediately before the first firewall
+origin_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{if .IPAddress}}{{.Gateway}}{{println}}{{end}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$')
+if [ "$(printf '%s\n' "$origin_ip" | grep -c .)" != "1" ]; then
+  echo "expected exactly one coolify-proxy gateway IPv4 address, got: $origin_ip" >&2
+  exit 1
+fi
+# The Traefik route and origin certificate are pinned to the Docker bridge host
+# address. Refuse a surprising network instead of opening the wrong destination.
+[ "$origin_ip" = "172.18.0.1" ] || { echo "unexpected coolify-proxy gateway: $origin_ip" >&2; exit 1; }
+# Use the narrow destination-specific rule so it is not suppressed as a duplicate
+# of an older wider `to any` proxy allowance that must be replaced. That older
+# lower-priority copy is removed only after this replacement is already rule 1.
+# If UFW skips insertion because this exact narrow rule already exists lower down,
+# the validator aborts before deleting anything rather than risking a firewall gap;
+# rerun retries after a partially completed cutover still pass when the first copy
+# is already rule 1. Mark the snapshot as live immediately before the first firewall
 # mutation; older snapshots without this marker are safe to refresh on retry.
 touch "$recovery_dir/cutover-started" || exit 1
-ufw insert 1 allow in from "$proxy_ip" to any port 3000 proto tcp || exit 1
-python3 - "$proxy_ip" <<'PY' || exit 1
+ufw insert 1 allow in from "$proxy_ip" to "$origin_ip" port 3000 proto tcp || exit 1
+python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
 import re, subprocess, sys
 proxy_ip = sys.argv[1]
+origin_ip = sys.argv[2]
 out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
 rule_re = re.compile(
     r"^\[\s*(?P<num>\d+)\]\s+"
@@ -269,21 +281,25 @@ for line in out.splitlines():
     src0 = src.split()[0] if src.split() else ""
     if src0.endswith("/32"):
         src0 = src0[:-3]
+    parts = dest.split()
+    dest_ip = parts[0].removesuffix("/32") if len(parts) > 1 else ""
+    port_spec = parts[-1] if parts else ""
     rules.append({
         "num": int(m.group("num")),
         "dest": dest,
+        "dest_ip": dest_ip,
         "action": m.group("action"),
         "direction": m.group("direction"),
         "src": src0,
-        "direct3000": dest in ("3000", "3000/tcp"),
+        "direct3000": port_spec in ("3000", "3000/tcp"),
     })
 desired = any(
     r["num"] == 1 and r["action"] == "ALLOW" and r["direction"] == "IN"
-    and r["direct3000"] and r["src"] == proxy_ip
+    and r["direct3000"] and r["src"] == proxy_ip and r["dest_ip"] == origin_ip
     for r in rules
 )
 if not desired:
-    sys.exit("exact coolify-proxy allow is not UFW rule 1; leaving stale port-3000 rules untouched")
+    sys.exit("exact coolify-proxy-to-origin allow is not UFW rule 1; leaving stale port-3000 rules untouched")
 stale = [
     r["num"] for r in rules
     if r["num"] != 1 and r["action"] in ("ALLOW", "LIMIT")
