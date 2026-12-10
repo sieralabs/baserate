@@ -2210,6 +2210,8 @@ class TestKeysAndBilling(unittest.TestCase):
         intent, ierr = legacy.create_billing_intent(self.wallet, "pro", "Migrate Me")
         self.assertIsNone(ierr)
 
+        with self.assertRaises(ValueError):
+            server.keystore_db_path(cache_dir, os.path.join(cache_dir, "state"))
         db_path = server.keystore_db_path(cache_dir, state_dir)
         self.assertEqual(db_path, os.path.join(state_dir, "api_keys.db"))
         migrated = server.keys.KeyStore(db_path)
@@ -4384,6 +4386,18 @@ class TestKeysHTTP(_TestAPIBase):
             self.assertEqual((r2.status, b2.get("api_key")), (200, issued.get("api_key")))
             self.assertEqual(calls["n"], 2)
 
+            # If that retry response is lost, the same cached recovery remains available
+            # until its normal expiry instead of forcing a rotation.
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", "/api/billing/confirm",
+                      body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig}),
+                      headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_rec"})
+            r3 = c.getresponse()
+            b3 = json.loads(r3.read())
+            c.close()
+            self.assertEqual((r3.status, b3.get("api_key")), (200, issued.get("api_key")))
+            self.assertEqual(calls["n"], 2)
+
         # Empty accountKeys from getTransaction triggers finalized getBlock recovery + unsigned reservation cancel race
         ks2 = server.keys.KeyStore(os.path.join(self.tmp, "missing_keys_race.db"))
         intent2, _ = ks2.create_billing_intent(wallet, "pro", "RaceCancel")
@@ -4437,7 +4451,7 @@ class TestKeysHTTP(_TestAPIBase):
                 conn.settimeout(0.5)
                 conn.recv(4096)
                 conn.sendall(b"HTTP/1.1 200 OK\r\nX-Partial: ")
-                for _ in range(20):
+                for _ in range(80):
                     time.sleep(0.03)
                     conn.sendall(b"a")
                 conn.sendall(b"\r\nContent-Length: 2\r\n\r\n{}")
@@ -4759,6 +4773,9 @@ class TestKeysHTTP(_TestAPIBase):
             c.close()
             self.assertEqual((r.status, body["error"]), (429, "key_quota_exceeded"))
             self.assertEqual(r.getheader("Retry-After"), "43200")
+
+        yesterday = (server.datetime.now(server.timezone.utc) - server.timedelta(days=1)).strftime("%Y-%m-%d")
+        self.assertEqual(server.Handler._utc_midnight_retry_s(yesterday), 1)
 
         pv = self.svc._provenance("pump-fun")
         self.assertIsNotNone(pv.get("engine_loaded_at"))

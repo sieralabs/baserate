@@ -129,7 +129,15 @@ def keystore_db_path(cache_dir=None, state_dir=None):
     file is left in place as a backup, while all new reads and writes use the
     persistent state path.
     """
-    state = os.path.abspath(state_dir or default_state_dir())
+    state = os.path.realpath(os.path.abspath(state_dir or default_state_dir()))
+    if cache_dir:
+        cache_real = os.path.realpath(os.path.abspath(cache_dir))
+        try:
+            inside_cache = os.path.commonpath((cache_real, state)) == cache_real
+        except ValueError:
+            inside_cache = False
+        if inside_cache:
+            raise ValueError("key state directory must not be inside the cache directory")
     os.makedirs(state, exist_ok=True)
     dst = os.path.join(state, "api_keys.db")
     if cache_dir:
@@ -1067,7 +1075,7 @@ class Handler(BaseHTTPRequestHandler):
                 stale_rc = [k for k, v in Handler._reconciled_keys.items() if v[1] <= now_m]
                 for k in stale_rc:
                     del Handler._reconciled_keys[k]
-                rc_hit = Handler._reconciled_keys.pop(ckey, None)
+                rc_hit = Handler._reconciled_keys.get(ckey)
             if _reconciled_current(rc_hit):
                 return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
 
@@ -1092,7 +1100,7 @@ class Handler(BaseHTTPRequestHandler):
             rc_hit = None
             with Handler._confirm_inflight_lock:
                 if not rotate:
-                    rc_hit = Handler._reconciled_keys.pop(ckey, None)
+                    rc_hit = Handler._reconciled_keys.get(ckey)
                 entry = None if rc_hit is not None else Handler._confirm_inflight.get(ckey)
                 if rc_hit is None and entry is None:
                     entry = {
@@ -1107,6 +1115,9 @@ class Handler(BaseHTTPRequestHandler):
             if rc_hit is not None:
                 if _reconciled_current(rc_hit):
                     return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
+                with Handler._confirm_inflight_lock:
+                    if Handler._reconciled_keys.get(ckey) == rc_hit:
+                        Handler._reconciled_keys.pop(ckey, None)
                 continue
             if leader:
                 confirm_sem = Handler._billing_confirm_sem
@@ -1322,7 +1333,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif st == "quota":
                         self._error(429, "key_quota_exceeded",
                                     f"daily quota ({rec['daily_limit']}) reached",
-                                    extra=[("Retry-After", str(self._utc_midnight_retry_s()))])
+                                    extra=[("Retry-After", str(self._utc_midnight_retry_s(rec.get("day") if isinstance(rec, dict) else None)))])
                     elif not kbook.allow(rec["id"], per_min=rec["rpm_limit"]):
                         self._error(429, "rate_limited",
                                     f"slow down: {rec['rpm_limit']} requests a minute")
@@ -1483,8 +1494,15 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write(f"{self.command} {shown} {status} {ms:.0f}ms\n")
 
     @staticmethod
-    def _utc_midnight_retry_s():
+    def _utc_midnight_retry_s(day=None):
         now = datetime.now(timezone.utc)
+        if day:
+            try:
+                quota_day = datetime.strptime(str(day), "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                reset = quota_day + timedelta(days=1)
+                return max(1, int((reset - now).total_seconds()))
+            except ValueError:
+                pass
         nxt = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         return max(1, int((nxt - now).total_seconds()))
 
@@ -1506,7 +1524,7 @@ class Handler(BaseHTTPRequestHandler):
             if st == "quota":
                 self._error(429, "key_quota_exceeded",
                             f"daily quota ({rec['daily_limit']}) reached",
-                            extra=[("Retry-After", str(self._utc_midnight_retry_s()))])
+                            extra=[("Retry-After", str(self._utc_midnight_retry_s(rec.get("day") if isinstance(rec, dict) else None)))])
                 return None, False
         return [
             ("X-RateLimit-Limit", str(rec["daily_limit"])),

@@ -490,7 +490,7 @@ def rpc_call(rpc_url, method, params, timeout=12):
     def _clamp_conn_connect(conn, base_connect):
         left = deadline_mono - time.monotonic()
         if left <= 0:
-            raise TimeoutError("verification_timed_out")
+            raise RPCConnectTimeoutError("verification_timed_out")
         conn.timeout = max(0.01, left)
         box = {"abandoned": False}
         if not _CONNECT_WORKER_SEM.acquire(timeout=left):
@@ -513,7 +513,11 @@ def rpc_call(rpc_url, method, params, timeout=12):
             finally:
                 _CONNECT_WORKER_SEM.release()
         th = threading.Thread(target=_connect, daemon=True)
-        th.start()
+        try:
+            th.start()
+        except Exception:
+            _CONNECT_WORKER_SEM.release()
+            raise
         th.join(left)
         if th.is_alive():
             box["abandoned"] = True
@@ -526,7 +530,7 @@ def rpc_call(rpc_url, method, params, timeout=12):
                 conn.close()
             except Exception:
                 pass
-            raise TimeoutError("verification_timed_out")
+            raise RPCConnectTimeoutError("verification_timed_out")
         if getattr(conn, "sock", None) is not None:
             try:
                 conn.sock.settimeout(max(0.01, left_after))
@@ -1489,6 +1493,7 @@ class KeyStore:
         with self._lock:
             with self._connect() as conn:
                 conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("BEGIN IMMEDIATE")
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS api_keys (
                         id TEXT PRIMARY KEY,
@@ -1514,7 +1519,11 @@ class KeyStore:
                     ("expires_at", "ALTER TABLE api_keys ADD COLUMN expires_at TEXT"),
                 ):
                     if name not in cols:
-                        conn.execute(ddl)
+                        try:
+                            conn.execute(ddl)
+                        except sqlite3.OperationalError as exc:
+                            if "duplicate column name" not in str(exc).lower():
+                                raise
 
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS api_usage_daily (
