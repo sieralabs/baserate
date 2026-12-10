@@ -482,7 +482,19 @@ def rpc_call(rpc_url, method, params, timeout=12):
         if left <= 0:
             raise TimeoutError("verification_timed_out")
         conn.timeout = max(0.01, left)
-        base_connect()
+        box = {}
+        def _connect():
+            try:
+                base_connect()
+            except BaseException as exc:
+                box["error"] = exc
+        th = threading.Thread(target=_connect, daemon=True)
+        th.start()
+        th.join(left)
+        if th.is_alive():
+            raise TimeoutError("verification_timed_out")
+        if "error" in box:
+            raise box["error"]
         left_after = deadline_mono - time.monotonic()
         if left_after <= 0:
             try:
@@ -2385,7 +2397,6 @@ class KeyStore:
                     status in ("cancelled", "expired")
                     and not (intent["pending_sig"] or "")
                     and not exp_sig
-                    and not failed_sig
                     and not (intent["tx_signature"] or "")
                 )
                 if failed_sig and failed_sig == sig:
@@ -2497,9 +2508,10 @@ class KeyStore:
                     "(status = 'pending' AND (pending_sig IS NULL OR pending_sig = ?)) "
                     "OR (status = 'abandoned' AND abandoned_sig = ? AND tx_signature IS NULL) "
                     "OR (status IN ('cancelled', 'expired') AND pending_sig IS NULL "
-                    "AND expired_sig IS NULL AND failed_sig IS NULL AND tx_signature IS NULL)"
+                    "AND expired_sig IS NULL AND (failed_sig IS NULL OR failed_sig != ?) "
+                    "AND tx_signature IS NULL)"
                     ")",
-                    (sig, key_id, now_iso, intent_id, wallet, sig, sig),
+                    (sig, key_id, now_iso, intent_id, wallet, sig, sig, sig),
                 )
                 if claim.rowcount != 1:
                     conn.rollback()

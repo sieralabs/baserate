@@ -2266,6 +2266,21 @@ class TestKeysAndBilling(unittest.TestCase):
                 self.assertIsNone(cerr)
                 self.assertTrue(res["api_key"].startswith("br_live_"))
 
+        # An unrelated earlier failed signature must not poison a later valid payment.
+        failed_intent, _ = self.ks.create_billing_intent(self.wallet, "pro", "Unrelated Failed")
+        self.assertTrue(self.ks.cancel_billing_intent(self.wallet, failed_intent["intent_id"]))
+        with self.ks._connect() as conn:
+            conn.execute(
+                "UPDATE billing_intents SET failed_sig = ? WHERE id = ? AND wallet = ?",
+                ("9" * 88, failed_intent["intent_id"], self.wallet),
+            )
+        with mock.patch.object(server.keys, "verify_usdc_transfer",
+                               return_value=(True, None, {"slot": 901})):
+            res, cerr = self.ks.confirm_billing_intent(
+                self.wallet, failed_intent["intent_id"], "5" * 88)
+        self.assertIsNone(cerr)
+        self.assertTrue(res["api_key"].startswith("br_live_"))
+
         # A signature already proven expired/unlanded must still short-circuit before verification.
         expired_intent, _ = self.ks.create_billing_intent(self.wallet, "pro", "Already Expired")
         expired_sig = "8" * 88

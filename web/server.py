@@ -36,6 +36,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -86,7 +87,8 @@ def _copy_sqlite_db(src, dst):
     src_conn = None
     dst_conn = None
     try:
-        src_conn = sqlite3.connect(src, timeout=10)
+        src_uri = "file:" + urllib.parse.quote(os.path.abspath(src), safe="/") + "?mode=ro"
+        src_conn = sqlite3.connect(src_uri, timeout=10, uri=True)
         dst_conn = sqlite3.connect(tmp, timeout=10)
         src_conn.backup(dst_conn)
         dst_conn.close()
@@ -869,7 +871,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "so this checkout reservation was released for a corrected replacement"
                                 )
                         return _result_error(400, "rpc_send_failed", detail)
-                    except (TimeoutError, urllib.error.URLError, OSError, EOFError, json.JSONDecodeError) as exc:
+                    except (TimeoutError, urllib.error.URLError, OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError) as exc:
                         return _result_error(
                             502,
                             "rpc_send_ambiguous",
@@ -1074,11 +1076,13 @@ class Handler(BaseHTTPRequestHandler):
                 _store_reconciled_locked(rec_out)
         while True:
             leader = False
+            rc_hit = None
             with Handler._confirm_inflight_lock:
                 if not rotate:
                     rc_hit = Handler._reconciled_keys.pop(ckey, None)
-                    if _reconciled_current(rc_hit):
-                        return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
+            if _reconciled_current(rc_hit):
+                return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
+            with Handler._confirm_inflight_lock:
                 entry = Handler._confirm_inflight.get(ckey)
                 if entry is None:
                     entry = {
