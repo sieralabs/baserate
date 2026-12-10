@@ -232,6 +232,12 @@ else
   else
     touch "$staging_dir/ufw-user6.rules.absent" || exit 1
   fi
+  # Record the proxy address current at snapshot time: the captured UFW rules
+  # were correct for this address, so rollback compares it with the live proxy.
+  proxy_ip_snap=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{println}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$' || true)
+  if [ "$(printf '%s\n' "$proxy_ip_snap" | grep -c .)" = "1" ]; then
+    printf '%s\n' "$proxy_ip_snap" > "$staging_dir/proxy-ip" || exit 1
+  fi
   # Record whether the public route was healthy before cutover. Rollback uses this
   # as a strict gate only when there was a working public baseline to restore.
   if curl -sf --max-time 10 https://baserate.sieralabs.com/api/health 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
@@ -538,9 +544,9 @@ if [ -d "$recovery_dir" ]; then
     echo "refusing firewall refresh: $recovery_dir is a markerless preflight snapshot that may be stale; rerun the full cutover from step 1 (it archives and rebuilds the recovery point) or remove that directory before mutating the firewall without a usable rollback point" >&2
     exit 1
   fi
-  # Record the cutover-time proxy address so rollback can detect a recreated
-  # container and reconcile access for its replacement.
-  printf '%s\n' "$proxy_ip" > "$recovery_dir/proxy-ip" || exit 1
+  # Keep the first recorded proxy address across retries so rollback compares
+  # the live proxy against the address the snapshotted rules were written for.
+  [ -f "$recovery_dir/proxy-ip" ] || printf '%s\n' "$proxy_ip" > "$recovery_dir/proxy-ip" || exit 1
 fi
 ufw insert 1 allow in from "$proxy_ip" to "$origin_ip" port 3000 proto tcp || exit 1
 python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
