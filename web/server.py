@@ -28,8 +28,10 @@ import math
 import mimetypes
 import os
 import re
+import sqlite3
 import ssl
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -64,6 +66,65 @@ def _load_dotenv(path):
 
 
 _load_dotenv(os.path.join(os.path.dirname(HERE), ".env"))
+
+
+def default_state_dir():
+    """Persistent operator-owned state directory (never the cache directory)."""
+    configured = (os.environ.get("BASERATE_STATE_DIR") or "").strip()
+    if configured:
+        return configured
+    xdg_state = (os.environ.get("XDG_STATE_HOME") or "").strip() or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+    return os.path.join(xdg_state, "baserate")
+
+
+def _copy_sqlite_db(src, dst):
+    """Copy a possibly-WAL SQLite database through SQLite's consistent backup API."""
+    fd, tmp = tempfile.mkstemp(prefix=".api_keys-migrate-", suffix=".db",
+                               dir=os.path.dirname(os.path.abspath(dst)))
+    os.close(fd)
+    src_conn = None
+    dst_conn = None
+    try:
+        src_conn = sqlite3.connect(src, timeout=10)
+        dst_conn = sqlite3.connect(tmp, timeout=10)
+        src_conn.backup(dst_conn)
+        dst_conn.close()
+        dst_conn = None
+        src_conn.close()
+        src_conn = None
+        os.replace(tmp, dst)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+
+
+def keystore_db_path(cache_dir=None, state_dir=None):
+    """Return the persistent key-store path, preserving a legacy cache-dir database.
+
+    Early PR builds placed `api_keys.db` in the CoinGecko cache. Copy that
+    legacy database with SQLite backup semantics before opening the new path;
+    the copy is crash-safe and includes committed WAL contents. The legacy
+    file is left in place as a backup, while all new reads and writes use the
+    persistent state path.
+    """
+    state = os.path.abspath(state_dir or default_state_dir())
+    os.makedirs(state, exist_ok=True)
+    dst = os.path.join(state, "api_keys.db")
+    if cache_dir:
+        src = os.path.abspath(os.path.join(cache_dir, "api_keys.db"))
+        if src != os.path.abspath(dst) and os.path.isfile(src) and not os.path.exists(dst):
+            _copy_sqlite_db(src, dst)
+    return dst
+
 
 import blink                                       # noqa: E402
 import keys                                        # noqa: E402
@@ -164,9 +225,13 @@ class Handler(BaseHTTPRequestHandler):
     book = None
     keys = None
     key_book = None
+    keys_state_dir = None
+    keys_db_path = None
     _keys_lock = threading.Lock()
     _rpc_ctx_sem = threading.BoundedSemaphore(4)
     _rpc_send_sem = threading.BoundedSemaphore(4)
+    _send_tx_lock = threading.Lock()
+    _send_tx_entries = {}
     _billing_confirm_sem = threading.BoundedSemaphore(4)
     _abandon_probe_sem = threading.BoundedSemaphore(2)
     _rpc_ctx_lock = threading.Lock()
@@ -389,8 +454,9 @@ class Handler(BaseHTTPRequestHandler):
                 if Handler.keys is None:
                     cdir = (getattr(self.service, "cache_dir", None)
                             or os.path.join(HERE, "cache"))
-                    Handler.keys = keys.KeyStore(
-                        os.path.join(cdir, "api_keys.db"))
+                    Handler.keys_db_path = keystore_db_path(
+                        cdir, Handler.keys_state_dir)
+                    Handler.keys = keys.KeyStore(Handler.keys_db_path)
         if Handler.key_book is None:
             with Handler._keys_lock:
                 if Handler.key_book is None:
@@ -599,27 +665,43 @@ class Handler(BaseHTTPRequestHandler):
                                    extra=KEY_CORS + [("Retry-After", "2")])
             lease_failed = False
             try:
+                balances_known = True
                 try:
                     bal = keys.rpc_call(ks.rpc_url, "getBalance", [wallet])
-                    out["sol_lamports"] = int((bal or {}).get("value") or 0)
+                    bal_val = bal.get("value") if isinstance(bal, dict) else None
+                    if isinstance(bal_val, int) and not isinstance(bal_val, bool):
+                        out["sol_lamports"] = bal_val
+                    else:
+                        out["sol_lamports"] = None
+                        balances_known = False
                 except Exception:
                     out["sol_lamports"] = None
+                    balances_known = False
                 try:
                     tok = keys.rpc_call(
                         ks.rpc_url,
                         "getTokenAccountsByOwner",
                         [wallet, {"mint": keys.USDC_MINT_MAINNET}, {"encoding": "jsonParsed"}],
                     )
+                    token_rows = tok.get("value") if isinstance(tok, dict) else None
+                    if not isinstance(token_rows, list):
+                        raise ValueError("token account list unavailable")
                     usdc_atomic = 0
                     ata_atomic = 0 if sender_ata else None
-                    for item in (tok or {}).get("value") or []:
+                    amounts_complete = True
+                    for item in token_rows:
                         amt = (((item.get("account") or {}).get("data") or {})
                                .get("parsed") or {}).get("info", {}).get("tokenAmount", {}).get("amount")
-                        if amt is not None:
+                        try:
                             val = int(amt)
-                            usdc_atomic += val
-                            if sender_ata and item.get("pubkey") == sender_ata:
-                                ata_atomic += val
+                        except (TypeError, ValueError):
+                            amounts_complete = False
+                            break
+                        usdc_atomic += val
+                        if sender_ata and item.get("pubkey") == sender_ata:
+                            ata_atomic += val
+                    if not amounts_complete:
+                        raise ValueError("token account amount unavailable")
                     out["usdc_atomic"] = usdc_atomic
                     out["usdc_balance"] = usdc_atomic / (10**keys.USDC_DECIMALS)
                     if sender_ata:
@@ -627,6 +709,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     out["usdc_atomic"] = None
                     out["usdc_balance"] = None
+                    balances_known = False
                     if sender_ata:
                         out["usdc_ata_atomic"] = None
                 if sender_ata:
@@ -682,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "Checkout lease storage temporarily unavailable; retry shortly",
                                    extra=KEY_CORS + [("Retry-After", "2")])
 
-            if "treasury_ata_exists" not in out or out["treasury_ata_exists"] is not None:
+            if balances_known and ("treasury_ata_exists" not in out or out["treasury_ata_exists"] is not None):
                 with Handler._rpc_ctx_lock:
                     if len(Handler._rpc_ctx_cache) > 512:
                         stale = [
@@ -722,44 +805,74 @@ class Handler(BaseHTTPRequestHandler):
             pre_sig, tx_blockhash = keys.validate_checkout_tx(tx_b64, wallet, intent)
         except Exception as exc:
             return self._error(400, "bad_transaction", str(exc), extra=KEY_CORS)
-        if not Handler._rpc_send_sem.acquire(timeout=0.5):
-            return self._error(
-                503,
-                "rpc_busy",
-                "Solana transaction relay busy; retry submitting this signed transaction shortly without starting a new checkout.",
-                extra=KEY_CORS + [("Retry-After", "2")],
-            )
+        # Serialize same-signature submissions before taking a shared relay
+        # slot, so duplicate retries do not starve unrelated transactions. A
+        # definitive preflight error is safe to release only when this is the
+        # first relay attempt and no overlapping relay attempt can have accepted
+        # the signed transaction.
+        send_key = (id(ks), wallet, intent_id, pre_sig)
+        with Handler._send_tx_lock:
+            entry = Handler._send_tx_entries.get(send_key)
+            if entry is None:
+                entry = {"lock": threading.Lock(), "count": 0}
+                Handler._send_tx_entries[send_key] = entry
+            entry["count"] += 1
+        entry["lock"].acquire()
         try:
-            _, rerr = ks.record_pending_tx(wallet, intent_id, pre_sig, tx_blockhash)
-            if rerr:
-                return self._error(400, rerr, "cannot record pending payment for intent", extra=KEY_CORS)
+            if not Handler._rpc_send_sem.acquire(timeout=0.5):
+                return self._error(
+                    503,
+                    "rpc_busy",
+                    "Solana transaction relay busy; retry submitting this signed transaction shortly without starting a new checkout.",
+                    extra=KEY_CORS + [("Retry-After", "2")],
+                )
             try:
-                sig = keys.rpc_call(
-                    ks.rpc_url,
-                    "sendTransaction",
-                    [tx_b64, {"encoding": "base64", "skipPreflight": False,
-                              "preflightCommitment": "confirmed"}],
-                    timeout=15,
-                )
-            except (TimeoutError, urllib.error.URLError, OSError, EOFError, json.JSONDecodeError) as exc:
-                return self._error(
-                    502,
-                    "rpc_send_ambiguous",
-                    f"Solana RPC connection timed out or dropped after transaction submission ({exc}); confirm status safely without paying again.",
-                    extra=KEY_CORS,
-                )
-            if not isinstance(sig, str) or sig.strip() != pre_sig:
-                return self._error(
-                    502,
-                    "rpc_send_ambiguous",
-                    "Solana RPC did not acknowledge the expected transaction signature; retry safely without paying again.",
-                    extra=KEY_CORS,
-                )
-            return self._json(200, {"ok": True, "signature": pre_sig}, extra=KEY_CORS)
-        except Exception as exc:
-            return self._error(400, "rpc_send_failed", str(exc), extra=KEY_CORS)
+                rec, rerr = ks.record_pending_tx(wallet, intent_id, pre_sig, tx_blockhash)
+                if rerr:
+                    return self._error(400, rerr, "cannot record pending payment for intent", extra=KEY_CORS)
+                first_relay_attempt = bool(rec and not rec.get("resubmitted"))
+                try:
+                    sig = keys.rpc_call(
+                        ks.rpc_url,
+                        "sendTransaction",
+                        [tx_b64, {"encoding": "base64", "skipPreflight": False,
+                                  "preflightCommitment": "confirmed"}],
+                        timeout=15,
+                    )
+                except keys.RPCError as exc:
+                    detail = str(exc)
+                    if first_relay_attempt and keys.is_definitive_send_rejection(exc):
+                        if ks.release_pending_tx(wallet, intent_id, pre_sig):
+                            detail = (
+                                f"{detail}; rejected during preflight before broadcast, "
+                                "so this checkout reservation was released for a corrected replacement"
+                            )
+                    return self._error(400, "rpc_send_failed", detail, extra=KEY_CORS)
+                except (TimeoutError, urllib.error.URLError, OSError, EOFError, json.JSONDecodeError) as exc:
+                    return self._error(
+                        502,
+                        "rpc_send_ambiguous",
+                        f"Solana RPC connection timed out or dropped after transaction submission ({exc}); confirm status safely without paying again.",
+                        extra=KEY_CORS,
+                    )
+                if not isinstance(sig, str) or sig.strip() != pre_sig:
+                    return self._error(
+                        502,
+                        "rpc_send_ambiguous",
+                        "Solana RPC did not acknowledge the expected transaction signature; retry safely without paying again.",
+                        extra=KEY_CORS,
+                    )
+                return self._json(200, {"ok": True, "signature": pre_sig}, extra=KEY_CORS)
+            except Exception as exc:
+                return self._error(400, "rpc_send_failed", str(exc), extra=KEY_CORS)
+            finally:
+                Handler._rpc_send_sem.release()
         finally:
-            Handler._rpc_send_sem.release()
+            entry["lock"].release()
+            with Handler._send_tx_lock:
+                entry["count"] -= 1
+                if entry["count"] <= 0:
+                    Handler._send_tx_entries.pop(send_key, None)
 
     def _billing_intent(self):
         wallet = self._session_wallet()
@@ -874,6 +987,19 @@ class Handler(BaseHTTPRequestHandler):
         rotate = bool(data.get("rotate"))
         ks, _ = self._keystore()
         ckey = (id(ks), wallet, intent_id, tx_sig)
+
+        def _reconciled_current(hit):
+            """A cached recovery secret is valid only while it is still the active generation."""
+            if hit is None or hit[1] <= time.monotonic():
+                return False
+            rec_out = hit[0]
+            if not isinstance(rec_out, dict):
+                return False
+            rec = rec_out.get("record") if isinstance(rec_out.get("record"), dict) else {}
+            key_id = str(rec.get("id") or "")
+            raw_key = str(rec_out.get("api_key") or "")
+            return ks.key_secret_active(wallet, key_id, raw_key)
+
         if not rotate:
             now_m = time.monotonic()
             with Handler._confirm_inflight_lock:
@@ -881,27 +1007,31 @@ class Handler(BaseHTTPRequestHandler):
                 for k in stale_rc:
                     del Handler._reconciled_keys[k]
                 rc_hit = Handler._reconciled_keys.pop(ckey, None)
-            if rc_hit is not None:
+            if _reconciled_current(rc_hit):
                 return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
+
+        def _store_reconciled_locked(rec_out):
+            now_m = time.monotonic()
+            if len(Handler._reconciled_keys) >= 256:
+                stale_rc = [k for k, v in Handler._reconciled_keys.items() if v[1] <= now_m]
+                for k in stale_rc:
+                    del Handler._reconciled_keys[k]
+                if len(Handler._reconciled_keys) >= 256:
+                    for k in list(Handler._reconciled_keys.keys())[:64]:
+                        del Handler._reconciled_keys[k]
+            Handler._reconciled_keys[ckey] = (dict(rec_out), now_m + 300.0)
+
         def _store_reconciled(rec_out):
             if not isinstance(rec_out, dict) or not rec_out.get("api_key"):
                 return
-            now_m = time.monotonic()
             with Handler._confirm_inflight_lock:
-                if len(Handler._reconciled_keys) >= 256:
-                    stale_rc = [k for k, v in Handler._reconciled_keys.items() if v[1] <= now_m]
-                    for k in stale_rc:
-                        del Handler._reconciled_keys[k]
-                    if len(Handler._reconciled_keys) >= 256:
-                        for k in list(Handler._reconciled_keys.keys())[:64]:
-                            del Handler._reconciled_keys[k]
-                Handler._reconciled_keys[ckey] = (dict(rec_out), now_m + 300.0)
+                _store_reconciled_locked(rec_out)
         while True:
             leader = False
             with Handler._confirm_inflight_lock:
                 if not rotate:
                     rc_hit = Handler._reconciled_keys.pop(ckey, None)
-                    if rc_hit is not None and rc_hit[1] > time.monotonic():
+                    if _reconciled_current(rc_hit):
                         return self._json(200, {"ok": True, **rc_hit[0]}, extra=KEY_CORS)
                 entry = Handler._confirm_inflight.get(ckey)
                 if entry is None:
@@ -971,10 +1101,10 @@ class Handler(BaseHTTPRequestHandler):
                                         entry["result"] = res
                                     else:
                                         timed_out_waiter = True
+                                    if timed_out_waiter and res and res[0] and not res[1]:
+                                        _store_reconciled_locked(res[0])
                                     if Handler._confirm_inflight.get(ckey) is entry:
                                         Handler._confirm_inflight.pop(ckey, None)
-                                if timed_out_waiter and res and res[0] and not res[1]:
-                                    _store_reconciled(res[0])
                                 entry["event"].set()
                                 pending_evt.set()
                         except Exception:
@@ -1431,6 +1561,9 @@ def main():
                     help="0 picks a free port (printed at startup)")
     ap.add_argument("--registry", default="/root/long-tail/data/registry.db")
     ap.add_argument("--cache-dir", default=os.path.join(HERE, "cache"))
+    ap.add_argument("--state-dir", default=default_state_dir(),
+                    help="persistent key/billing state directory "
+                         "(default: BASERATE_STATE_DIR or XDG state home)")
     ap.add_argument("--key-file", default="/root/long-tail/coingecko-api-key")
     ap.add_argument("--no-warm", action="store_true",
                     help="serve at once and build the featured set in the "
@@ -1459,7 +1592,9 @@ def main():
                      f"{len(service.engine().pools)} labelled pools\n")
     Handler.service = service
     Handler.book = RateBook(BUCKET_PER_MIN)
-    Handler.keys = keys.KeyStore(os.path.join(args.cache_dir, "api_keys.db"))
+    Handler.keys_state_dir = args.state_dir
+    Handler.keys_db_path = keystore_db_path(args.cache_dir, args.state_dir)
+    Handler.keys = keys.KeyStore(Handler.keys_db_path)
     Handler.key_book = RateBook(KEY_BUCKET_PER_MIN)
     Handler.trust_proxy = args.trust_proxy
     # bind before the warm-up: a busy port fails fast, before any API call

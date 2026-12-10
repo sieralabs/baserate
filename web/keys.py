@@ -214,6 +214,35 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         )
 
 
+class RPCError(RuntimeError):
+    """JSON-RPC application error with its structured payload preserved."""
+
+    def __init__(self, method, error):
+        self.method = method
+        self.error = error
+        super().__init__(f"RPC {method} error: {error}")
+
+
+def is_definitive_send_rejection(exc):
+    """True only for Solana sendTransaction preflight rejections before relay.
+
+    Simulation/signature/precompile failures are returned before the node
+    forwards the transaction. `AlreadyProcessed` is deliberately excluded:
+    that response proves the original signature may already be on-chain.
+    """
+    if not isinstance(exc, RPCError) or exc.method != "sendTransaction":
+        return False
+    err = exc.error if isinstance(exc.error, dict) else {}
+    try:
+        code = int(err.get("code"))
+    except (TypeError, ValueError):
+        return False
+    if code not in (-32002, -32003, -32006):
+        return False
+    text = json.dumps(err, sort_keys=True, default=str).lower()
+    return "alreadyprocessed" not in text and "already processed" not in text
+
+
 def validate_rpc_url(rpc_url):
     """Require HTTPS for remote or credentialed RPC endpoints."""
     url = str(rpc_url or "").strip()
@@ -369,7 +398,49 @@ def rpc_call(rpc_url, method, params, timeout=12):
         def begin(self):
             orig_fp = self.fp
             raw_obj = getattr(orig_fp, "raw", None)
-            sock = getattr(raw_obj, "_sock", raw_obj)
+            real_sock = getattr(raw_obj, "_sock", None)
+            sock = real_sock if real_sock is not None else raw_obj
+
+            class _DeadlineSocketProxy:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def __getattr__(self, name):
+                    return getattr(self._inner, name)
+
+                def _clamp(self):
+                    left = deadline_mono - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError("verification_timed_out")
+                    if hasattr(self._inner, "settimeout"):
+                        try:
+                            self._inner.settimeout(max(0.01, left))
+                        except Exception:
+                            pass
+
+                def recv(self, *args, **kwargs):
+                    self._clamp()
+                    return self._inner.recv(*args, **kwargs)
+
+                def recv_into(self, *args, **kwargs):
+                    self._clamp()
+                    return self._inner.recv_into(*args, **kwargs)
+
+                def send(self, *args, **kwargs):
+                    self._clamp()
+                    return self._inner.send(*args, **kwargs)
+
+                def sendall(self, *args, **kwargs):
+                    self._clamp()
+                    return self._inner.sendall(*args, **kwargs)
+
+            if raw_obj is not None and real_sock is not None:
+                proxied_sock = _DeadlineSocketProxy(real_sock)
+                try:
+                    raw_obj._sock = proxied_sock
+                    sock = proxied_sock
+                except Exception:
+                    pass
 
             class _FPProxy:
                 def __getattr__(self, name):
@@ -461,7 +532,7 @@ def rpc_call(rpc_url, method, params, timeout=12):
             raise TimeoutError("verification_timed_out") from exc
         raise
     if isinstance(data, dict) and data.get("error"):
-        raise RuntimeError(f"RPC {method} error: {data['error']}")
+        raise RPCError(method, data["error"])
     return data.get("result") if isinstance(data, dict) else None
 
 
@@ -1759,6 +1830,24 @@ class KeyStore:
                     return None
                 return self._record_dict(conn, row)
 
+    def key_secret_active(self, wallet, key_id, raw_key):
+        """True while key_id still uses exactly this secret and remains active."""
+        if not wallet or not key_id or not raw_key:
+            return False
+        kh = hash_secret(str(raw_key).strip())
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT key_hash, revoked, expires_at FROM api_keys WHERE id = ? AND wallet = ?",
+                    (key_id, wallet),
+                ).fetchone()
+        if row is None or row["revoked"]:
+            return False
+        exp = row["expires_at"] if "expires_at" in row.keys() else None
+        if exp and exp < _utc_iso():
+            return False
+        return hmac.compare_digest(str(row["key_hash"]), kh)
+
     def revoke_by_id(self, wallet, key_id):
         with self._lock:
             with self._connect() as conn:
@@ -2167,6 +2256,29 @@ class KeyStore:
             finally:
                 conn.close()
 
+    def release_pending_tx(self, wallet, intent_id, tx_sig):
+        """Clear a pre-broadcast binding after a definitive preflight rejection."""
+        sig = (tx_sig or "").strip()
+        if not wallet or not intent_id or not sig:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                upd = conn.execute(
+                    "UPDATE billing_intents SET pending_sig = NULL, tx_blockhash = NULL, "
+                    "last_valid_block_height = NULL, issued_slot = NULL "
+                    "WHERE id = ? AND wallet = ? AND status = 'pending' AND pending_sig = ?",
+                    (intent_id, wallet, sig),
+                )
+                conn.commit()
+                return upd.rowcount == 1
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
     @staticmethod
     def _rpc_checkpoint_id(rpc_url):
         return hash_secret(str(rpc_url or ""))[:24]
@@ -2266,18 +2378,31 @@ class KeyStore:
                     if rotate:
                         return self._recover_confirmed_intent(conn, wallet, intent, sig)
                     return None, "already_confirmed"
-                if intent["status"] == "expired":
-                    exp_sig = intent["expired_sig"] if "expired_sig" in intent.keys() else None
+                exp_sig = intent["expired_sig"] if "expired_sig" in intent.keys() else None
+                failed_sig = intent["failed_sig"] if "failed_sig" in intent.keys() else None
+                status = intent["status"]
+                released_unsigned = (
+                    status in ("cancelled", "expired")
+                    and not (intent["pending_sig"] or "")
+                    and not exp_sig
+                    and not failed_sig
+                    and not (intent["tx_signature"] or "")
+                )
+                if failed_sig and failed_sig == sig:
+                    return None, "signature_failed_on_chain"
+                if status == "expired":
                     if exp_sig and exp_sig == sig:
                         return None, "transaction_expired_unlanded"
-                    return None, "checkout_expired_or_cancelled"
-                if (intent["failed_sig"] or "") == sig:
-                    return None, "signature_failed_on_chain"
+                    if not released_unsigned:
+                        return None, "checkout_expired_or_cancelled"
+                elif status == "cancelled":
+                    if not released_unsigned:
+                        return None, "checkout_expired_or_cancelled"
                 abandoned_sig = intent["abandoned_sig"] if "abandoned_sig" in intent.keys() else None
-                if intent["status"] == "abandoned":
+                if status == "abandoned":
                     if (abandoned_sig or "") != sig:
                         return None, "checkout_expired_or_cancelled"
-                elif intent["status"] != "pending":
+                elif status not in ("pending", "cancelled", "expired"):
                     return None, "checkout_expired_or_cancelled"
                 replay = conn.execute(
                     "SELECT id FROM billing_intents WHERE tx_signature = ?", (sig,)
@@ -2372,7 +2497,7 @@ class KeyStore:
                     "(status = 'pending' AND (pending_sig IS NULL OR pending_sig = ?)) "
                     "OR (status = 'abandoned' AND abandoned_sig = ? AND tx_signature IS NULL) "
                     "OR (status IN ('cancelled', 'expired') AND pending_sig IS NULL "
-                    "AND expired_sig IS NULL AND tx_signature IS NULL)"
+                    "AND expired_sig IS NULL AND failed_sig IS NULL AND tx_signature IS NULL)"
                     ")",
                     (sig, key_id, now_iso, intent_id, wallet, sig, sig),
                 )

@@ -341,6 +341,7 @@ class TestServerStartup(unittest.TestCase):
             [sys.executable, os.path.join(ROOT, "web", "server.py"),
              "--port", "0", "--registry", db,
              "--cache-dir", os.path.join(tmp, "cache"),
+             "--state-dir", os.path.join(tmp, "state"),
              "--key-file", os.path.join(tmp, "no-such-key")],
             stderr=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)
         self.addCleanup(proc.stderr.close)
@@ -359,6 +360,8 @@ class TestServerStartup(unittest.TestCase):
                 break
         self.assertIsNotNone(port, "server did not start:\n" + "".join(log))
         self.assertIn(f"{N_PUMP + N_RARE + 1} labelled pools", "".join(log))
+        self.assertTrue(os.path.isfile(os.path.join(tmp, "state", "api_keys.db")))
+        self.assertFalse(os.path.exists(os.path.join(tmp, "cache", "api_keys.db")))
 
         status, _, body = http_get(port, "/api/health")
         self.assertEqual(status, 200)
@@ -2194,6 +2197,78 @@ class TestKeysAndBilling(unittest.TestCase):
             self.assertEqual(os.environ.get("BASE_RATE_TEST_A"), "from_process")
             self.assertEqual(os.environ.get("BASE_RATE_TEST_B"), "quoted value")
             os.environ.pop("BASE_RATE_TEST_B", None)
+
+    def test_keystore_state_migrates_outside_cache_and_survives_prune(self):
+        cache_dir = os.path.join(self.tmp, "cache")
+        state_dir = os.path.join(self.tmp, "state")
+        os.makedirs(cache_dir)
+        legacy_db = os.path.join(cache_dir, "api_keys.db")
+        legacy = server.keys.KeyStore(legacy_db)
+        created, cerr = legacy.create(label="Cache Key", wallet=self.wallet,
+                                      tier="free", enforce_limit=False)
+        self.assertIsNone(cerr)
+        intent, ierr = legacy.create_billing_intent(self.wallet, "pro", "Migrate Me")
+        self.assertIsNone(ierr)
+
+        db_path = server.keystore_db_path(cache_dir, state_dir)
+        self.assertEqual(db_path, os.path.join(state_dir, "api_keys.db"))
+        migrated = server.keys.KeyStore(db_path)
+        self.assertIsNotNone(migrated.lookup(created["api_key"]))
+        self.assertIsNotNone(migrated.get_billing_intent(self.wallet, intent["intent_id"]))
+
+        live_cache_dir = os.path.join(cache_dir, "live")
+        os.makedirs(live_cache_dir)
+        pool_cache = os.path.join(live_cache_dir, addr("Live", 0) + ".json")
+        with open(pool_cache, "w") as f:
+            json.dump({"pool": {"address": addr("Live", 0)}}, f)
+        old = time.time() - 90000
+        os.utime(pool_cache, (old, old))
+        os.utime(legacy_db, (old, old))
+        pruned = LivePools(os.path.join(self.tmp, "missing-key"), cache_dir, ttl=60).prune()
+        self.assertGreaterEqual(pruned, 1)
+        self.assertFalse(os.path.exists(pool_cache))
+        self.assertTrue(os.path.isfile(db_path))
+        self.assertIsNotNone(migrated.lookup(created["api_key"]))
+
+        # The authoritative copy also survives an operator clearing the whole cache directory.
+        shutil.rmtree(cache_dir)
+        self.assertIsNotNone(migrated.lookup(created["api_key"]))
+        self.assertIsNotNone(migrated.get_billing_intent(self.wallet, intent["intent_id"]))
+
+    def test_confirm_unsigned_released_reservation_before_first_request(self):
+        for release in ("cancelled", "expired"):
+            with self.subTest(release=release):
+                intent, ierr = self.ks.create_billing_intent(self.wallet, "pro", f"Released {release}")
+                self.assertIsNone(ierr)
+                if release == "cancelled":
+                    self.assertTrue(self.ks.cancel_billing_intent(self.wallet, intent["intent_id"]))
+                else:
+                    with self.ks._connect() as conn:
+                        conn.execute(
+                            "UPDATE billing_intents SET status = 'expired' WHERE id = ? AND wallet = ?",
+                            (intent["intent_id"], self.wallet),
+                        )
+                sig = ("6" if release == "cancelled" else "7") * 88
+                with mock.patch.object(server.keys, "verify_usdc_transfer",
+                                       return_value=(True, None, {"slot": 900})):
+                    res, cerr = self.ks.confirm_billing_intent(self.wallet, intent["intent_id"], sig)
+                self.assertIsNone(cerr)
+                self.assertTrue(res["api_key"].startswith("br_live_"))
+
+        # A signature already proven expired/unlanded must still short-circuit before verification.
+        expired_intent, _ = self.ks.create_billing_intent(self.wallet, "pro", "Already Expired")
+        expired_sig = "8" * 88
+        with self.ks._connect() as conn:
+            conn.execute(
+                "UPDATE billing_intents SET status = 'expired', expired_sig = ? WHERE id = ? AND wallet = ?",
+                (expired_sig, expired_intent["intent_id"], self.wallet),
+            )
+        with mock.patch.object(server.keys, "verify_usdc_transfer",
+                               side_effect=AssertionError("verification must not run")):
+            res, cerr = self.ks.confirm_billing_intent(
+                self.wallet, expired_intent["intent_id"], expired_sig)
+        self.assertIsNone(res)
+        self.assertEqual(cerr, "transaction_expired_unlanded")
 
 
 class TestKeysHTTP(_TestAPIBase):
@@ -4194,7 +4269,18 @@ class TestKeysHTTP(_TestAPIBase):
             b1 = json.loads(r1.read())
             self.assertEqual((r1.status, b1.get("recovery_rotate")), (202, True))
             self.assertTrue(reconciled.wait(timeout=2.0))
-            time.sleep(0.05)
+            publish_deadline = time.monotonic() + 2.0
+            published = False
+            while time.monotonic() < publish_deadline:
+                with server.Handler._confirm_inflight_lock:
+                    published = any(
+                        cached[0].get("api_key") == "br_live_reconciled_secret"
+                        for cached in server.Handler._reconciled_keys.values()
+                    )
+                if published:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(published, "reconciled key was not published before retry")
 
             # Standard retry (rotate=False) retrieves the reconciled secret cleanly
             c.request("POST", "/api/billing/confirm",
@@ -4245,6 +4331,216 @@ class TestKeysHTTP(_TestAPIBase):
             rec2, err2 = ks2.confirm_billing_intent(wallet, intent2["intent_id"], sig2)
         self.assertIsNone(err2)
         self.assertTrue(rec2["api_key"].startswith("br_live_"))
+
+    def test_rpc_call_enforces_deadline_during_partial_header_line(self):
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(1)
+        port = srv_sock.getsockname()[1]
+
+        def partial_hdr_server():
+            conn, _ = srv_sock.accept()
+            try:
+                conn.settimeout(0.5)
+                conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nX-Partial: ")
+                for _ in range(20):
+                    time.sleep(0.03)
+                    conn.sendall(b"a")
+                conn.sendall(b"\r\nContent-Length: 2\r\n\r\n{}")
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+        th = threading.Thread(target=partial_hdr_server, daemon=True)
+        th.start()
+        try:
+            t0 = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                server.keys.rpc_call(f"http://127.0.0.1:{port}", "getSlot", [], timeout=0.15)
+            self.assertLess(time.monotonic() - t0, 0.7)
+        finally:
+            srv_sock.close()
+            th.join(timeout=2.0)
+
+    def test_solana_context_null_balances_are_unknown_and_uncached(self):
+        wallet_sol = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        wallet_tok = "8xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsV"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "ctx_null_balance.db"))
+        current = {"wallet": wallet_sol}
+        mode = {"sol": "null", "tok": "empty"}
+        calls = {"n": 0}
+
+        def fake_rpc(_url, method, _params, timeout=12):
+            calls["n"] += 1
+            if method == "getBalance":
+                if mode["sol"] == "null":
+                    return {"value": None}
+                return {"value": 0}
+            if method == "getTokenAccountsByOwner":
+                if mode["tok"] == "null":
+                    return None
+                return {"value": []}
+            if method == "getLatestBlockhash":
+                return {"context": {"slot": 100}, "value": {"blockhash": "11111111111111111111111111111111", "lastValidBlockHeight": 200}}
+            return None
+
+        server.Handler._rpc_ctx_cache.clear()
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", side_effect=lambda _tok: current["wallet"]), \
+             mock.patch.object(server.keys, "rpc_call", side_effect=fake_rpc):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+
+            def get_ctx(wallet):
+                c.request("GET", f"/api/solana/context?wallet={wallet}",
+                          headers={"Authorization": "Bearer br_sess_ctxnull"})
+                resp = c.getresponse()
+                body = json.loads(resp.read())
+                self.assertEqual(resp.status, 200)
+                return body
+
+            first = get_ctx(wallet_sol)
+            self.assertIsNone(first["sol_lamports"])
+            self.assertEqual(first["usdc_atomic"], 0)
+            count_after_null = calls["n"]
+            get_ctx(wallet_sol)
+            self.assertGreater(calls["n"], count_after_null)
+
+            mode["sol"] = "zero"
+            zero = get_ctx(wallet_sol)
+            self.assertEqual(zero["sol_lamports"], 0)
+            count_after_zero = calls["n"]
+            get_ctx(wallet_sol)
+            self.assertEqual(calls["n"], count_after_zero)
+
+            current["wallet"] = wallet_tok
+            mode["tok"] = "null"
+            unknown_tok = get_ctx(wallet_tok)
+            self.assertEqual(unknown_tok["sol_lamports"], 0)
+            self.assertIsNone(unknown_tok["usdc_atomic"])
+            self.assertIsNone(unknown_tok["usdc_balance"])
+            count_after_tok_null = calls["n"]
+            get_ctx(wallet_tok)
+            self.assertGreater(calls["n"], count_after_tok_null)
+            c.close()
+        server.Handler._rpc_ctx_cache.clear()
+
+    def test_reconciled_cache_rejects_rotated_or_revoked_secret(self):
+        wallet = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "reconciled_generation.db"))
+        intent, _ = ks.create_billing_intent(wallet, "pro", "Reconciled Gen")
+        sig = "4" * 88
+        ckey = (id(ks), wallet, intent["intent_id"], sig)
+        token = "br_sess_reconciled_gen"
+        self.addCleanup(server.Handler._reconciled_keys.clear)
+        server.Handler._reconciled_keys.clear()
+        server.Handler._confirm_inflight.clear()
+
+        def seed(raw_key, key_id):
+            server.Handler._reconciled_keys[ckey] = ({
+                "api_key": raw_key,
+                "record": {"id": key_id, "label": "Reconciled Gen", "tier": "pro"},
+                "tx_signature": sig,
+            }, time.monotonic() + 300.0)
+
+        def post_confirm():
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            c.request("POST", "/api/billing/confirm",
+                      body=json.dumps({"intent_id": intent["intent_id"], "tx_signature": sig}),
+                      headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+            resp = c.getresponse()
+            body = json.loads(resp.read())
+            c.close()
+            return resp.status, body
+
+        created1, _ = ks.create(label="Cache Gen 1", wallet=wallet, tier="free", enforce_limit=False)
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", return_value=wallet), \
+             mock.patch.object(ks, "confirm_billing_intent", return_value=(None, "already_confirmed")) as confirm_mock:
+            seed(created1["api_key"], created1["record"]["id"])
+            st, body = post_confirm()
+            self.assertEqual((st, body.get("api_key")), (200, created1["api_key"]))
+            self.assertEqual(confirm_mock.call_count, 0)
+
+            seed(created1["api_key"], created1["record"]["id"])
+            rotated, rerr = ks.rotate_key(wallet, created1["record"]["id"])
+            self.assertIsNone(rerr)
+            st_rot, body_rot = post_confirm()
+            self.assertEqual(st_rot, 400)
+            self.assertNotEqual(body_rot.get("api_key"), created1["api_key"])
+
+            created2, _ = ks.create(label="Cache Gen 2", wallet=wallet, tier="free", enforce_limit=False)
+            seed(created2["api_key"], created2["record"]["id"])
+            self.assertIsNotNone(ks.revoke_by_id(wallet, created2["record"]["id"]))
+            st_rev, body_rev = post_confirm()
+            self.assertEqual(st_rev, 400)
+            self.assertNotIn("api_key", body_rev)
+            self.assertGreaterEqual(confirm_mock.call_count, 2)
+
+    def test_solana_send_definitive_preflight_releases_only_first_attempt(self):
+        from nacl.signing import SigningKey
+        ks = server.keys.KeyStore(os.path.join(self.tmp, "preflight_release.db"))
+        bh = "11111111111111111111111111111111"
+        ks.record_blockhash_height(bh, 300, 100)
+        current = {"wallet": None}
+
+        def make_case(label):
+            sk = SigningKey.generate()
+            wallet = server.keys.b58encode(bytes(sk.verify_key))
+            intent, ierr = ks.create_billing_intent(wallet, "pro", label)
+            self.assertIsNone(ierr)
+            raw_tx = _make_signed_checkout_tx(sk, intent, bh)
+            tx_b64 = base64.b64encode(raw_tx).decode()
+            sig, _ = server.keys.parse_signed_tx(tx_b64)
+            return {"wallet": wallet, "intent": intent, "tx_b64": tx_b64, "sig": sig}
+
+        def post_send(case, rpc_error):
+            current["wallet"] = case["wallet"]
+            with mock.patch.object(server.keys, "rpc_call", side_effect=rpc_error):
+                c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+                c.request("POST", "/api/solana/send",
+                          body=json.dumps({"tx_base64": case["tx_b64"], "intent_id": case["intent"]["intent_id"]}),
+                          headers={"Content-Type": "application/json", "Authorization": "Bearer br_sess_preflight"})
+                resp = c.getresponse()
+                body = json.loads(resp.read())
+                c.close()
+            return resp.status, body
+
+        preflight_error = server.keys.RPCError("sendTransaction", {
+            "code": -32002,
+            "message": "Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1",
+            "data": {"err": {"InstructionError": [0, {"Custom": 1}]}, "logs": []},
+        })
+        with mock.patch.object(server.Handler, "_keystore", return_value=(ks, server.RateBook(120))), \
+             mock.patch.object(ks, "authenticate_session", side_effect=lambda _tok: current["wallet"]):
+            fresh = make_case("Fresh Preflight")
+            st, body = post_send(fresh, preflight_error)
+            self.assertEqual((st, body["error"]), (400, "rpc_send_failed"))
+            self.assertIn("released for a corrected replacement", body["detail"])
+            stored = ks.get_billing_intent(fresh["wallet"], fresh["intent"]["intent_id"])
+            self.assertIsNone(stored["pending_sig"])
+            self.assertTrue(ks.cancel_billing_intent(fresh["wallet"], fresh["intent"]["intent_id"]))
+
+            retried = make_case("Retried Preflight")
+            rec, rerr = ks.record_pending_tx(
+                retried["wallet"], retried["intent"]["intent_id"], retried["sig"], bh)
+            self.assertIsNone(rerr)
+            st2, body2 = post_send(retried, preflight_error)
+            self.assertEqual((st2, body2["error"]), (400, "rpc_send_failed"))
+            stored2 = ks.get_billing_intent(retried["wallet"], retried["intent"]["intent_id"])
+            self.assertEqual(stored2["pending_sig"], retried["sig"])
+
+            already = make_case("Already Processed")
+            already_error = server.keys.RPCError("sendTransaction", {
+                "code": -32002,
+                "message": "Transaction simulation failed",
+                "data": {"err": "AlreadyProcessed", "logs": []},
+            })
+            st3, body3 = post_send(already, already_error)
+            self.assertEqual((st3, body3["error"]), (400, "rpc_send_failed"))
+            stored3 = ks.get_billing_intent(already["wallet"], already["intent"]["intent_id"])
+            self.assertEqual(stored3["pending_sig"], already["sig"])
 
     def test_key_daily_quota_retry_after_and_challenge_atomic_used(self):
         from nacl.signing import SigningKey
