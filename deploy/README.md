@@ -704,6 +704,17 @@ def profile_covers_3000(name):
     app_cache[name] = hit
     return hit
 
+portish_re = re.compile(r"^\d+(?::\d+)?(?:,\d+(?::\d+)?)*(?:/(?:tcp|udp|any))?$")
+
+def is_ip_token(tok):
+    if tok in ("any", "anywhere"):
+        return True
+    try:
+        ipaddress.ip_network(tok, strict=False)
+        return True
+    except ValueError:
+        return False
+
 for line in txt.splitlines():
     act = re.search(r"\b(ALLOW|LIMIT)\b", line)
     if not act:
@@ -715,25 +726,41 @@ for line in txt.splitlines():
     from_part = rest.lstrip().removeprefix("IN").strip().split("#", 1)[0].strip()
     dest = re.sub(r"\(v6\)", "", to_part).strip()
     dest_lc = dest.lower()
-    if "udp" in dest_lc and "tcp" not in dest_lc:
-        continue
-    toks = [t.split("/", 1)[0] for t in dest_lc.replace(",", " ").split()]
-    has_port = any(re.fullmatch(r"\d+(:\d+)?", b) for b in toks)
-    covers_3000 = False
-    for b in toks:
-        if b in ("anywhere", "any"):
-            covers_3000 = True
-        elif ":" in b and re.fullmatch(r"\d+:\d+", b):
-            lo, hi = map(int, b.split(":", 1))
-            if lo <= 3000 <= hi:
+    parts = dest_lc.split()
+    raw_parts = dest.split()
+    if "on" in parts:
+        idx = parts.index("on")
+        core = parts[:idx]
+        raw_core = raw_parts[:idx]
+    else:
+        core = parts
+        raw_core = raw_parts
+    named = [t for t in core if not portish_re.match(t) and not is_ip_token(t)]
+    if named:
+        # Application profile names may start with digits (for example
+        # "3000 Admin"); resolve them instead of scanning name tokens as ports.
+        covers_3000 = profile_covers_3000(" ".join(raw_core))
+    else:
+        core_text = " ".join(core)
+        if "udp" in core_text and "tcp" not in core_text:
+            continue
+        toks = [t.split("/", 1)[0] for t in core_text.replace(",", " ").split()]
+        has_port = any(re.fullmatch(r"\d+(:\d+)?", b) for b in toks)
+        covers_3000 = False
+        for b in toks:
+            if b in ("anywhere", "any"):
                 covers_3000 = True
-        elif re.fullmatch(r"\d+", b) and int(b) == 3000:
-            covers_3000 = True
-    if not has_port and not covers_3000:
-        if re.fullmatch(r"\d+\.\d+\.\d+\.\d+(/\d+)?", dest_lc):
-            covers_3000 = True
-        else:
-            covers_3000 = profile_covers_3000(dest)
+            elif ":" in b and re.fullmatch(r"\d+:\d+", b):
+                lo, hi = map(int, b.split(":", 1))
+                if lo <= 3000 <= hi:
+                    covers_3000 = True
+            elif re.fullmatch(r"\d+", b) and int(b) == 3000:
+                covers_3000 = True
+        if not has_port and not covers_3000:
+            if re.fullmatch(r"\d+\.\d+\.\d+\.\d+(/\d+)?", core_text):
+                covers_3000 = True
+            else:
+                covers_3000 = profile_covers_3000(" ".join(raw_core))
     if not covers_3000:
         continue
     src = re.sub(r"\s*\(v6\)", "", from_part).strip().split()[0]
