@@ -130,14 +130,18 @@ class TestStoredRowsMatchRawCandles(unittest.TestCase):
             for line in f:
                 if line.strip():
                     ndjson_addrs.add(json.loads(line)["address"])
-        # one pool with a rich candle history that is ALSO in the NDJSON
-        # file (so its raw candles can be re-read), one with a single candle
+        # one pool with a rich candle history whose CURRENT pull is this
+        # NDJSON file (so the stored grid was built from exactly these raw
+        # candles - pools re-read by the later day-*-r* pulls have 15m
+        # candles in the DB and a grid rebuilt from them, which this
+        # file's hourly raw can no longer match), one with a single candle
         cls.pools = con.execute(
             "SELECT c.address, c.created_at, c.obs_end FROM pool_cohort c "
             "JOIN ohlcv_candles o ON o.pool_address = c.address "
             "WHERE c.address IN (SELECT address FROM pool_cohort) "
+            "AND c.ohlcv_file = ? "
             "GROUP BY c.address HAVING COUNT(*) >= 20 "
-            "ORDER BY COUNT(*) DESC").fetchall()
+            "ORDER BY COUNT(*) DESC", (os.path.basename(NDJSON),)).fetchall()
         cls.pools = [p for p in cls.pools if p[0] in ndjson_addrs][:1]
         cls.single = con.execute(
             "SELECT c.address, c.created_at, c.obs_end FROM pool_cohort c "

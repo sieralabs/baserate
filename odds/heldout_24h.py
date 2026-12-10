@@ -58,7 +58,7 @@ def main():
     con = sqlite3.connect(f"file:{args.registry}?mode=ro", uri=True)
     test_rows = con.execute(
         "SELECT c.address, c.dex, c.created_at, c.obs_end FROM pool_cohort c "
-        "WHERE c.ohlcv_file=? AND c.candle_count > 0", (args.test_file,)).fetchall()
+        "WHERE c.ohlcv_file=?", (args.test_file,)).fetchall()
     con.close()
 
     eng = lookalike.LookalikeEngine(args.registry, unbiased_only=True,
