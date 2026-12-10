@@ -1447,7 +1447,7 @@ PY
     else
       guard_rc=$?
       if [ "$guard_rc" = "2" ]; then
-        echo "WARNING: could not inspect UFW during rollback reconciliation; skipping the replacement access rule. Inspect ufw status manually and, if no deliberate policy blocks $proxy_now, run: ufw insert 1 allow in from $proxy_now to $origin_now port 3000 proto tcp" >&2
+        echo "WARNING: could not inspect UFW during rollback reconciliation; skipping the replacement access rule. After this rollback stops, inspect ufw status manually; if no deliberate policy blocks $proxy_now, run: ufw insert 1 allow in from $proxy_now to $origin_now port 3000 proto tcp, then verify https://baserate.sieralabs.com/api/health and archive the recovery directory manually. Do not re-run this rollback to apply the correction: a retry restores the saved UFW files first and would remove the manual rule again" >&2
       else
         echo "WARNING: not inserting the replacement access rule because a UFW deny/reject policy covering $proxy_now and TCP port 3000 exists; refusing to override that operator policy silently. To drop that policy deliberately, edit $recovery_dir/ufw-user.rules and $recovery_dir/ufw-user6.rules to remove it, then re-run this rollback so the restore uses your corrected policy" >&2
       fi
