@@ -13,8 +13,9 @@ are sane:
   3. the interval narrows as N grows (K=100 vs K=500 neighbours);
   4. pools still trading at the query age get lower death odds than
      pools that already went quiet - the features do the talking;
-  5. 7-day horizons are honestly censored on this cohort (candles were
-     pulled ~6.1 days after birth).
+  5. 7-day horizons follow the same hiding rule as every other
+     horizon (they were honestly censored before the 5-7 Dec
+     re-reads extended the candles past 7 days).
 
 Writes the full per-pool report to
 /root/long-tail/data/odds/engine-test-27nov.json and prints a summary.
@@ -134,12 +135,29 @@ class TestEngineOn27NovCohort(unittest.TestCase):
               f"(n={len(act)})  quiet since birth hour {m_quiet:.3f} "
               f"(n={len(quiet)})")
 
-    def test_7d_horizons_censored(self):
+    def test_7d_horizons_hiding_rule(self):
+        # The 5-7 Dec re-reads extended the 27-28 Nov candles past the
+        # 7-day horizon, so 7-day odds are no longer censored on this
+        # cohort - the same hiding rule as every other horizon applies:
+        # published only with at least ODDS_HIDDEN_BELOW_N neighbours,
+        # and pump.fun (the large launchpad) always fills its full K of
+        # horizon-observable neighbours.
         for r in self.results:
             for name in ("dead_7d", "reached_2x_7d", "reached_5x_7d"):
-                self.assertEqual(r["odds"][name]["status"],
-                                 "insufficient_data",
-                                 f"{r['address']} {name}")
+                o = r["odds"][name]
+                if o.get("status") == "ok":
+                    self.assertGreaterEqual(o["n"],
+                                           lookalike.ODDS_HIDDEN_BELOW_N,
+                                           f"{r['address']} {name}")
+                    self.assertIsNotNone(o.get("ci95"))
+                    self.assertIsNotNone(o.get("p"))
+                else:
+                    self.assertNotIn("p", o)
+            if r["launchpad"] == "pump-fun":
+                self.assertEqual(r["odds"]["dead_7d"]["status"], "ok",
+                                 r["address"])
+                self.assertEqual(r["odds"]["dead_7d"]["n"], 500,
+                                 r["address"])
 
     def test_odds_in_range(self):
         for r in self.results:

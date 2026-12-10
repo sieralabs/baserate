@@ -138,8 +138,10 @@ Public web cards and Blinks serve as an open distribution wedge; trading bots, c
 | :--- | :--- | :--- | :--- | :--- |
 | **Explorer Sandbox (`free`)** | `0 USDC` | `500 req/day` | `60 RPM` | Self-serve via Solflare SIWS (up to 3 active keys/wallet) |
 | **Pro 14-Day Trial (`pro_trial`)** | `0 USDC` (14d) | `50,000 req/day` | `300 RPM` | 1× wallet-gated instant trial via Solflare |
-| **Pro Agent API (`pro`)** | `10 USDC` | `50,000 req/day` | `300 RPM` | Instant Mainnet USDC transfer verified on-chain |
-| **Institutional Feed (`enterprise`)** | `50 USDC` | `500,000 req/day` | `1,200 RPM` | Instant Mainnet USDC transfer + high-volume cohort access |
+| **Pro Agent API (`pro`)** | `10 USDC` | `50,000 req/day` | `300 RPM` | Mainnet USDC transfer (activates after finalized on-chain confirmation) |
+| **Enterprise High-Volume API (`enterprise`)** | `50 USDC` | `500,000 req/day` | `1,200 RPM` | Mainnet USDC transfer (activates after finalized on-chain confirmation) + high-volume cohort access |
+
+> **Cached vs. Live CoinGecko Builds:** API-key daily and RPM ceilings govern `/api/ask`, `/api/featured`, and cached `/api/score` / `/api/pool` reads. Uncached live score builds requiring CoinGecko calls also share a per-IP burst budget (`10` initial live builds, refilling at `2/min`) with anonymous traffic and may return `429` during bursts even while key quota remains.
 
 ### Metered & Public REST Endpoints
 
@@ -207,7 +209,21 @@ set -a && source .env && set +a
 
 ### 2. Initialize Sample Registry or Real Data
 
-If you already built or pulled a `registry.db` (or synthetic fixture via the test suite):
+Choose one of the two paths below:
+
+#### Path A — Prebuilt `registry.db` (no `E2B_API_KEY` required)
+
+If you already built or pulled a `registry.db`, place it at `./data/registry.db`, write your CoinGecko Pro key into `./data/coingecko-api-key` for live scoring, skip `capture/sweep_driver.py` and the E2B/OHLCV backfill steps below, and jump directly to **Step 3**:
+
+```bash
+mkdir -p ./data
+cp /path/to/prebuilt/registry.db ./data/registry.db
+(umask 077 && printf '%s\n' "$CG_API_KEY" > ./data/coingecko-api-key)
+```
+
+#### Path B — Backfill from CoinGecko via E2B Sandbox
+
+Requires both `E2B_API_KEY` and `CG_API_KEY`:
 
 ```bash
 # Write a local key file from CG_API_KEY inside git-ignored `./data/`, then backfill recent
@@ -239,10 +255,12 @@ Open **`http://127.0.0.1:3000/`** for the Live Pool Scorer, and **`http://127.0.
 ### 4. Optional Daemons (Birth Capture, Forward Logger & Telegram Bot)
 
 ```bash
-python3 capture/capture_daemon.py --key-file /path/to/coingecko-api-key --registry ./data/registry.db
-python3 forward/logger.py
+python3 capture/capture_daemon.py --key-file ./data/coingecko-api-key --registry ./data/registry.db
+python3 forward/logger.py --key-file ./data/coingecko-api-key --registry ./data/registry.db --dry-run
 python3 bot/bot.py --token-file /path/to/telegram-bot-token
 ```
+
+For an on-chain Devnet forward run (without `--dry-run`), also pass a funded Solana Devnet keypair via `--keypair <path>` (and optional `--fund-from <path>`) plus `DEVNET_RPC_URL` in `.env` so memo commitment transactions can pay Devnet SOL fees.
 
 ---
 
@@ -254,7 +272,7 @@ Run the core web, billing, NL-SQL, Telegram bot, and lookalike engine test suite
 python3 -m unittest tests.test_web tests.test_ask tests.test_bot tests.test_engine
 ```
 
-Latest verification run on the host with headless Chromium and Playwright installed: **`Ran 262 tests ... OK`** (covers PyNaCl Ed25519 SIWS auth, Mainnet USDC settlement verification, API quota enforcement, 14-day Pro trial guards, `/api/score`, `/api/ask`, `/api/blink`, Telegram formatting, and Playwright `TestBrowser`; note that `TestBrowser` skips automatically when Playwright or Chromium is unavailable). You can run the Playwright UI suite explicitly with:
+Latest verification run on the host with headless Chromium and Playwright installed: **`Ran 234 tests ... OK`** (covers PyNaCl Ed25519 SIWS auth, Mainnet USDC settlement verification, API quota enforcement, 14-day Pro trial guards, `/api/score`, `/api/ask`, `/api/blink`, Telegram formatting, and Playwright `TestBrowser`; note that `TestBrowser` skips automatically when Playwright or Chromium is unavailable). You can run the Playwright UI suite explicitly with:
 
 ```bash
 python3 -m unittest tests.test_web.TestBrowser
@@ -265,7 +283,7 @@ python3 -m unittest tests.test_web.TestBrowser
 ## Security & Honesty Boundaries
 
 - **Non-Custodial Signing Only:** Users authenticate with off-chain Solflare signatures and construct USDC transfers client-side in their own wallet; the server never sees user private keys.
-- **On-Chain Settlement Verification:** Paid API keys are minted only after `/api/billing/confirm` verifies on Solana Mainnet-Beta (`getTransaction` with `commitment="confirmed"`) that the authenticated wallet signed the transaction, treasury-owned token accounts received a net USDC increase `>= tier_amount` (checking token-balance `owner` metadata first, with the derived canonical treasury ATA used as fallback only when `owner` metadata is omitted), and both `tx_signature` and the `baserate:<intent_id>` memo have never been used before.
+- **On-Chain Settlement Verification:** Paid API keys are minted only after `/api/billing/confirm` verifies on Solana Mainnet-Beta (`getTransaction` with `commitment="finalized"`) that the authenticated wallet signed the transaction, treasury-owned token accounts received a net USDC increase `>= tier_amount` (checking token-balance `owner` metadata first, with the derived canonical treasury ATA used as fallback only when `owner` metadata is omitted), and both `tx_signature` and the `baserate:<intent_id>` memo have never been used before.
 - **No Unbacked Odds or Private RPC Leaks:** Lookalikes below `N = 300` display `insufficient_data`, private Helius RPC URLs stay server-side behind `/api/solana/*`, and every metric ties strictly to its database row count or published JSON proof artifact.
 - **Informational Only:** Survival odds describe historical labelled cohorts for pre-trade risk sizing and bot gating; they are not financial advice.
 

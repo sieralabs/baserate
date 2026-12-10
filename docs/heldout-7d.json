@@ -1,0 +1,258 @@
+{
+ "model": "lookalike-v1",
+ "test": "7-day held-out calibration",
+ "fit_cohort": "27 Nov 2026 births from 18:00 UTC (survivorship-free stratum) through 28 Nov births",
+ "test_cohort": "29 Nov 2026 births (out of sample)",
+ "fit_files": [
+  "day-2026-11-27.ndjson",
+  "day-2026-11-27-r20261206T003001.ndjson",
+  "day-2026-11-28-r20261207T003001.ndjson",
+  "day-2026-11-28.ndjson"
+ ],
+ "query_age_hours": 6,
+ "check_age_hours": 174,
+ "prediction": "p_dead at the 7-day-ahead check (age 6h + 7d = 174h from birth)",
+ "n_test_births": 14523,
+ "n_test_scored": 13464,
+ "n_no_candles_at_6h": 29,
+ "n_no_cohort_bin": 0,
+ "n_outcome_not_observable": 1030,
+ "bin_width": 0.05,
+ "target": "every bin with N >= 100 within 3 points of its prediction",
+ "verdict": "missed: at least one bin with N >= 100 is more than 3 points from its prediction",
+ "misses_published": [
+  {
+   "bin": [
+    0.7,
+    0.75
+   ],
+   "n": 23,
+   "mean_predicted": 0.7143,
+   "actual_dead_rate": 0.9565,
+   "gap_points": 24.2,
+   "actual_ci95": [
+    0.7901,
+    0.9923
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.75,
+    0.8
+   ],
+   "n": 54,
+   "mean_predicted": 0.7979,
+   "actual_dead_rate": 0.8333,
+   "gap_points": 3.5,
+   "actual_ci95": [
+    0.7126,
+    0.9098
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.85,
+    0.9
+   ],
+   "n": 152,
+   "mean_predicted": 0.8827,
+   "actual_dead_rate": 0.9211,
+   "gap_points": 3.8,
+   "actual_ci95": [
+    0.8671,
+    0.9543
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  }
+ ],
+ "baseline_launchpad_rates": {
+  "meteora-dbc": {
+   "dead": 2011,
+   "n": 2017,
+   "rate": 0.997
+  },
+  "pump-fun": {
+   "dead": 6197,
+   "n": 6238,
+   "rate": 0.9934
+  },
+  "meteora-damm-v2": {
+   "dead": 4359,
+   "n": 4438,
+   "rate": 0.9822
+  },
+  "pumpswap": {
+   "dead": 3370,
+   "n": 3385,
+   "rate": 0.9956
+  },
+  "stonkfun": {
+   "dead": 199,
+   "n": 199,
+   "rate": 1.0
+  },
+  "raydium-launchlab": {
+   "dead": 943,
+   "n": 953,
+   "rate": 0.9895
+  },
+  "orca": {
+   "dead": 85,
+   "n": 95,
+   "rate": 0.8947
+  },
+  "bags-fm": {
+   "dead": 176,
+   "n": 176,
+   "rate": 1.0
+  },
+  "raydium": {
+   "dead": 94,
+   "n": 100,
+   "rate": 0.94
+  },
+  "fluxbeam": {
+   "dead": 30,
+   "n": 30,
+   "rate": 1.0
+  },
+  "meteora": {
+   "dead": 67,
+   "n": 78,
+   "rate": 0.859
+  },
+  "letsbonk-fun": {
+   "dead": 41,
+   "n": 41,
+   "rate": 1.0
+  },
+  "raydium-clmm": {
+   "dead": 75,
+   "n": 94,
+   "rate": 0.7979
+  },
+  "meteora-dlmm-pro": {
+   "dead": 39,
+   "n": 41,
+   "rate": 0.9512
+  },
+  "moonit": {
+   "dead": 7,
+   "n": 7,
+   "rate": 1.0
+  },
+  "hadron": {
+   "dead": 6,
+   "n": 6,
+   "rate": 1.0
+  },
+  "pancakeswap-v3-solana": {
+   "dead": 2,
+   "n": 2,
+   "rate": 1.0
+  },
+  "manifest": {
+   "dead": 5,
+   "n": 7,
+   "rate": 0.7143
+  },
+  "moonshot": {
+   "dead": 16,
+   "n": 16,
+   "rate": 1.0
+  }
+ },
+ "bins": [
+  {
+   "bin": [
+    0.7,
+    0.75
+   ],
+   "n": 23,
+   "mean_predicted": 0.7143,
+   "actual_dead_rate": 0.9565,
+   "gap_points": 24.2,
+   "actual_ci95": [
+    0.7901,
+    0.9923
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.75,
+    0.8
+   ],
+   "n": 54,
+   "mean_predicted": 0.7979,
+   "actual_dead_rate": 0.8333,
+   "gap_points": 3.5,
+   "actual_ci95": [
+    0.7126,
+    0.9098
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.85,
+    0.9
+   ],
+   "n": 152,
+   "mean_predicted": 0.8827,
+   "actual_dead_rate": 0.9211,
+   "gap_points": 3.8,
+   "actual_ci95": [
+    0.8671,
+    0.9543
+   ],
+   "within_3_points": false,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.9,
+    0.95
+   ],
+   "n": 469,
+   "mean_predicted": 0.9338,
+   "actual_dead_rate": 0.9403,
+   "gap_points": 0.6,
+   "actual_ci95": [
+    0.9151,
+    0.9584
+   ],
+   "within_3_points": true,
+   "would_be_shown_on_card": false
+  },
+  {
+   "bin": [
+    0.95,
+    1.0
+   ],
+   "n": 12766,
+   "mean_predicted": 0.996,
+   "actual_dead_rate": 0.9937,
+   "gap_points": -0.2,
+   "actual_ci95": [
+    0.9921,
+    0.9949
+   ],
+   "within_3_points": true,
+   "would_be_shown_on_card": false
+  }
+ ],
+ "brier": 0.00942,
+ "brier_baseline_launchpad_rate": 0.00956,
+ "brier_skill_vs_launchpad_rate": 0.0149,
+ "hidden_note": "predictions from launchpads with fewer than 300 fit pools are flagged odds_display_hidden; the table grades them anyway (as the forward test does) and marks which bins would be shown on a card",
+ "reproducibility": "read-only from the local registry SQLite (/root/long-tail/data/registry.db); no live CoinGecko/Helius calls. Birth lists are provable from proofs/registry CSVs; the 7-day outcomes need the re-pulled candles (day-*-r2026120*.ndjson imports of the same births). Re-run: python3 odds/heldout_7d.py",
+ "generated_at": "2026-12-10T08:47:16Z"
+}
