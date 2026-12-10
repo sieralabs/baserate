@@ -1447,7 +1447,12 @@ PY
     else
       guard_rc=$?
       if [ "$guard_rc" = "2" ]; then
-        echo "WARNING: could not inspect UFW during rollback reconciliation; skipping the replacement access rule. After this rollback stops, inspect ufw status manually; if no deliberate policy blocks $proxy_now, run: ufw insert 1 allow in from $proxy_now to $origin_now port 3000 proto tcp, then verify https://baserate.sieralabs.com/api/health and archive the recovery directory manually. Do not re-run this rollback to apply the correction: a retry restores the saved UFW files first and would remove the manual rule again" >&2
+        echo "WARNING: could not inspect UFW during rollback reconciliation; skipping the replacement access rule. Manual recovery, in order:" >&2
+        echo "  1. let this rollback finish or stop, and resolve the error it reports (including the backend listener-ownership check below)" >&2
+        echo "  2. confirm the restored backend owns port 3000: compare ss -tlnpH 'sport = :3000' with the restored legacy pids or the service MainPID" >&2
+        echo "  3. inspect ufw status; if no deliberate policy blocks $proxy_now, run: ufw insert 1 allow in from $proxy_now to $origin_now port 3000 proto tcp" >&2
+        echo "  4. verify https://baserate.sieralabs.com/api/health; only if rollback stopped before archiving, archive the recovery directory manually" >&2
+        echo "  Do not re-run this rollback to apply the correction: a retry restores the saved UFW files first and would remove the manual rule again" >&2
       else
         echo "WARNING: not inserting the replacement access rule because a UFW deny/reject policy covering $proxy_now and TCP port 3000 exists; refusing to override that operator policy silently. To drop that policy deliberately, edit $recovery_dir/ufw-user.rules and $recovery_dir/ufw-user6.rules to remove it, then re-run this rollback so the restore uses your corrected policy" >&2
       fi
