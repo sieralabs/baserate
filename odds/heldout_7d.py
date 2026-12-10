@@ -210,9 +210,9 @@ def _write_report_pair(json_path, json_text, md_path, md_text):
             fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".",
                                        dir=os.path.dirname(path) or ".",
                                        text=True)
+            staged.append((tmp, path))
             with os.fdopen(fd, "w") as f:
                 f.write(text)
-            staged.append((tmp, path))
 
         previous = {}
         for _, path in staged:
