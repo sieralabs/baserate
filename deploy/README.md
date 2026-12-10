@@ -235,9 +235,12 @@ else
   # Record the proxy address current at snapshot time: the captured UFW rules
   # were correct for this address, so rollback compares it with the live proxy.
   proxy_ip_snap=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{println}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$' || true)
-  if [ "$(printf '%s\n' "$proxy_ip_snap" | grep -c .)" = "1" ]; then
-    printf '%s\n' "$proxy_ip_snap" > "$staging_dir/proxy-ip" || exit 1
+  if [ "$(printf '%s\n' "$proxy_ip_snap" | grep -c .)" != "1" ]; then
+    echo "cannot snapshot firewall state: expected exactly one coolify-proxy IPv4 address, got: $proxy_ip_snap" >&2
+    echo "start or repair the coolify-proxy container before the cutover so the snapshot records the address its rules were correct for" >&2
+    exit 1
   fi
+  printf '%s\n' "$proxy_ip_snap" > "$staging_dir/proxy-ip" || exit 1
   # Record whether the public route was healthy before cutover. Rollback uses this
   # as a strict gate only when there was a working public baseline to restore.
   if curl -sf --max-time 10 https://baserate.sieralabs.com/api/health 2>/dev/null | grep -q '"ok"[[:space:]]*:[[:space:]]*true'; then
@@ -340,10 +343,10 @@ origin_if = sys.argv[3].lower()
 out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
 rule_re = re.compile(
     r"^\[\s*(?P<num>\d+)\]\s+"
-    r"(?P<to>.*?)\s+"
+    r"(?P<to>.*)\s+"
     r"(?P<action>ALLOW|LIMIT|DENY|REJECT)\s+"
     r"(?P<direction>IN|OUT|FWD)\s+"
-    r"(?P<src>.*?)(?:\s+#.*)?$"
+    r"(?P<src>\S+(?:\s+\(v6\))?)\s*(?:#.*)?$"
 )
 port_token_re = re.compile(r"^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp|any))?$", re.I)
 app_cache = {}
@@ -473,7 +476,9 @@ def destination_relevant(core):
 
 specific = []
 for line in out.splitlines():
-    m = rule_re.match(line)
+    # Operator comments are free text and could otherwise be parsed as rule
+    # syntax, so strip them before matching; the rule itself ends before "#".
+    m = rule_re.match(line.split("#", 1)[0].rstrip())
     if not m or m.group("direction") != "IN" or m.group("action") not in ("DENY", "REJECT"):
         continue
     if "(v6)" in m.group("to") or "(v6)" in m.group("src"):
@@ -556,10 +561,10 @@ origin_ip = sys.argv[2]
 out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
 rule_re = re.compile(
     r"^\[\s*(?P<num>\d+)\]\s+"
-    r"(?P<to>.*?)\s+"
+    r"(?P<to>.*)\s+"
     r"(?P<action>ALLOW|LIMIT|DENY|REJECT)\s+"
     r"(?P<direction>IN|OUT|FWD)\s+"
-    r"(?P<src>.*?)(?:\s+#.*)?$"
+    r"(?P<src>\S+(?:\s+\(v6\))?)\s*(?:#.*)?$"
 )
 port_token_re = re.compile(r"^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp|any))?$", re.I)
 
@@ -655,7 +660,9 @@ def profile_exact_3000(name):
 
 rules = []
 for line in out.splitlines():
-    m = rule_re.match(line)
+    # Operator comments are free text and could otherwise be parsed as rule
+    # syntax, so strip them before matching; the rule itself ends before "#".
+    m = rule_re.match(line.split("#", 1)[0].rstrip())
     if not m:
         continue
     dest_raw = strip_annotations(m.group("to"))
@@ -1222,6 +1229,12 @@ ufw reload || exit 1
 # the public-health gate below would fail again on every retry. Reconcile access
 # for the current proxy address now, before evaluating reachability; when the
 # address is unchanged the restored ruleset already covers it exactly as before.
+# A deliberate pre-existing deny covering the replacement address is never
+# overridden silently: the insertion is skipped and the health gate stops the
+# rollback. To drop such a policy deliberately, edit the saved ufw-user.rules
+# and ufw-user6.rules copies inside the recovery directory to remove it and
+# re-run this rollback; the restore then uses your corrected policy instead of
+# restoring the quarantine again on every retry.
 if [ -f "$recovery_dir/proxy-ip" ]; then
   old_proxy_ip=$(cat "$recovery_dir/proxy-ip" 2>/dev/null || true)
   proxy_now=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{println}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$' || true)
@@ -1239,13 +1252,17 @@ import ipaddress, os, re, subprocess, sys
 proxy_ip = sys.argv[1]
 origin = ipaddress.ip_address(sys.argv[2])
 origin_if = sys.argv[3].lower()
-out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+try:
+    out = subprocess.check_output(["ufw", "status", "numbered"], text=True, stderr=subprocess.STDOUT)
+except Exception as exc:
+    print(f"could not inspect ufw status: {exc}", file=sys.stderr)
+    sys.exit(2)
 rule_re = re.compile(
     r"^\[\s*(?P<num>\d+)\]\s+"
-    r"(?P<to>.*?)\s+"
+    r"(?P<to>.*)\s+"
     r"(?P<action>ALLOW|LIMIT|DENY|REJECT)\s+"
     r"(?P<direction>IN|OUT|FWD)\s+"
-    r"(?P<src>.*?)(?:\s+#.*)?$"
+    r"(?P<src>\S+(?:\s+\(v6\))?)\s*(?:#.*)?$"
 )
 port_token_re = re.compile(r"^(\d+(?::\d+)?(?:,\d+(?::\d+)?)*)(?:/(tcp|udp|any))?$", re.I)
 app_cache = {}
@@ -1375,7 +1392,9 @@ def destination_relevant(core):
 
 specific = []
 for line in out.splitlines():
-    m = rule_re.match(line)
+    # Operator comments are free text and could otherwise be parsed as rule
+    # syntax, so strip them before matching; the rule itself ends before "#".
+    m = rule_re.match(line.split("#", 1)[0].rstrip())
     if not m or m.group("direction") != "IN" or m.group("action") not in ("DENY", "REJECT"):
         continue
     if "(v6)" in m.group("to") or "(v6)" in m.group("src"):
@@ -1426,7 +1445,12 @@ PY
     then
       ufw insert 1 allow in from "$proxy_now" to "$origin_now" port 3000 proto tcp || exit 1
     else
-      echo "WARNING: not inserting the replacement access rule because a UFW deny/reject policy covering $proxy_now and TCP port 3000 exists; refusing to override that operator policy silently. If the proxy should be reachable, adjust or remove that policy and re-run the step-3 firewall block after this rollback" >&2
+      guard_rc=$?
+      if [ "$guard_rc" = "2" ]; then
+        echo "WARNING: could not inspect UFW during rollback reconciliation; skipping the replacement access rule. Inspect ufw status manually and, if no deliberate policy blocks $proxy_now, run: ufw insert 1 allow in from $proxy_now to $origin_now port 3000 proto tcp" >&2
+      else
+        echo "WARNING: not inserting the replacement access rule because a UFW deny/reject policy covering $proxy_now and TCP port 3000 exists; refusing to override that operator policy silently. To drop that policy deliberately, edit $recovery_dir/ufw-user.rules and $recovery_dir/ufw-user6.rules to remove it, then re-run this rollback so the restore uses your corrected policy" >&2
+      fi
     fi
   fi
 fi
