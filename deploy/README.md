@@ -538,6 +538,9 @@ if [ -d "$recovery_dir" ]; then
     echo "refusing firewall refresh: $recovery_dir is a markerless preflight snapshot that may be stale; rerun the full cutover from step 1 (it archives and rebuilds the recovery point) or remove that directory before mutating the firewall without a usable rollback point" >&2
     exit 1
   fi
+  # Record the cutover-time proxy address so rollback can detect a recreated
+  # container and reconcile access for its replacement.
+  printf '%s\n' "$proxy_ip" > "$recovery_dir/proxy-ip" || exit 1
 fi
 ufw insert 1 allow in from "$proxy_ip" to "$origin_ip" port 3000 proto tcp || exit 1
 python3 - "$proxy_ip" "$origin_ip" <<'PY' || exit 1
@@ -960,9 +963,9 @@ new exact proxy rule nor any stale-rule deletion remains active after rollback.
 Because that firewall restore is host-wide, do not make unrelated UFW changes
 while this snapshot is pending; if such changes may have occurred, reconcile them
 manually instead of running this whole-file rollback. Keep the coolify-proxy
-container stable while a cutover is pending too: if it is recreated with a new
-address, the restored rules still reference the old one, so re-run the step-3
-firewall block after the rollback to reconcile proxy access. A successful rollback ends
+container stable while a cutover is pending too; if it is nevertheless recreated
+with a new address, the rollback below reconciles access for the replacement
+address after restoring the ruleset. A successful rollback ends
 by archiving the snapshot so a later attempt must capture the then-current host
 state instead of reusing stale firewall or unit metadata.
 
@@ -1205,6 +1208,24 @@ else
   rm -f /etc/ufw/user6.rules || exit 1
 fi
 ufw reload || exit 1
+
+# If coolify-proxy was recreated with a new address while the cutover was
+# pending, the restored rules still target only the snapshot-time address and
+# the public-health gate below would fail again on every retry. Reconcile access
+# for the current proxy address now, before evaluating reachability; when the
+# address is unchanged the restored ruleset already covers it exactly as before.
+if [ -f "$recovery_dir/proxy-ip" ]; then
+  old_proxy_ip=$(cat "$recovery_dir/proxy-ip" 2>/dev/null || true)
+  proxy_now=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{println}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$' || true)
+  origin_now=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{if .IPAddress}}{{.Gateway}}{{println}}{{end}}{{end}}' coolify-proxy 2>/dev/null | grep -E '^[0-9.]+$' || true)
+  if [ "$(printf '%s\n' "$proxy_now" | grep -c .)" = "1" ] \
+     && [ "$(printf '%s\n' "$origin_now" | grep -c .)" = "1" ] \
+     && [ "$origin_now" = "172.18.0.1" ] \
+     && [ -n "$old_proxy_ip" ] && [ "$proxy_now" != "$old_proxy_ip" ]; then
+    echo "coolify-proxy address changed $old_proxy_ip -> $proxy_now during the cutover; inserting replacement access rule"
+    ufw insert 1 allow in from "$proxy_now" to "$origin_now" port 3000 proto tcp || exit 1
+  fi
+fi
 
 # Restore the exact pre-cutover Traefik files, or remove files introduced by the
 # failed cutover when there was no pre-existing file to restore.
