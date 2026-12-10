@@ -41,6 +41,7 @@ import os
 import re
 import shlex
 import sys
+import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -194,6 +195,41 @@ def _ensure_parent_dir(path):
     parent = os.path.dirname(path)
     if parent:
         os.makedirs(parent, exist_ok=True)
+
+
+def _write_output_pair_atomic(json_path, json_text, md_path, md_text):
+    staged = []
+
+    def stage(path, text):
+        fd, tmp = tempfile.mkstemp(
+            prefix=os.path.basename(path) + ".",
+            dir=os.path.dirname(path) or ".",
+            text=True,
+        )
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception:
+            os.unlink(tmp)
+            raise
+        try:
+            mode = os.stat(path).st_mode & 0o777
+        except FileNotFoundError:
+            mode = 0o644
+        os.chmod(tmp, mode)
+        staged.append((tmp, path))
+
+    try:
+        stage(json_path, json_text)
+        stage(md_path, md_text)
+        for tmp, path in staged:
+            os.replace(tmp, path)
+    finally:
+        for tmp, _ in staged:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
 
 
 def main():
@@ -425,8 +461,7 @@ def main():
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     _ensure_parent_dir(args.out_json)
-    with open(args.out_json, "w") as f:
-        json.dump(doc, f, indent=1)
+    json_text = json.dumps(doc, indent=1)
 
     lines = [
         f"# 7-day held-out calibration ({args.test_from} .. {args.test_to}, lookalike engine v1)",
@@ -498,8 +533,8 @@ def main():
         f"Generated {doc['generated_at']}.",
     ]
     _ensure_parent_dir(args.out_md)
-    with open(args.out_md, "w") as f:
-        f.write("\n".join(lines) + "\n")
+    _write_output_pair_atomic(args.out_json, json_text,
+                              args.out_md, "\n".join(lines) + "\n")
     print(json.dumps({k: doc[k] for k in
                       ("n_test_scored", "brier", "brier_skill_vs_launchpad_rate")}))
     for b in bins:
