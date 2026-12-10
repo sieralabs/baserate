@@ -9,7 +9,7 @@ volume in the preceding 24h, or price at or below 10% of the
 peak high). The outcome is graded only when the pool's own
 candles extend past the check.
 
-Labelled births (2026-11-29T00:00:00Z .. 2026-11-30T00:00:00Z): **14523**; scored: **13464** (no candles by age 6h: 29, no cohort bin: 0, 7-day outcome not yet observable: 1030).
+Labelled births (2026-11-29T00:00:00Z .. 2026-11-30T00:00:00Z): **14545**; scored: **13464** (no candles by age 6h: 51, no cohort bin: 0, 7-day outcome not yet observable: 1030).
 
 | predicted bin | N | mean predicted | actual dead | gap (pts) | actual 95% CI | within 3 pts | shown on card |
 |---|---|---|---|---|---|---|---|
@@ -36,4 +36,4 @@ forward test grades them).
 
 Method: identical to the 24-hour held-out check ([docs/heldout-24h.md](heldout-24h.md)) at the 7-day horizon; computed offline from the local registry (no live API calls). Reproduce with `python3 odds/heldout_7d.py`.
 
-Generated 2026-12-10T09:58:57Z.
+Generated 2026-12-10T11:24:04Z.

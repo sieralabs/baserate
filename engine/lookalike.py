@@ -93,13 +93,15 @@ def age_band(age_hours):
 
 
 class LookalikeEngine:
-    def __init__(self, registry_db, unbiased_only=True, include_files=None):
+    def __init__(self, registry_db, unbiased_only=True, include_files=None,
+                 connection=None):
         """include_files: optional list of ohlcv_file names that defines the
         fit cohort (used by the held-out calibration to keep the test day
         out of training). None = every labelled pool."""
         self.pools = []       # {address, dex, birth, obs_age, candles}
         self.by_dex = {}
-        con = sqlite3.connect(f"file:{registry_db}?mode=ro", uri=True)
+        con = (connection if connection is not None else
+               sqlite3.connect(f"file:{registry_db}?mode=ro", uri=True))
         rows = con.execute("""
             SELECT c.address, c.dex, c.created_at, c.obs_end, c.unbiased,
                    c.ohlcv_file
@@ -120,7 +122,8 @@ class LookalikeEngine:
                  "obs_age": obs_age, "candles": candles}
             self.pools.append(p)
             self.by_dex.setdefault(dex, []).append(p)
-        con.close()
+        if connection is None:
+            con.close()
 
     def _population(self, launchpad, age_s):
         """Candidate population: same launchpad, observable at age A."""

@@ -53,7 +53,8 @@ QUERY_AGE_H = 6
 CHECK_AGE_H = QUERY_AGE_H + 7 * 24
 BIN_WIDTH = 0.05
 MIN_N = 100
-TARGET_PTS = 0.03
+TARGET_BP = 300
+TARGET_PTS = TARGET_BP / 10000
 
 
 def install_pure_function_caches(keepalive):
@@ -107,6 +108,64 @@ def wilsonlohi(d, n):
     return features.wilson(d, n)
 
 
+def parse_window_ts(value, name):
+    try:
+        ts = calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an ISO Z timestamp "
+                         '(e.g. 2026-11-29T00:00:00Z)') from exc
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts)), ts
+
+
+def summarize_bins(scored):
+    bins = []
+    for i in range(0, 20):
+        lo_bp, hi_bp = i * 500, (i + 1) * 500
+        lo, hi = lo_bp / 10000.0, hi_bp / 10000.0
+        rows = [
+            r for r in scored
+            if lo_bp <= round(r["p"] * 10000) < hi_bp
+            or (i == 19 and round(r["p"] * 10000) == 10000)
+        ]
+        if not rows:
+            continue
+        n = len(rows)
+        mp = sum(r["p"] for r in rows) / n
+        dead_cnt = sum(r["actual"] for r in rows)
+        pred_bp = sum(round(r["p"] * 10000) for r in rows)
+        act = dead_cnt / n
+        wlo, whi = wilsonlohi(dead_cnt, n)
+        bins.append({
+            "bin": [round(lo, 2), round(hi, 2)], "n": n,
+            "mean_predicted": round(mp, 4),
+            "actual_dead_rate": round(act, 4),
+            "gap_points": round((act - mp) * 100, 1),
+            "actual_ci95": [round(wlo, 4), round(whi, 4)],
+            "within_3_points": abs(dead_cnt * 10000 - pred_bp) <= TARGET_BP * n,
+            "would_be_shown_on_card": all(not r["odds_display_hidden"]
+                                          for r in rows),
+        })
+    return bins
+
+
+def calibration_summary(scored):
+    bins = summarize_bins(scored)
+    target_bins = [b for b in bins if b["n"] >= MIN_N]
+    target_met = bool(target_bins) and all(b["within_3_points"] for b in target_bins)
+    if not target_bins:
+        verdict_text = f"insufficient data: no predicted bin has N >= {MIN_N}"
+    elif target_met:
+        verdict_text = f"met: every bin with N >= {MIN_N} sits within 3 points of its prediction"
+    else:
+        verdict_text = f"missed: at least one bin with N >= {MIN_N} is more than 3 points from its prediction"
+    return {
+        "bins": bins,
+        "target_bins": target_bins,
+        "verdict": verdict_text,
+        "misses_published": [b for b in bins if not b["within_3_points"]],
+    }
+
+
 DEFAULT_REGISTRY = "/root/long-tail/data/registry.db"
 DEFAULT_FIT_FROM = "2026-11-27T18:00:00Z"
 DEFAULT_FIT_TO = "2026-11-29T00:00:00Z"
@@ -152,17 +211,13 @@ def main():
     ap.add_argument("--out-md", default=DEFAULT_OUT_MD)
     args = ap.parse_args()
 
-    def window_ts(value, name):
-        try:
-            return calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
-        except ValueError:
-            sys.exit(f"{name} must be an ISO Z timestamp "
-                     '(e.g. 2026-11-29T00:00:00Z)')
-
-    fit_from_ts = window_ts(args.fit_from, "--fit-from")
-    fit_to_ts = window_ts(args.fit_to, "--fit-to")
-    test_from_ts = window_ts(args.test_from, "--test-from")
-    test_to_ts = window_ts(args.test_to, "--test-to")
+    try:
+        args.fit_from, fit_from_ts = parse_window_ts(args.fit_from, "--fit-from")
+        args.fit_to, fit_to_ts = parse_window_ts(args.fit_to, "--fit-to")
+        args.test_from, test_from_ts = parse_window_ts(args.test_from, "--test-from")
+        args.test_to, test_to_ts = parse_window_ts(args.test_to, "--test-to")
+    except ValueError as exc:
+        sys.exit(str(exc))
     if fit_from_ts >= fit_to_ts:
         sys.exit("--fit-from must be earlier than --fit-to")
     if test_from_ts >= test_to_ts:
@@ -179,6 +234,7 @@ def main():
 
     import sqlite3
     con = sqlite3.connect(f"file:{args.registry}?mode=ro", uri=True)
+    con.execute("BEGIN")
     fit_rows = con.execute(
         "SELECT address, obs_end, ohlcv_file FROM pool_cohort "
         "WHERE unbiased=1 AND candle_count>0 "
@@ -191,18 +247,17 @@ def main():
     test_rows = con.execute(
         "SELECT c.address, c.dex, c.created_at, c.obs_end, c.ohlcv_file "
         "FROM pool_cohort c "
-        "WHERE c.candle_count>0 AND c.unbiased=1 "
+        "WHERE c.unbiased=1 "
         "AND c.created_at >= ? AND c.created_at < ? "
         "ORDER BY c.created_at, c.address",
         (args.test_from, args.test_to)).fetchall()
     n_test_births = len(test_rows)
-    con.close()
     print(f"fit files: {fit_files}", flush=True)
     print(f"test window {args.test_from} .. {args.test_to}: "
           f"{n_test_births} labelled births", flush=True)
 
     eng = lookalike.LookalikeEngine(args.registry, unbiased_only=True,
-                                    include_files=fit_files)
+                                    include_files=fit_files, connection=con)
     filtered_pools = []
     filtered_by_dex = {}
     for p in eng.pools:
@@ -222,6 +277,21 @@ def main():
         sys.exit("no labelled pools remain in the fit birth window after bounds filtering")
     print(f"fit cohort: {len(eng.pools)} pools born "
           f"{args.fit_from} .. {args.fit_to}", flush=True)
+
+    scoring_rows = []
+    no_outcome = 0
+    for address, dex, created_at, obs_end, ohlcv_file in test_rows:
+        birth = calendar.timegm(time.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ"))
+        obs_age = _effective_cutoff_ts(obs_end, ohlcv_file) - birth
+        if obs_age < CHECK_AGE_H * 3600:
+            no_outcome += 1  # 7-day outcome not yet observable
+            continue
+        candles = con.execute(
+            "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
+            "WHERE pool_address=? ORDER BY ts", (address,)).fetchall()
+        keepalive.append(candles)
+        scoring_rows.append((address, dex, birth, candles))
+    con.close()
 
     # v0-style baseline: the fit cohort's dead-at-check rate per launchpad
     # (pools featurizable at the query age with the outcome observable -
@@ -248,18 +318,7 @@ def main():
     scored = []
     no_candles = 0
     no_bin = 0
-    no_outcome = 0
-    candle_con = sqlite3.connect(f"file:{args.registry}?mode=ro", uri=True)
-    for i, (address, dex, created_at, obs_end, ohlcv_file) in enumerate(test_rows):
-        birth = calendar.timegm(time.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ"))
-        obs_age = _effective_cutoff_ts(obs_end, ohlcv_file) - birth
-        if obs_age < CHECK_AGE_H * 3600:
-            no_outcome += 1  # 7-day outcome not yet observable
-            continue
-        candles = candle_con.execute(
-            "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
-            "WHERE pool_address=? ORDER BY ts", (address,)).fetchall()
-        keepalive.append(candles)
+    for i, (address, dex, birth, candles) in enumerate(scoring_rows):
         fv = features.features_at(candles, birth, QUERY_AGE_H * 3600)
         if fv is None:
             no_candles += 1
@@ -285,39 +344,17 @@ def main():
         })
         if (i + 1) % 500 == 0:
             r = (i + 1) / (time.time() - t0)
-            print(f"  {i + 1}/{n_test_births} births, {len(scored)} scored "
-                  f"({r:.1f}/s)", flush=True)
-    candle_con.close()
+            print(f"  {i + 1}/{len(scoring_rows)} outcome-observable births, "
+                  f"{len(scored)} scored ({r:.1f}/s)", flush=True)
     print(f"scored {len(scored)} test pools in {time.time()-t0:.0f}s "
           f"(no candles at {QUERY_AGE_H}h: {no_candles}, "
           f"no cohort bin: {no_bin}, outcome not observable: {no_outcome})",
           flush=True)
     # bins of 5 points (integer basis points prevent float precision drift at 0.70/0.85/0.95)
-    bins = []
-    for i in range(0, 20):
-        lo_bp, hi_bp = i * 500, (i + 1) * 500
-        lo, hi = lo_bp / 10000.0, hi_bp / 10000.0
-        rows = [
-            r for r in scored
-            if lo_bp <= round(r["p"] * 10000) < hi_bp
-            or (i == 19 and round(r["p"] * 10000) == 10000)
-        ]
-        if not rows:
-            continue
-        n = len(rows)
-        mp = sum(r["p"] for r in rows) / n
-        act = sum(r["actual"] for r in rows) / n
-        wlo, whi = wilsonlohi(sum(r["actual"] for r in rows), n)
-        bins.append({
-            "bin": [round(lo, 2), round(hi, 2)], "n": n,
-            "mean_predicted": round(mp, 4),
-            "actual_dead_rate": round(act, 4),
-            "gap_points": round((act - mp) * 100, 1),
-            "actual_ci95": [round(wlo, 4), round(whi, 4)],
-            "within_3_points": n >= MIN_N and abs(act - mp) <= TARGET_PTS,
-            "would_be_shown_on_card": all(not r["odds_display_hidden"]
-                                          for r in rows),
-        })
+    summary = calibration_summary(scored)
+    bins = summary["bins"]
+    target_bins = summary["target_bins"]
+    verdict_text = summary["verdict"]
     if scored:
         brier = sum((r["p"] - r["actual"]) ** 2 for r in scored) / len(scored)
         brier_base = sum(
@@ -330,14 +367,6 @@ def main():
     brier_out = round(brier, 5) if brier is not None else None
     brier_base_out = round(brier_base, 5) if brier_base is not None else None
 
-    target_bins = [b for b in bins if b["n"] >= MIN_N]
-    target_met = bool(target_bins) and all(b["within_3_points"] for b in target_bins)
-    if not target_bins:
-        verdict_text = f"insufficient data: no predicted bin has N >= {MIN_N}"
-    elif target_met:
-        verdict_text = f"met: every bin with N >= {MIN_N} sits within 3 points of its prediction"
-    else:
-        verdict_text = f"missed: at least one bin with N >= {MIN_N} is more than 3 points from its prediction"
     repro_parts = ["python3", "odds/heldout_7d.py"]
     for flag, val, dflt in (
         ("--registry", args.registry, DEFAULT_REGISTRY),
@@ -374,7 +403,7 @@ def main():
         "target": f"every bin with N >= {MIN_N} within "
                   f"{int(TARGET_PTS*100)} points of its prediction",
         "verdict": verdict_text,
-        "misses_published": [b for b in bins if not b["within_3_points"]],
+        "misses_published": summary["misses_published"],
         "baseline_launchpad_rates": {k: {"dead": d, "n": n,
                                          "rate": round(d / n, 4)}
                                      for k, (d, n) in base.items()},
@@ -435,9 +464,9 @@ def main():
     lines += [
         "",
         f"**Verdict:** {doc['verdict']}. Bins with N >= 100: "
-        + ", ".join(f"{b['bin'][0]:.2f}-{b['bin'][1]:.2f} "
-                    f"({b['gap_points']:+.1f} pts)"
-                    for b in target_bins) + ".",
+        + (", ".join(f"{b['bin'][0]:.2f}-{b['bin'][1]:.2f} "
+                     f"({b['gap_points']:+.1f} pts)"
+                     for b in target_bins) or "none") + ".",
         "",
         "**Published misses** (every bin outside the 3-point target,",
         "the same list as the JSON's misses_published; bins with N < 100",
@@ -448,9 +477,8 @@ def main():
             f"{b['gap_points']:+.1f} pts"
             + ("" if b["n"] >= MIN_N else ", N<100)")
             + ")"
-            for b in bins
-            if not b["within_3_points"]) or
-        "none - every N>=100 bin is within 3 points.",
+            for b in summary["misses_published"]) or
+        "none - every bin is within 3 points.",
         "Misses are published, not hidden.",
         "",
         f"Brier score: **{doc['brier']}** vs "
