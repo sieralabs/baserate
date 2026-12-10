@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Base Rate Developer Console — Solflare Auth &amp; Mainnet USDC API Keys</title>
+<meta name="description" content="Sign in with Solflare, issue Base Rate API keys, inspect live endpoint usage, and upgrade to Pro or Enterprise tiers with Solana Mainnet USDC.">
+<meta name="theme-color" content="#141416">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/space-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="dash-page is-auth-mode">
+
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="/">Base Rate<span class="brand-mark" aria-hidden="true">β</span></a>
+    <nav class="nav-links" aria-label="Dashboard navigation">
+      <a href="/">← Scorer</a>
+      <a href="/#calibration">Calibration</a>
+      <a href="/#business">Pricing</a>
+    </nav>
+    <div class="top-right">
+      <div class="status-pill">
+        <span class="pulse on" aria-hidden="true"></span>
+        <span class="top-status" id="dash-net">Mainnet USDC</span>
+      </div>
+      <button type="button" class="nav-cta" id="hdr-wallet-btn">Connect Solflare</button>
+    </div>
+  </div>
+</header>
+
+<main class="dash-main">
+  <section class="dash-hero">
+    <p class="eyebrow">Developer Console · Solana Mainnet Billing</p>
+    <h1>API Keys &amp; <em>Usage Console.</em></h1>
+    <p class="sub">Sign in with your Solflare wallet using cryptographic Ed25519 signature verification. Issue a Free Sandbox API key immediately, inspect real-time usage, or upgrade with Mainnet USDC.</p>
+  </section>
+
+  <!-- Unauthenticated Solflare Sign-In Gate -->
+  <section class="dash-auth" id="auth-view">
+    <div class="auth-card">
+      <div class="auth-icon-row">
+        <img src="/brand/solana-mark.png" alt="Solana" width="28" height="28" class="sol-mark">
+        <span class="auth-pill">Sign-In With Solana · Ed25519</span>
+      </div>
+      <h2>Sign in with Solflare Wallet</h2>
+      <p>Verify wallet ownership via a free off-chain signature. No passwords, no email, and zero gas fees to access your developer keys and usage telemetry.</p>
+
+      <div class="auth-plan-chip" id="auth-plan-chip" hidden>
+        <span id="auth-plan-name">Selected Plan: Pro Agent API</span>
+        <strong id="auth-plan-price">10 USDC</strong>
+      </div>
+
+      <div class="auth-actions">
+        <button type="button" class="cta-primary" id="btn-connect-solflare">Connect &amp; Sign In with Solflare</button>
+        <a class="auth-install-link" href="https://solflare.com/download" target="_blank" rel="noopener noreferrer" id="btn-install-solflare" hidden>Need Solflare? Install Extension ↗</a>
+      </div>
+      <p class="dd-msg" id="auth-msg" hidden aria-live="polite"></p>
+
+      <div class="auth-meta">
+        <span>Network: <strong>Solana Mainnet-Beta</strong></span>
+        <span>USDC Mint: <code>EPjFWdd5…TDt1v</code></span>
+        <span>Treasury: <code id="auth-treasury">283KaftT…mafsK</code></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- Authenticated Developer Console -->
+  <section class="dash-console" id="console-view" hidden>
+    <div class="checkout-bar" id="checkout-bar" hidden>
+      <div class="checkout-bar-top">
+        <div>
+          <span class="dd-kicker">SOLANA MAINNET USDC CHECKOUT</span>
+          <strong id="checkout-summary">Pro Agent API · 10 USDC (50,000 req/day · 300 RPM)</strong>
+        </div>
+        <button type="button" class="cta-primary" id="btn-checkout-now">Pay 10 USDC with Solflare →</button>
+        <button type="button" class="btn dd-revoke" id="btn-release-pruned" hidden>Release Unverified Order</button>
+      </div>
+      <p class="dd-msg checkout-bar-msg" id="checkout-msg" hidden aria-live="polite"></p>
+    </div>
+    <div class="wallet-bar">
+      <div class="wb-item">
+        <span class="wb-lab">Connected Solflare Wallet</span>
+        <a id="w-addr" href="#" target="_blank" rel="noopener noreferrer" class="wb-addr">—</a>
+      </div>
+      <div class="wb-item">
+        <span class="wb-lab">Mainnet SOL Balance</span>
+        <strong id="w-sol">— SOL</strong>
+      </div>
+      <div class="wb-item">
+        <span class="wb-lab">Mainnet USDC Balance</span>
+        <strong id="w-usdc" class="mint">— USDC</strong>
+      </div>
+      <div class="wb-actions">
+        <button type="button" class="btn" id="btn-refresh-all">Refresh</button>
+        <button type="button" class="btn dd-revoke" id="btn-disconnect">Disconnect</button>
+      </div>
+    </div>
+
+    <div class="dash-grid">
+      <!-- Free Sandbox Issuer -->
+      <section class="dash-card">
+        <div class="dc-top">
+          <span class="biz-stage is-live">Free Tier · 0 USDC</span>
+          <span class="biz-price">500 req/day · 60 RPM</span>
+        </div>
+        <h3>Issue Free Sandbox API Key</h3>
+        <p class="dash-p">Start building immediately on <code>/api/score</code> and <code>/api/ask</code>. Up to 3 active free keys per Solflare wallet.</p>
+        <form class="dd-form" id="free-key-form" autocomplete="off">
+          <label class="sr-only" for="free-label">Key label</label>
+          <input id="free-label" name="label" maxlength="64" placeholder="Project or bot name (e.g. Research Agent)">
+          <button type="submit" id="btn-create-free">Create Free Key</button>
+        </form>
+        <p class="dd-msg" id="free-msg" hidden aria-live="polite"></p>
+      </section>
+
+      <!-- Mainnet USDC Upgrade -->
+      <section class="dash-card is-pro">
+        <div class="dc-top">
+          <span class="biz-stage">Solana Mainnet USDC</span>
+          <span class="biz-price">Activates after on-chain confirmation</span>
+        </div>
+        <h3>Buy / Upgrade API Key with Solflare USDC</h3>
+        <p class="dash-p">Pay directly with SPL Mainnet USDC (<code>EPjFWd…TDt1v</code>) via Solflare. The server verifies finalized treasury settlement on-chain before minting your key. If the treasury USDC token account does not exist yet, Solana requires a small one-time SOL rent deposit alongside the network fee and listed USDC price.</p>
+        <div class="paid-label-row">
+          <label class="sr-only" for="paid-label">API key name</label>
+          <input id="paid-label" maxlength="64" placeholder="Production key label (e.g. Trading Engine)">
+        </div>
+        <div class="tier-buy-grid">
+          <div class="tier-buy" data-tier="pro">
+            <div class="tb-head">
+              <strong>Pro Agent API</strong>
+              <span class="tb-price">10 USDC</span>
+            </div>
+            <p>50,000 req/day · 300 RPM · 14-day trial free</p>
+            <div class="tb-actions">
+              <button type="button" class="biz-cta is-primary" id="btn-pro-trial">Start 14-Day Free Trial</button>
+              <button type="button" class="biz-cta btn-buy-usdc" data-tier="pro">Buy Pro Pass · 10 USDC</button>
+            </div>
+          </div>
+          <div class="tier-buy" data-tier="enterprise">
+            <div class="tb-head">
+              <strong>Enterprise &amp; Quant</strong>
+              <span class="tb-price">50 USDC</span>
+            </div>
+            <p>500,000 req/day · 1,200 RPM · /api/ask cohort</p>
+            <div class="tb-actions">
+              <button type="button" class="biz-cta is-primary btn-buy-usdc" data-tier="enterprise">Pay 50 USDC with Solflare</button>
+            </div>
+          </div>
+        </div>
+        <p class="dd-msg" id="pay-msg" hidden aria-live="polite"></p>
+      </section>
+    </div>
+
+    <!-- Newly Minted Secret Banner -->
+    <div class="secret-banner" id="secret-banner" hidden>
+      <div>
+        <span class="dd-kicker">NEW API KEY READY · COPY SECRET NOW</span>
+        <code id="secret-val" class="dd-key-val">—</code>
+      </div>
+      <div class="dd-key-btns">
+        <button type="button" class="btn" id="btn-copy-secret">Copy Key</button>
+        <button type="button" class="btn" id="btn-copy-curl">Copy curl</button>
+      </div>
+    </div>
+
+    <!-- Wallet API Keys & Real-Time Usage Table -->
+    <section class="dash-card dash-keys">
+      <div class="dd-head">
+        <div>
+          <span class="dd-kicker">PER-KEY SQLITE TELEMETRY</span>
+          <h3>Your API Keys &amp; Usage</h3>
+        </div>
+        <span class="dd-status is-active" id="keys-count">0 keys</span>
+      </div>
+      <div id="keys-list" class="keys-list">
+        <p class="dash-empty">Loading keys…</p>
+      </div>
+    </section>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="foot-grid">
+    <div class="foot-brand">
+      <a class="brand" href="/">Base Rate<span class="brand-mark" aria-hidden="true">β</span></a>
+      <p>Empirical survival oracle for Solana tokens. Built by SIERA Labs for the <a href="https://superteam.fun" target="_blank" rel="noopener noreferrer" class="inline-link">Superteam</a> × CoinGecko Trading Track.</p>
+      <div class="foot-badges">
+        <a class="cg-footer-badge" href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">
+          <img src="/brand/coingecko-dark.png" alt="CoinGecko API" height="20">
+          <span>Data provided by CoinGecko API</span>
+        </a>
+        <a class="cg-footer-badge" href="https://solana.com" target="_blank" rel="noopener noreferrer">
+          <img src="/brand/solana-mark.png" alt="Solana" width="18" height="18" class="sol-mark">
+          <span>Built on Solana</span>
+        </a>
+      </div>
+    </div>
+    <div class="foot-col">
+      <h3>Navigation</h3>
+      <a href="/">Live Pool Scorer</a>
+      <a href="/#calibration">Held-Out Calibration</a>
+      <a href="/#business">Business Model</a>
+      <a href="/dashboard">Developer Dashboard</a>
+    </div>
+    <div class="foot-col">
+      <h3>Ecosystem &amp; Source</h3>
+      <a href="https://github.com/sieralabs/baserate" target="_blank" rel="noopener">GitHub · sieralabs/baserate ↗</a>
+      <a href="https://t.me/baserate_solana_bot" target="_blank" rel="noopener">Telegram · @baserate_solana_bot ↗</a>
+      <a href="/api/health" target="_blank" rel="noopener">Live Telemetry · /api/health ↗</a>
+      <a href="mailto:hello@sieralabs.com">hello@sieralabs.com</a>
+    </div>
+  </div>
+  <div class="foot-bottom">
+    <span>Base Rate · SIERA Labs</span>
+    <span>
+      <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">CoinGecko API</a>
+      × <a href="https://superteam.fun" target="_blank" rel="noopener noreferrer">Superteam</a>
+      · <a href="https://solana.com" target="_blank" rel="noopener noreferrer">Solana</a>
+      · <a href="https://www.geckoterminal.com" target="_blank" rel="noopener noreferrer">GeckoTerminal</a>
+    </span>
+  </div>
+</footer>
+
+<script src="/vendor/solana-web3.min.js" defer></script>
+<script src="/dashboard.js" defer></script>
+</body>
+</html>
