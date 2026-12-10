@@ -40,9 +40,7 @@ import json
 import os
 import re
 import shlex
-import shutil
 import sys
-import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,8 +53,7 @@ QUERY_AGE_H = 6
 CHECK_AGE_H = QUERY_AGE_H + 7 * 24
 BIN_WIDTH = 0.05
 MIN_N = 100
-TARGET_BP = 300
-TARGET_PTS = TARGET_BP / 10000
+TARGET_GAP_PTS = 3  # the calibration target binds in whole percentage points
 
 
 def install_pure_function_caches(keepalive):
@@ -110,64 +107,6 @@ def wilsonlohi(d, n):
     return features.wilson(d, n)
 
 
-def parse_window_ts(value, name):
-    try:
-        ts = calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an ISO Z timestamp "
-                         '(e.g. 2026-11-29T00:00:00Z)') from exc
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts)), ts
-
-
-def summarize_bins(scored):
-    bins = []
-    for i in range(0, 20):
-        lo_bp, hi_bp = i * 500, (i + 1) * 500
-        lo, hi = lo_bp / 10000.0, hi_bp / 10000.0
-        rows = [
-            r for r in scored
-            if lo_bp <= round(r["p"] * 10000) < hi_bp
-            or (i == 19 and round(r["p"] * 10000) == 10000)
-        ]
-        if not rows:
-            continue
-        n = len(rows)
-        mp = sum(r["p"] for r in rows) / n
-        dead_cnt = sum(r["actual"] for r in rows)
-        pred_bp = sum(round(r["p"] * 10000) for r in rows)
-        act = dead_cnt / n
-        wlo, whi = wilsonlohi(dead_cnt, n)
-        bins.append({
-            "bin": [round(lo, 2), round(hi, 2)], "n": n,
-            "mean_predicted": round(mp, 4),
-            "actual_dead_rate": round(act, 4),
-            "gap_points": round((act - mp) * 100, 1),
-            "actual_ci95": [round(wlo, 4), round(whi, 4)],
-            "within_3_points": abs(dead_cnt * 10000 - pred_bp) <= TARGET_BP * n,
-            "would_be_shown_on_card": all(not r["odds_display_hidden"]
-                                          for r in rows),
-        })
-    return bins
-
-
-def calibration_summary(scored):
-    bins = summarize_bins(scored)
-    target_bins = [b for b in bins if b["n"] >= MIN_N]
-    target_met = bool(target_bins) and all(b["within_3_points"] for b in target_bins)
-    if not target_bins:
-        verdict_text = f"insufficient data: no predicted bin has N >= {MIN_N}"
-    elif target_met:
-        verdict_text = f"met: every bin with N >= {MIN_N} sits within 3 points of its prediction"
-    else:
-        verdict_text = f"missed: at least one bin with N >= {MIN_N} is more than 3 points from its prediction"
-    return {
-        "bins": bins,
-        "target_bins": target_bins,
-        "verdict": verdict_text,
-        "misses_published": [b for b in bins if not b["within_3_points"]],
-    }
-
-
 DEFAULT_REGISTRY = "/root/long-tail/data/registry.db"
 DEFAULT_FIT_FROM = "2026-11-27T18:00:00Z"
 DEFAULT_FIT_TO = "2026-11-29T00:00:00Z"
@@ -198,83 +137,6 @@ def _ensure_parent_dir(path):
         os.makedirs(parent, exist_ok=True)
 
 
-def _write_output_pair_atomic(json_path, json_text, md_path, md_text):
-    if (os.path.abspath(json_path) == os.path.abspath(md_path) or
-            (os.path.exists(json_path) and os.path.exists(md_path) and
-             os.path.samefile(json_path, md_path))):
-        raise ValueError("JSON and Markdown output paths must be distinct")
-    staged = []
-    backups = []
-
-    def stage(path, text):
-        fd, tmp = tempfile.mkstemp(
-            prefix=os.path.basename(path) + ".",
-            dir=os.path.dirname(path) or ".",
-            text=True,
-        )
-        try:
-            with os.fdopen(fd, "w") as f:
-                f.write(text)
-                f.flush()
-                os.fsync(f.fileno())
-        except Exception:
-            os.unlink(tmp)
-            raise
-        try:
-            mode = os.stat(path).st_mode & 0o777
-        except FileNotFoundError:
-            mode = 0o644
-        os.chmod(tmp, mode)
-        staged.append((tmp, path))
-
-    def backup(path):
-        if not os.path.exists(path):
-            return (path, None)
-        fd, tmp = tempfile.mkstemp(
-            prefix=os.path.basename(path) + ".backup.",
-            dir=os.path.dirname(path) or ".",
-        )
-        os.close(fd)
-        try:
-            shutil.copy2(path, tmp)
-        except Exception:
-            os.unlink(tmp)
-            raise
-        return (path, tmp)
-
-    try:
-        for path in (json_path, md_path):
-            if os.path.isdir(path):
-                raise IsADirectoryError(path)
-        stage(json_path, json_text)
-        stage(md_path, md_text)
-        backups.append(backup(json_path))
-        backups.append(backup(md_path))
-
-        replaced = []
-        try:
-            for tmp, path in staged:
-                os.replace(tmp, path)
-                replaced.append(path)
-        except Exception:
-            backup_by_path = dict(backups)
-            for path in reversed(replaced):
-                backup_tmp = backup_by_path[path]
-                if backup_tmp is None:
-                    if os.path.exists(path):
-                        os.unlink(path)
-                else:
-                    os.replace(backup_tmp, path)
-            raise
-    finally:
-        for tmp, _ in staged:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        for _, tmp in backups:
-            if tmp and os.path.exists(tmp):
-                os.unlink(tmp)
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--registry", default=DEFAULT_REGISTRY)
@@ -290,17 +152,31 @@ def main():
     ap.add_argument("--out-md", default=DEFAULT_OUT_MD)
     args = ap.parse_args()
 
-    try:
-        args.fit_from, fit_from_ts = parse_window_ts(args.fit_from, "--fit-from")
-        args.fit_to, fit_to_ts = parse_window_ts(args.fit_to, "--fit-to")
-        args.test_from, test_from_ts = parse_window_ts(args.test_from, "--test-from")
-        args.test_to, test_to_ts = parse_window_ts(args.test_to, "--test-to")
-    except ValueError as exc:
-        sys.exit(str(exc))
+    def window_ts(value, name):
+        try:
+            return calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
+        except ValueError:
+            sys.exit(f"{name} must be an ISO Z timestamp "
+                     '(e.g. 2026-11-29T00:00:00Z)')
+
+    fit_from_ts = window_ts(args.fit_from, "--fit-from")
+    fit_to_ts = window_ts(args.fit_to, "--fit-to")
+    test_from_ts = window_ts(args.test_from, "--test-from")
+    test_to_ts = window_ts(args.test_to, "--test-to")
     if fit_from_ts >= fit_to_ts:
         sys.exit("--fit-from must be earlier than --fit-to")
     if test_from_ts >= test_to_ts:
         sys.exit("--test-from must be earlier than --test-to")
+
+    # normalize to the canonical zero-padded form before anything binds
+    # the values: SQL compares them as strings against stored timestamps,
+    # and strptime accepts forms like "T0:00:00Z" that would then select
+    # a different range than the parsed instant
+    CANON = "%Y-%m-%dT%H:%M:%SZ"
+    args.fit_from = time.strftime(CANON, time.gmtime(fit_from_ts))
+    args.fit_to = time.strftime(CANON, time.gmtime(fit_to_ts))
+    args.test_from = time.strftime(CANON, time.gmtime(test_from_ts))
+    args.test_to = time.strftime(CANON, time.gmtime(test_to_ts))
 
     # the test day must be entirely out of sample: no fit pool may be
     # born at or after the first test birth
@@ -313,7 +189,6 @@ def main():
 
     import sqlite3
     con = sqlite3.connect(f"file:{args.registry}?mode=ro", uri=True)
-    con.execute("BEGIN")
     fit_rows = con.execute(
         "SELECT address, obs_end, ohlcv_file FROM pool_cohort "
         "WHERE unbiased=1 AND candle_count>0 "
@@ -323,20 +198,26 @@ def main():
     fit_meta = {r[0]: (r[1], r[2]) for r in fit_rows}
     if not fit_files or not fit_meta:
         sys.exit("no labelled pools in the fit birth window")
+    # every labelled unbiased birth in the window counts toward
+    # coverage - including births the bulk pull labelled with zero
+    # candles; they are reported as a distinct not-scored reason
+    # instead of vanishing from the denominator
     test_rows = con.execute(
-        "SELECT c.address, c.dex, c.created_at, c.obs_end, c.ohlcv_file "
+        "SELECT c.address, c.dex, c.created_at, c.obs_end, c.ohlcv_file, "
+        "c.candle_count "
         "FROM pool_cohort c "
         "WHERE c.unbiased=1 "
         "AND c.created_at >= ? AND c.created_at < ? "
         "ORDER BY c.created_at, c.address",
         (args.test_from, args.test_to)).fetchall()
     n_test_births = len(test_rows)
+    con.close()
     print(f"fit files: {fit_files}", flush=True)
     print(f"test window {args.test_from} .. {args.test_to}: "
           f"{n_test_births} labelled births", flush=True)
 
     eng = lookalike.LookalikeEngine(args.registry, unbiased_only=True,
-                                    include_files=fit_files, connection=con)
+                                    include_files=fit_files)
     filtered_pools = []
     filtered_by_dex = {}
     for p in eng.pools:
@@ -356,21 +237,6 @@ def main():
         sys.exit("no labelled pools remain in the fit birth window after bounds filtering")
     print(f"fit cohort: {len(eng.pools)} pools born "
           f"{args.fit_from} .. {args.fit_to}", flush=True)
-
-    scoring_rows = []
-    no_outcome = 0
-    for address, dex, created_at, obs_end, ohlcv_file in test_rows:
-        birth = calendar.timegm(time.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ"))
-        obs_age = _effective_cutoff_ts(obs_end, ohlcv_file) - birth
-        if obs_age < CHECK_AGE_H * 3600:
-            no_outcome += 1  # 7-day outcome not yet observable
-            continue
-        candles = con.execute(
-            "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
-            "WHERE pool_address=? ORDER BY ts", (address,)).fetchall()
-        keepalive.append(candles)
-        scoring_rows.append((address, dex, birth, candles))
-    con.close()
 
     # v0-style baseline: the fit cohort's dead-at-check rate per launchpad
     # (pools featurizable at the query age with the outcome observable -
@@ -396,8 +262,26 @@ def main():
     t0 = time.time()
     scored = []
     no_candles = 0
+    no_candles_ever = 0
     no_bin = 0
-    for i, (address, dex, birth, candles) in enumerate(scoring_rows):
+    no_outcome = 0
+    candle_con = sqlite3.connect(f"file:{args.registry}?mode=ro", uri=True)
+    for i, (address, dex, created_at, obs_end, ohlcv_file,
+            candle_count) in enumerate(test_rows):
+        if not candle_count:
+            # labelled birth the bulk pull saw no candles for at all:
+            # nothing to featurize or grade, but it stays in coverage
+            no_candles_ever += 1
+            continue
+        birth = calendar.timegm(time.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ"))
+        obs_age = _effective_cutoff_ts(obs_end, ohlcv_file) - birth
+        if obs_age < CHECK_AGE_H * 3600:
+            no_outcome += 1  # 7-day outcome not yet observable
+            continue
+        candles = candle_con.execute(
+            "SELECT ts, open, high, low, close, volume FROM ohlcv_candles "
+            "WHERE pool_address=? ORDER BY ts", (address,)).fetchall()
+        keepalive.append(candles)
         fv = features.features_at(candles, birth, QUERY_AGE_H * 3600)
         if fv is None:
             no_candles += 1
@@ -423,17 +307,50 @@ def main():
         })
         if (i + 1) % 500 == 0:
             r = (i + 1) / (time.time() - t0)
-            print(f"  {i + 1}/{len(scoring_rows)} outcome-observable births, "
-                  f"{len(scored)} scored ({r:.1f}/s)", flush=True)
+            print(f"  {i + 1}/{n_test_births} births, {len(scored)} scored "
+                  f"({r:.1f}/s)", flush=True)
+    candle_con.close()
     print(f"scored {len(scored)} test pools in {time.time()-t0:.0f}s "
           f"(no candles at {QUERY_AGE_H}h: {no_candles}, "
+          f"no candles at all: {no_candles_ever}, "
           f"no cohort bin: {no_bin}, outcome not observable: {no_outcome})",
           flush=True)
     # bins of 5 points (integer basis points prevent float precision drift at 0.70/0.85/0.95)
-    summary = calibration_summary(scored)
-    bins = summary["bins"]
-    target_bins = summary["target_bins"]
-    verdict_text = summary["verdict"]
+    bins = []
+    for i in range(0, 20):
+        lo_bp, hi_bp = i * 500, (i + 1) * 500
+        lo, hi = lo_bp / 10000.0, hi_bp / 10000.0
+        rows = [
+            r for r in scored
+            if lo_bp <= round(r["p"] * 10000) < hi_bp
+            or (i == 19 and round(r["p"] * 10000) == 10000)
+        ]
+        if not rows:
+            continue
+        n = len(rows)
+        mp = sum(r["p"] for r in rows) / n
+        act = sum(r["actual"] for r in rows) / n
+        wlo, whi = wilsonlohi(sum(r["actual"] for r in rows), n)
+        # judge the target on the published gap (rounded to 0.1 point):
+        # a true 3.0-point gap must not fail the "within 3 points"
+        # check through float error (0.97 actual vs 1.0 predicted is
+        # 0.030000000000000027 as a raw fraction)
+        gap_pts = round((act - mp) * 100, 1)
+        bins.append({
+            "bin": [round(lo, 2), round(hi, 2)], "n": n,
+            "mean_predicted": round(mp, 4),
+            "actual_dead_rate": round(act, 4),
+            "gap_points": gap_pts,
+            "actual_ci95": [round(wlo, 4), round(whi, 4)],
+            # the gap verdict is pure: it says nothing about sample
+            # size; whether the 3-point target BINDS is target_applies
+            # (N >= MIN_N). A low-N bin is never called a miss unless
+            # its gap is really outside 3 points.
+            "within_3_points": abs(gap_pts) <= TARGET_GAP_PTS,
+            "target_applies": n >= MIN_N,
+            "would_be_shown_on_card": all(not r["odds_display_hidden"]
+                                          for r in rows),
+        })
     if scored:
         brier = sum((r["p"] - r["actual"]) ** 2 for r in scored) / len(scored)
         brier_base = sum(
@@ -446,6 +363,14 @@ def main():
     brier_out = round(brier, 5) if brier is not None else None
     brier_base_out = round(brier_base, 5) if brier_base is not None else None
 
+    target_bins = [b for b in bins if b["n"] >= MIN_N]
+    target_met = bool(target_bins) and all(b["within_3_points"] for b in target_bins)
+    if not target_bins:
+        verdict_text = f"insufficient data: no predicted bin has N >= {MIN_N}"
+    elif target_met:
+        verdict_text = f"met: every bin with N >= {MIN_N} sits within 3 points of its prediction"
+    else:
+        verdict_text = f"missed: at least one bin with N >= {MIN_N} is more than 3 points from its prediction"
     repro_parts = ["python3", "odds/heldout_7d.py"]
     for flag, val, dflt in (
         ("--registry", args.registry, DEFAULT_REGISTRY),
@@ -476,13 +401,14 @@ def main():
         "n_test_births": n_test_births,
         "n_test_scored": len(scored),
         "n_no_candles_at_6h": no_candles,
+        "n_no_candles_ever": no_candles_ever,
         "n_no_cohort_bin": no_bin,
         "n_outcome_not_observable": no_outcome,
         "bin_width": BIN_WIDTH,
         "target": f"every bin with N >= {MIN_N} within "
-                  f"{int(TARGET_PTS*100)} points of its prediction",
+                  f"{TARGET_GAP_PTS} points of its prediction",
         "verdict": verdict_text,
-        "misses_published": summary["misses_published"],
+        "misses_published": [b for b in bins if not b["within_3_points"]],
         "baseline_launchpad_rates": {k: {"dead": d, "n": n,
                                          "rate": round(d / n, 4)}
                                      for k, (d, n) in base.items()},
@@ -504,7 +430,8 @@ def main():
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
     _ensure_parent_dir(args.out_json)
-    json_text = json.dumps(doc, indent=1)
+    with open(args.out_json, "w") as f:
+        json.dump(doc, f, indent=1)
 
     lines = [
         f"# 7-day held-out calibration ({args.test_from} .. {args.test_to}, lookalike engine v1)",
@@ -521,7 +448,8 @@ def main():
         "",
         f"Labelled births ({args.test_from} .. {args.test_to}): **{n_test_births}**; scored: "
         f"**{len(scored)}**"
-        f" (no candles by age 6h: {no_candles}, no cohort bin: {no_bin},"
+        f" (no candles by age 6h: {no_candles}, no candles at all: "
+        f"{no_candles_ever}, no cohort bin: {no_bin},"
         f" 7-day outcome not yet observable: "
         f"{no_outcome}).",
         "",
@@ -542,9 +470,9 @@ def main():
     lines += [
         "",
         f"**Verdict:** {doc['verdict']}. Bins with N >= 100: "
-        + (", ".join(f"{b['bin'][0]:.2f}-{b['bin'][1]:.2f} "
-                     f"({b['gap_points']:+.1f} pts)"
-                     for b in target_bins) or "none") + ".",
+        + ", ".join(f"{b['bin'][0]:.2f}-{b['bin'][1]:.2f} "
+                    f"({b['gap_points']:+.1f} pts)"
+                    for b in target_bins) + ".",
         "",
         "**Published misses** (every bin outside the 3-point target,",
         "the same list as the JSON's misses_published; bins with N < 100",
@@ -553,10 +481,11 @@ def main():
             f"{b['bin'][0]:.2f}-{b['bin'][1]:.2f} (N={b['n']}, predicted "
             f"{b['mean_predicted']:.2f}, actual {b['actual_dead_rate']:.2f}, "
             f"{b['gap_points']:+.1f} pts"
-            + ("" if b["n"] >= MIN_N else ", N<100)")
+            + ("" if b["n"] >= MIN_N else ", N<100")
             + ")"
-            for b in summary["misses_published"]) or
-        "none - every bin is within 3 points.",
+            for b in bins
+            if not b["within_3_points"]) or
+        "none - every N>=100 bin is within 3 points.",
         "Misses are published, not hidden.",
         "",
         f"Brier score: **{doc['brier']}** vs "
@@ -576,8 +505,8 @@ def main():
         f"Generated {doc['generated_at']}.",
     ]
     _ensure_parent_dir(args.out_md)
-    _write_output_pair_atomic(args.out_json, json_text,
-                              args.out_md, "\n".join(lines) + "\n")
+    with open(args.out_md, "w") as f:
+        f.write("\n".join(lines) + "\n")
     print(json.dumps({k: doc[k] for k in
                       ("n_test_scored", "brier", "brier_skill_vs_launchpad_rate")}))
     for b in bins:

@@ -22,7 +22,8 @@
  "prediction": "p_dead at the 7-day-ahead check (age 6h + 7d = 174h from birth)",
  "n_test_births": 14545,
  "n_test_scored": 13464,
- "n_no_candles_at_6h": 51,
+ "n_no_candles_at_6h": 29,
+ "n_no_candles_ever": 22,
  "n_no_cohort_bin": 0,
  "n_outcome_not_observable": 1030,
  "bin_width": 0.05,
@@ -43,6 +44,7 @@
     0.9923
    ],
    "within_3_points": false,
+   "target_applies": false,
    "would_be_shown_on_card": false
   },
   {
@@ -59,6 +61,7 @@
     0.9098
    ],
    "within_3_points": false,
+   "target_applies": false,
    "would_be_shown_on_card": false
   },
   {
@@ -75,6 +78,7 @@
     0.9543
    ],
    "within_3_points": false,
+   "target_applies": true,
    "would_be_shown_on_card": false
   }
  ],
@@ -190,6 +194,7 @@
     0.9923
    ],
    "within_3_points": false,
+   "target_applies": false,
    "would_be_shown_on_card": false
   },
   {
@@ -206,6 +211,7 @@
     0.9098
    ],
    "within_3_points": false,
+   "target_applies": false,
    "would_be_shown_on_card": false
   },
   {
@@ -222,6 +228,7 @@
     0.9543
    ],
    "within_3_points": false,
+   "target_applies": true,
    "would_be_shown_on_card": false
   },
   {
@@ -238,6 +245,7 @@
     0.9643
    ],
    "within_3_points": true,
+   "target_applies": true,
    "would_be_shown_on_card": false
   },
   {
@@ -254,6 +262,7 @@
     0.9946
    ],
    "within_3_points": true,
+   "target_applies": true,
    "would_be_shown_on_card": false
   }
  ],
@@ -262,5 +271,5 @@
  "brier_skill_vs_launchpad_rate": 0.0149,
  "hidden_note": "predictions from launchpads with fewer than 300 fit pools are flagged odds_display_hidden; the table grades them anyway (as the forward test does) and marks which bins would be shown on a card",
  "reproducibility": "read-only from the local registry SQLite (/root/long-tail/data/registry.db); no live CoinGecko/Helius calls. Birth lists are provable from proofs/registry CSVs; the 7-day outcomes need the re-pulled candles (day-*-r2026120*.ndjson imports of the same births). Re-run: python3 odds/heldout_7d.py",
- "generated_at": "2026-12-10T11:24:04Z"
+ "generated_at": "2026-12-10T11:58:49Z"
 }
