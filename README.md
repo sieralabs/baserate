@@ -10,6 +10,7 @@ https://github.com/user-attachments/assets/be49c6c6-759a-45c6-a1da-64a44c89130f
 
 <p>
   <a href="https://baserate.sieralabs.com"><img src="https://img.shields.io/badge/Live_App-baserate.sieralabs.com-5eead4?style=for-the-badge" alt="Live App" /></a>
+  <a href="https://baserate.cv"><img src="https://img.shields.io/badge/Live_App-baserate.cv-2dd4bf?style=for-the-badge" alt="Live App (baserate.cv)" /></a>
   <a href="https://baserate.sieralabs.com/dashboard"><img src="https://img.shields.io/badge/Console-Solflare_%2B_USDC_Billing-9945FF?style=for-the-badge" alt="Developer Console" /></a>
   <a href="https://t.me/baserate_solana_bot"><img src="https://img.shields.io/badge/Telegram-@baserate__solana__bot-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Telegram Bot" /></a>
 </p>
@@ -64,7 +65,7 @@ Watch the 2:30 walkthrough at the top of this page: paste a live pool, get calib
 
 | Surface | URL | Purpose |
 | :--- | :--- | :--- |
-| **Live Pool Scorer & Ask SQL** | [baserate.sieralabs.com](https://baserate.sieralabs.com) | Three.js risk observatory, live pool scorer, life curves, median paths & cohort SQL explorer |
+| **Live Pool Scorer & Ask SQL** | [baserate.cv](https://baserate.cv) · [baserate.sieralabs.com](https://baserate.sieralabs.com) | Three.js risk observatory, live pool scorer, life curves, median paths & cohort SQL explorer |
 | **Developer Console (`/dashboard`)** | [baserate.sieralabs.com/dashboard](https://baserate.sieralabs.com/dashboard) | Solflare Ed25519 SIWS login, Free Sandbox keys, 14-day Pro Trial & Mainnet USDC checkout |
 | **Solana Actions / Blinks** | [baserate.sieralabs.com/actions.json](https://baserate.sieralabs.com/actions.json) | Token-mint odds preview (`GET/POST /api/blink`) for Blink-compatible Solana clients |
 | **Live Health & Proof Telemetry** | [baserate.sieralabs.com/api/health](https://baserate.sieralabs.com/api/health) | Real-time registry SQLite row counts + out-of-sample held-out Brier stats |
