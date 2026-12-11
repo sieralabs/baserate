@@ -1,3 +1,5 @@
+https://github.com/user-attachments/assets/be49c6c6-759a-45c6-a1da-64a44c89130f
+
 <div align="center">
 
 <h1>Base Rate</h1>
@@ -50,9 +52,7 @@ Built by **SIERA Labs** for the **Superteam × CoinGecko Trading Track**, **Base
 
 ## Demo
 
-[▶ Watch the 2:30 demo — Base Rate in action](https://github.com/user-attachments/assets/be49c6c6-759a-45c6-a1da-64a44c89130f)
-
-Watch the 2:30 walkthrough: paste a live pool, get calibrated survival odds before you swap. Also on YouTube: https://youtu.be/fqhu8O08UVg
+Watch the 2:30 walkthrough at the top of this page: paste a live pool, get calibrated survival odds before you swap. Also on YouTube: https://youtu.be/fqhu8O08UVg
 
 ---
 
