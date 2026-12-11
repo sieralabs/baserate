@@ -45,8 +45,8 @@ Built during the CoinGecko × Superteam Long Tail hackathon (December 2026). Fir
 
 | Benchmark & Dataset Metric | Live Verified Value | Scope & Source |
 | :--- | :--- | :--- |
-| **Birth Registry** | `616,600+` Solana pools recorded at birth | Continuous 5-min CoinGecko capture (`capture/capture_daemon.py` → `registry.db`) |
-| **Survivorship-Free Cohort** | `48,038` labelled pools with full 15m OHLCV | Closed-candle lookback without survivorship pruning |
+| **Birth Registry** | `680,540+` Solana pools recorded at birth | Continuous 5-min CoinGecko capture (`capture/capture_daemon.py` → `registry.db`) |
+| **Survivorship-Free Cohort** | `79,165` labelled pools with full 15m OHLCV | Closed-candle lookback without survivorship pruning |
 | **Held-Out 24h Brier Score** | `0.07363` vs `0.08211` baseline (**`+10.3%` skill**) | `1,483` unseen out-of-sample test births ([`docs/heldout-24h.json`](docs/heldout-24h.json)) |
 | **24h Calibration Accuracy** | `< 3 pts` error across every bin with `N ≥ 100` | Explicit `N < 300` censorship avoids thin-sample false confidence |
 | **Held-Out 7d Brier Score** | `0.00942` vs `0.00956` baseline (**`+1.5%` skill**) | `13,464` unseen 29 Nov test births ([`docs/heldout-7d.md`](docs/heldout-7d.md)); published miss on `0.85–0.90` (`N = 152`, `+3.8 pts`), while `0.90–0.95` (`+1.4 pts`) and `0.95–1.00` (`-0.3 pts`, 98% of pools) stay `< 3 pts` |
