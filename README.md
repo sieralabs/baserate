@@ -19,6 +19,7 @@
 </p>
 
 <p>
+  <a href="#demo">Demo</a> ·
   <a href="#why-base-rate">Why Base Rate</a> ·
   <a href="#how-coingecko-api-is-used">How CoinGecko API is used</a> ·
   <a href="#how-solana-is-used">How Solana is used</a> ·
@@ -44,6 +45,16 @@ Built by **SIERA Labs** for the **Superteam × CoinGecko Trading Track**, **Base
 | **24h Calibration Accuracy** | `< 3 pts` error across every bin with `N ≥ 100` | Explicit `N < 300` censorship avoids thin-sample false confidence |
 | **Held-Out 7d Brier Score** | `0.00942` vs `0.00956` baseline (**`+1.5%` skill**) | `13,464` unseen 29 Nov test births ([`docs/heldout-7d.md`](docs/heldout-7d.md)); published miss on `0.85–0.90` (`N = 152`, `+3.8 pts`), while `0.90–0.95` (`+1.4 pts`) and `0.95–1.00` (`-0.3 pts`, 98% of pools) stay `< 3 pts` |
 | **Deterministic Execution** | Zero-lookahead 15m candles + Wilson 95% CIs | Public JSON endpoints, NL-SQL explorer, Blinks, Telegram bot & SDK billing |
+
+---
+
+## Demo
+
+![Base Rate demo thumbnail](docs/demo-thumbnail.png)
+
+![Base Rate demo video](https://github.com/user-attachments/assets/be49c6c6-759a-45c6-a1da-64a44c89130f)
+
+Watch the 2:30 walkthrough: paste a live pool, get calibrated survival odds before you swap. Also on YouTube: https://youtu.be/fqhu8O08UVg
 
 ---
 
