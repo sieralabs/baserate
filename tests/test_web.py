@@ -4893,7 +4893,7 @@ class TestKeysHTTP(_TestAPIBase):
         for route in ("/pitch", "/pitch/"):
             status, headers, raw = self.get(route)
             self.assertEqual(status, 200)
-            self.assertIn("text/html", headers.get("Content-Type", ""))
+            self.assertIn("text/html", headers.get("content-type", ""))
             html = raw.decode("utf-8")
             self.assertIn("br-pitch-root", html)
             self.assertIn('href="/pitch"', html)

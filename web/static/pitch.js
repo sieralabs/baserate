@@ -690,7 +690,7 @@
 
     const pillsHtml =
       viewMode === 'stage'
-        ? `<nav class="br-slide-pills no-print" aria-label="Pitch deck slide index">${SLIDES.map(
+        ? `<nav class="br-slide-pills chips no-print" aria-label="Pitch deck slide index">${SLIDES.map(
             (s, i) => `
             <button type="button" class="br-slide-pill ${i === activeIndex ? 'is-active' : ''}" data-slide-idx="${i}" ${i === activeIndex ? 'aria-current="step"' : ''}>
               <span>${s.number}</span>
