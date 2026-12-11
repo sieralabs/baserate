@@ -1269,6 +1269,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "not_found", "no such asset")
         if path in ("/dashboard", "/dashboard/"):
             rel = "dashboard.html"
+        elif path in ("/pitch", "/pitch/"):
+            rel = "pitch.html"
         else:
             rel = path.lstrip("/") or "index.html"
         full = os.path.realpath(os.path.join(STATIC, rel))

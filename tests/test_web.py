@@ -1421,6 +1421,38 @@ class TestBrowser(_TestAPIBase):
             finally:
                 browser.close()
 
+    def test_pitch_deck_renders_uniform_slides(self):
+        url = f"http://127.0.0.1:{self.port}/pitch"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=CHROME,
+                                         args=["--no-sandbox"])
+            try:
+                page = browser.new_page(viewport={"width": 1280, "height": 800})
+                errors = []
+                page.on("pageerror", lambda e: errors.append(str(e)))
+                page.goto(url, wait_until="networkidle")
+                page.wait_for_selector(".br-slide-frame.is-stage-active",
+                                       timeout=30000)
+                self.assertEqual(errors, [])
+                heights = []
+                for i in range(10):
+                    act = page.locator(".br-slide-frame.is-stage-active")
+                    heights.append(act.evaluate(
+                        "el => Math.round(el.getBoundingClientRect().height)"
+                    ))
+                    if i < 9:
+                        act.locator(".br-edge-arrow.is-next").click()
+                self.assertEqual(heights, [620] * 10)
+                for width, height in ((320, 640), (390, 844), (1280, 800)):
+                    page.set_viewport_size({"width": width, "height": height})
+                    layout = page.evaluate(self.LAYOUT)
+                    self.assertEqual(layout["scroll"], 0, layout)
+                    self.assertEqual(layout["bad"], [])
+                    self.assertEqual(layout["tiny"], [])
+                page.close()
+            finally:
+                browser.close()
+
 
 class TestLivePools(unittest.TestCase):
     def setUp(self):
@@ -4856,6 +4888,20 @@ class TestKeysHTTP(_TestAPIBase):
         pv = self.svc._provenance("pump-fun")
         self.assertIsNotNone(pv.get("engine_loaded_at"))
         self.assertIn("registry_cohort_unbiased", pv)
+
+    def test_pitch_route_and_header_footer_links(self):
+        for route in ("/pitch", "/pitch/"):
+            status, headers, raw = self.get(route)
+            self.assertEqual(status, 200)
+            self.assertIn("text/html", headers.get("Content-Type", ""))
+            html = raw.decode("utf-8")
+            self.assertIn("br-pitch-root", html)
+            self.assertIn('href="/pitch"', html)
+        for page_path in ("/", "/dashboard"):
+            status, _, raw = self.get(page_path)
+            self.assertEqual(status, 200)
+            html = raw.decode("utf-8")
+            self.assertGreaterEqual(html.count('href="/pitch"'), 2)
 
 
 if __name__ == "__main__":
