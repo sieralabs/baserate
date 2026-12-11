@@ -41,6 +41,8 @@ https://github.com/user-attachments/assets/be49c6c6-759a-45c6-a1da-64a44c89130f
 
 Built by **SIERA Labs** for the **Superteam × CoinGecko Trading Track**, **Base Rate** pairs continuous CoinGecko on-chain birth capture with Solana Actions/Blinks, cryptographic Solflare SIWS authentication, Mainnet USDC metered API billing, and pre-registered Solana Devnet Memo audit proofs.
 
+Built during the CoinGecko × Superteam Long Tail hackathon (December 2026). First commit 3 Dec 2026; the 27 Nov date in the dataset refers to the birth-cohort start, not the build.
+
 | Benchmark & Dataset Metric | Live Verified Value | Scope & Source |
 | :--- | :--- | :--- |
 | **Birth Registry** | `616,600+` Solana pools recorded at birth | Continuous 5-min CoinGecko capture (`capture/capture_daemon.py` → `registry.db`) |
