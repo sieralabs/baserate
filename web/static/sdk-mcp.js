@@ -13,8 +13,11 @@
     area.style.opacity = '0';
     document.body.appendChild(area);
     area.select();
-    document.execCommand('copy');
+    const copied = document.execCommand('copy');
     area.remove();
+    if (!copied) {
+      throw new Error('clipboard copy rejected');
+    }
   }
 
   document.querySelectorAll('[data-copy-target]').forEach((button) => {
