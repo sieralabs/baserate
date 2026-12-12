@@ -204,6 +204,9 @@ export class BaseRateClient {
   constructor(options: BaseRateClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.apiKey = options.apiKey;
+    if (this.apiKey && new URL(this.baseUrl).protocol !== "https:") {
+      throw new TypeError("apiKey requires an https baseUrl");
+    }
     const customFetch = options.fetch;
     this.fetchImpl = customFetch
       ? (input, init) => customFetch(input, init)

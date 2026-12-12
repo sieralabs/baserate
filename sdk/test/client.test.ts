@@ -54,6 +54,14 @@ test("metered data endpoints forward the API key", async () => {
   assert.equal(headers.get("x-api-key"), "br_live_test");
 });
 
+test("api keys require an https baseUrl", () => {
+  assert.throws(
+    () => new BaseRateClient({ baseUrl: "http://api.example.test", apiKey: "br_live_test" }),
+    /apiKey requires an https baseUrl/,
+  );
+  assert.doesNotThrow(() => new BaseRateClient({ baseUrl: "http://127.0.0.1:3000" }));
+});
+
 test("metered requests reject redirects before forwarding the API key", async () => {
   const { fetchMock, calls } = mockFetch({ ok: true, generated_at: "now", pool: {}, score: {}, path: null });
   const client = new BaseRateClient({ baseUrl: "https://api.example.test", apiKey: "br_live_test", fetch: fetchMock });
