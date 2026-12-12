@@ -57,18 +57,27 @@
   <section class="sdk-section" id="install" aria-labelledby="install-title">
     <div class="section-head">
       <p class="eyebrow">Step 01 · Install</p>
-      <h2 id="install-title">Clone, install, and build both packages.</h2>
-      <p>The SDK is not published to the npm registry. Build it from this repository, then either use it inside the workspace or install the local folder into another project.</p>
+      <h2 id="install-title">Install the SDK from npm or build from source.</h2>
+      <p>Install <code>@sieralabsbaserate/sdk</code> directly from npm, or build both workspace packages from a local checkout of this repository.</p>
     </div>
     <div class="sdk-step-grid">
       <div class="sdk-step">
-        <span class="sdk-kicker">Repository setup</span>
-        <h3>Build the workspaces</h3>
-        <p>From a fresh checkout, install workspace dependencies and compile <code>@baserate/sdk</code> plus <code>@baserate/mcp</code>.</p>
+        <span class="sdk-kicker">Published npm package</span>
+        <h3>Install with npm</h3>
+        <p>Install <code>@sieralabsbaserate/sdk</code> in any TypeScript or JavaScript project without cloning the repository.</p>
       </div>
       <div class="code-card">
         <div class="code-head">
-          <span class="code-title">Terminal · install and build</span>
+          <span class="code-title">Terminal · install published SDK</span>
+          <button class="copy" type="button" data-copy-target="code-local-install">Copy</button>
+        </div>
+        <pre tabindex="0"><code id="code-local-install">npm install @sieralabsbaserate/sdk</code></pre>
+      </div>
+    </div>
+    <div class="sdk-step-grid is-reverse">
+      <div class="code-card">
+        <div class="code-head">
+          <span class="code-title">Terminal · install and build from source</span>
           <button class="copy" type="button" data-copy-target="code-install">Copy</button>
         </div>
         <pre tabindex="0"><code id="code-install">git clone https://github.com/sieralabs/baserate.git
@@ -76,19 +85,10 @@ cd baserate
 npm install
 npm run build</code></pre>
       </div>
-    </div>
-    <div class="sdk-step-grid is-reverse">
-      <div class="code-card">
-        <div class="code-head">
-          <span class="code-title">Terminal · use from another project</span>
-          <button class="copy" type="button" data-copy-target="code-local-install">Copy</button>
-        </div>
-        <pre tabindex="0"><code id="code-local-install">npm install /path/to/baserate/sdk</code></pre>
-      </div>
       <div class="sdk-step">
-        <span class="sdk-kicker">Local package</span>
-        <h3>Install the built SDK folder</h3>
-        <p>After the repository build, another local TypeScript or JavaScript project can install the SDK directly from the folder path.</p>
+        <span class="sdk-kicker">Repository setup</span>
+        <h3>Build both workspaces</h3>
+        <p>From a fresh checkout, install workspace dependencies and compile <code>@sieralabsbaserate/sdk</code> plus <code>@baserate/mcp</code>.</p>
       </div>
     </div>
   </section>
@@ -104,7 +104,7 @@ npm run build</code></pre>
         <span class="code-title">quickstart.mjs · live API example</span>
         <button class="copy" type="button" data-copy-target="code-quickstart">Copy</button>
       </div>
-      <pre tabindex="0"><code id="code-quickstart">import { BaseRateClient } from &quot;@baserate/sdk&quot;;
+      <pre tabindex="0"><code id="code-quickstart">import { BaseRateClient } from &quot;@sieralabsbaserate/sdk&quot;;
 
 const client = new BaseRateClient();
 

@@ -19,23 +19,23 @@ Endpoints that require interactive wallet authentication, billing, key managemen
 
 ## Install and build
 
-This package is not published to the npm registry. From this repository checkout:
+Install the published SDK from npm:
+
+```bash
+npm install @sieralabsbaserate/sdk
+```
+
+Or build from a repository checkout:
 
 ```bash
 npm install
 npm run build
 ```
 
-To use it from another local project, install the folder directly:
-
-```bash
-npm install /path/to/baserate/sdk
-```
-
 ## Usage
 
 ```ts
-import { BaseRateClient } from "@baserate/sdk";
+import { BaseRateClient } from "@sieralabsbaserate/sdk";
 
 const client = new BaseRateClient();
 
@@ -92,7 +92,7 @@ HTTP errors and JSON bodies with `ok: false` throw `BaseRateApiError`. The error
 ## Tests
 
 ```bash
-npm test --workspace @baserate/sdk
+npm test --workspace @sieralabsbaserate/sdk
 ```
 
 The tests use mocked HTTP responses and do not call the live service.
