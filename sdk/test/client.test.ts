@@ -34,6 +34,15 @@ test("health calls the public health endpoint without a metered API key", async 
   assert.equal(headers.get("accept"), "application/json");
 });
 
+test("baseUrl path prefixes are preserved", async () => {
+  const { fetchMock, calls } = mockFetch({ ok: true, model: "m", registry_pools: 1, cohort_pools: 1, cohort_unbiased: 1 });
+  const client = new BaseRateClient({ baseUrl: "https://api.example.test/prefix/", fetch: fetchMock });
+
+  await client.health();
+
+  assert.equal(calls[0]?.url, "https://api.example.test/prefix/api/health");
+});
+
 test("metered data endpoints forward the API key", async () => {
   const { fetchMock, calls } = mockFetch({ ok: true, generated_at: "now", pool: {}, score: {}, path: null });
   const client = new BaseRateClient({ baseUrl: "https://api.example.test", apiKey: "br_live_test", fetch: fetchMock });

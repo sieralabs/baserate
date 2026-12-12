@@ -273,7 +273,7 @@ export class BaseRateClient {
       headers.set("x-api-key", this.apiKey);
     }
 
-    const response = await this.fetchImpl(new URL(path, `${this.baseUrl}/`), {
+    const response = await this.fetchImpl(new URL(path.replace(/^\/+/, ""), `${this.baseUrl}/`), {
       ...init,
       headers,
     });
