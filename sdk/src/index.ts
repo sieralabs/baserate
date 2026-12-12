@@ -202,9 +202,13 @@ export class BaseRateClient {
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: BaseRateClientOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    const parsedBaseUrl = new URL(options.baseUrl ?? DEFAULT_BASE_URL);
+    if (parsedBaseUrl.search || parsedBaseUrl.hash) {
+      throw new TypeError("baseUrl must not include a query or fragment");
+    }
+    this.baseUrl = parsedBaseUrl.toString().replace(/\/+$/, "");
     this.apiKey = options.apiKey;
-    if (this.apiKey && new URL(this.baseUrl).protocol !== "https:") {
+    if (this.apiKey && parsedBaseUrl.protocol !== "https:") {
       throw new TypeError("apiKey requires an https baseUrl");
     }
     const customFetch = options.fetch;

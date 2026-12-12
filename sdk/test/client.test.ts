@@ -62,6 +62,17 @@ test("api keys require an https baseUrl", () => {
   assert.doesNotThrow(() => new BaseRateClient({ baseUrl: "http://127.0.0.1:3000" }));
 });
 
+test("baseUrl rejects query and fragment components", () => {
+  assert.throws(
+    () => new BaseRateClient({ baseUrl: "https://api.example.test/prefix?tenant=one" }),
+    /baseUrl must not include a query or fragment/,
+  );
+  assert.throws(
+    () => new BaseRateClient({ baseUrl: "https://api.example.test/prefix#tenant" }),
+    /baseUrl must not include a query or fragment/,
+  );
+});
+
 test("metered requests reject redirects before forwarding the API key", async () => {
   const { fetchMock, calls } = mockFetch({ ok: true, generated_at: "now", pool: {}, score: {}, path: null });
   const client = new BaseRateClient({ baseUrl: "https://api.example.test", apiKey: "br_live_test", fetch: fetchMock });
