@@ -4,9 +4,10 @@
   "description": "Stdio MCP server for the public Base Rate API",
   "type": "module",
   "bin": {
-    "baserate-mcp": "./dist/index.js"
+    "baserate-mcp": "./bin/baserate-mcp.js"
   },
   "files": [
+    "bin",
     "dist",
     "README.md"
   ],
