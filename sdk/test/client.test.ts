@@ -20,7 +20,7 @@ function mockFetch(payload: unknown, status = 200) {
   return { fetchMock: fetchMock as typeof fetch, calls };
 }
 
-test("health calls the public health endpoint and forwards the API key", async () => {
+test("health calls the public health endpoint without a metered API key", async () => {
   const payload = { ok: true, model: "lookalike-v1", registry_pools: 1, cohort_pools: 2, cohort_unbiased: 2 };
   const { fetchMock, calls } = mockFetch(payload);
   const client = new BaseRateClient({ baseUrl: "https://api.example.test/", apiKey: "br_live_test", fetch: fetchMock });
@@ -30,8 +30,30 @@ test("health calls the public health endpoint and forwards the API key", async (
   assert.deepEqual(result, payload);
   assert.equal(calls[0]?.url, "https://api.example.test/api/health");
   const headers = calls[0]?.init?.headers as Headers;
-  assert.equal(headers.get("x-api-key"), "br_live_test");
+  assert.equal(headers.get("x-api-key"), null);
   assert.equal(headers.get("accept"), "application/json");
+});
+
+test("metered data endpoints forward the API key", async () => {
+  const { fetchMock, calls } = mockFetch({ ok: true, generated_at: "now", pool: {}, score: {}, path: null });
+  const client = new BaseRateClient({ baseUrl: "https://api.example.test", apiKey: "br_live_test", fetch: fetchMock });
+
+  await client.score("pool-address");
+
+  const headers = calls[0]?.init?.headers as Headers;
+  assert.equal(headers.get("x-api-key"), "br_live_test");
+});
+
+test("Actions and Blink endpoints do not forward the API key", async () => {
+  const { fetchMock, calls } = mockFetch({ rules: [] });
+  const client = new BaseRateClient({ baseUrl: "https://api.example.test", apiKey: "br_live_test", fetch: fetchMock });
+
+  await client.actionsJson();
+  await client.blinkMetadata();
+
+  for (const call of calls) {
+    assert.equal((call.init?.headers as Headers).get("x-api-key"), null);
+  }
 });
 
 test("score encodes address, age, and fresh parameters", async () => {

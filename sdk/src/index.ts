@@ -269,7 +269,7 @@ export class BaseRateClient {
     if (init.body && !headers.has("content-type")) {
       headers.set("content-type", "application/json");
     }
-    if (this.apiKey) {
+    if (this.apiKey && acceptsMeteredApiKey(path)) {
       headers.set("x-api-key", this.apiKey);
     }
 
@@ -288,6 +288,11 @@ export class BaseRateClient {
     }
     return body as T;
   }
+}
+
+function acceptsMeteredApiKey(path: string): boolean {
+  const endpoint = path.split("?", 1)[0];
+  return endpoint === "/api/score" || endpoint === "/api/pool" || endpoint === "/api/ask" || endpoint === "/api/featured";
 }
 
 function parseJson(text: string): unknown {
