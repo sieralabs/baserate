@@ -1300,6 +1300,9 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.path.split("?", 1)[0], ""
 
+    def _health_payload(self):
+        return {"ok": True, "model": "lookalike-v1", **self.service.stats()}
+
     def do_GET(self):
         started = time.time()
         self.status = None
@@ -1328,7 +1331,7 @@ class Handler(BaseHTTPRequestHandler):
                 allow = self._allow_for_path(path)
                 self._error(405, "method_not_allowed", f"{allow} only",
                             extra=[("Allow", allow)])
-            elif not path.startswith("/api/"):
+            elif path != "/health" and not path.startswith("/api/"):
                 self._static(path)
             else:
                 q = parse_qs(query)
@@ -1552,10 +1555,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self._is_blink_path(path):
                 return self._blink_get(path, q)
-            if path == "/api/health":
-                payload = {"ok": True, "model": "lookalike-v1",
-                           **self.service.stats()}
-                return self._json(200, payload, extra=cors)
+            if path in ("/health", "/api/health"):
+                return self._json(200, self._health_payload(), extra=cors)
             if path == "/api/featured":
                 items, stale = self.service.featured()
                 kh, ok = self._charge_key_headers(path, charge)

@@ -1110,11 +1110,26 @@
     return y + lh;
   }
 
+  function rrect(g, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    g.beginPath();
+    g.moveTo(x + rad, y);
+    g.lineTo(x + w - rad, y);
+    g.quadraticCurveTo(x + w, y, x + w, y + rad);
+    g.lineTo(x + w, y + h - rad);
+    g.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    g.lineTo(x + rad, y + h);
+    g.quadraticCurveTo(x, y + h, x, y + h - rad);
+    g.lineTo(x, y + rad);
+    g.quadraticCurveTo(x, y, x + rad, y);
+    g.closePath();
+  }
+
   function fitTitle(g, name, tail, max) {
     /* shrink to 28px, then cut the name (never the launchpad) with an
        ellipsis: token names can run to 260 characters */
-    let px = 44;
-    const font = (s) => `600 ${s}px "Space Grotesk", Inter, sans-serif`;
+    let px = 46;
+    const font = (s) => `700 ${s}px "Space Grotesk", Inter, sans-serif`;
     g.font = font(px);
     while (px > 28 && g.measureText(name + tail).width > max) {
       px -= 2;
@@ -1127,62 +1142,351 @@
   }
 
   function shareImage(card) {
-    const W = 1200, H = 630;
+    /* 1200x900 (4:3) with generous outer + inner margins prevents Android
+       native Sharing sheet center-crop from clipping any edge or text. */
+    const W = 1200, H = 900;
     const c = document.createElement('canvas');
     c.width = W; c.height = H;
     const g = c.getContext('2d');
     const DISP = '"Space Grotesk", Inter, sans-serif';
     const TEXT = 'Inter, sans-serif';
-    g.fillStyle = '#141416'; g.fillRect(0, 0, W, H);
-    const grad = g.createRadialGradient(W * 0.5, -120, 40, W * 0.5, -120, 760);
-    grad.addColorStop(0, 'rgba(94,234,212,.10)');
-    grad.addColorStop(1, 'rgba(94,234,212,0)');
-    g.fillStyle = grad; g.fillRect(0, 0, W, H);
 
-    g.fillStyle = '#f3f5f8';
-    g.font = `600 26px ${DISP}`;
-    g.fillText('Base Rate', 64, 76);
-    g.font = `400 18px ${TEXT}`;
-    g.fillStyle = '#9ba1aa';
-    g.fillText('survival odds, at the age you meet it', 64, 106);
+    /* Deep obsidian stage + subtle radial atmospheric glow */
+    g.fillStyle = '#0d0f12';
+    g.fillRect(0, 0, W, H);
+    const glowTop = g.createRadialGradient(W * 0.22, 40, 20, W * 0.22, 40, 660);
+    glowTop.addColorStop(0, 'rgba(94,234,212,0.14)');
+    glowTop.addColorStop(1, 'rgba(94,234,212,0)');
+    g.fillStyle = glowTop; g.fillRect(0, 0, W, H);
 
-    const p = card.pool;
+    const p = card.pool || {};
     const s = card.score || {};
-    g.fillStyle = '#f3f5f8';
-    const title = fitTitle(g, p.symbol || p.name || 'Pool', ` · ${p.launchpad}`, W - 128);
-    g.fillText(title, 64, 196);
-    g.fillStyle = '#9ba1aa';
-    g.font = `400 22px ${TEXT}`;
-    g.fillText(`${fmtAge(p.age_hours)} old · ${p.address.slice(0, 4)}…${p.address.slice(-4)} · ` +
-      `as of ${stamp(described(card), true)}`, 64, 234);
-
     const dead = (s.odds || {}).dead_next24h || {};
-    if (dead.p != null) {
-      g.fillStyle = '#fb7185';
-      g.font = `600 176px ${DISP}`;
-      g.fillText(`${(dead.p * 100).toFixed(0)}%`, 56, 410);
+    const hasOdds = dead.p != null;
+    const riskCol = !hasOdds ? '#9ba1aa'
+      : dead.p >= 0.70 ? '#fb7185'
+      : dead.p >= 0.40 ? '#e3b866'
+      : '#5eead4';
+    const riskTint = !hasOdds ? 'rgba(155,161,170,0.10)'
+      : dead.p >= 0.70 ? 'rgba(251,113,133,0.14)'
+      : dead.p >= 0.40 ? 'rgba(227,184,102,0.14)'
+      : 'rgba(94,234,212,0.14)';
+
+    const glowBot = g.createRadialGradient(W * 0.84, H - 60, 20, W * 0.84, H - 60, 560);
+    glowBot.addColorStop(0, riskTint);
+    glowBot.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = glowBot; g.fillRect(0, 0, W, H);
+
+    /* Subtle structural dot grid across background */
+    g.fillStyle = 'rgba(243,245,248,0.04)';
+    for (let gx = 36; gx < W; gx += 36) {
+      for (let gy = 36; gy < H; gy += 36) {
+        g.fillRect(gx, gy, 1.5, 1.5);
+      }
+    }
+
+    /* Inner card shell (safe margin: 64px sides, 42px top/bottom) */
+    const CX = 64, CY = 42, CW = W - 128, CH = H - 84;
+    const PX = CX + 44, PW = CW - 88;
+    rrect(g, CX, CY, CW, CH, 26);
+    g.fillStyle = '#15171b';
+    g.fill();
+    g.strokeStyle = 'rgba(243,245,248,0.13)';
+    g.lineWidth = 2;
+    g.stroke();
+
+    /* Subtle top accent bar inside card */
+    g.save();
+    rrect(g, CX, CY, CW, CH, 26);
+    g.clip();
+    const barGrad = g.createLinearGradient(CX, CY, CX + CW, CY);
+    barGrad.addColorStop(0, '#5eead4');
+    barGrad.addColorStop(0.55, '#d6adf2');
+    barGrad.addColorStop(1, riskCol);
+    g.fillStyle = barGrad;
+    g.fillRect(CX, CY, CW, 5);
+    g.restore();
+
+    /* 1. Brand header + β mark + Calibration chip */
+    rrect(g, PX, CY + 32, 44, 44, 12);
+    g.fillStyle = 'rgba(94,234,212,0.14)';
+    g.fill();
+    g.strokeStyle = 'rgba(94,234,212,0.45)';
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.fillStyle = '#5eead4';
+    g.font = `700 25px ${DISP}`;
+    g.textBaseline = 'middle';
+    g.fillText('β', PX + 14, CY + 54);
+    g.textBaseline = 'alphabetic';
+
+    g.fillStyle = '#f3f5f8';
+    g.font = `700 25px ${DISP}`;
+    g.fillText('Base Rate', PX + 58, CY + 52);
+    g.fillStyle = '#9ba1aa';
+    g.font = `400 16px ${TEXT}`;
+    g.fillText('survival odds, at the age you meet it', PX + 58, CY + 74);
+
+    /* Right pill: calibrated N or mode */
+    const hdrBadge = hasOdds && dead.n ? `N = ${count(dead.n)} LOOKALIKES` : 'SOLANA COHORT AUDIT';
+    g.font = `600 14px ${DISP}`;
+    const hbW = g.measureText(hdrBadge).width + 30;
+    rrect(g, PX + PW - hbW, CY + 36, hbW, 36, 18);
+    g.fillStyle = 'rgba(94,234,212,0.10)';
+    g.fill();
+    g.strokeStyle = 'rgba(94,234,212,0.34)';
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.fillStyle = '#5eead4';
+    g.fillText(hdrBadge, PX + PW - hbW + 15, CY + 59);
+
+    /* Divider */
+    g.fillStyle = 'rgba(243,245,248,0.08)';
+    g.fillRect(PX, CY + 96, PW, 1.5);
+
+    /* 2. Pool title + Launchpad pill + Metadata line */
+    const padLabel = (p.launchpad || 'solana').toLowerCase();
+    g.font = `600 17px ${DISP}`;
+    const padPillW = g.measureText(padLabel).width + 28;
+    const titleStr = fitTitle(g, p.symbol || p.name || 'Pool', '', PW - padPillW - 20);
+    g.fillStyle = '#f3f5f8';
+    g.fillText(titleStr, PX, CY + 154);
+
+    rrect(g, PX + PW - padPillW, CY + 122, padPillW, 36, 18);
+    g.fillStyle = 'rgba(214,173,242,0.12)';
+    g.fill();
+    g.strokeStyle = 'rgba(214,173,242,0.35)';
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.fillStyle = '#d6adf2';
+    g.font = `600 17px ${DISP}`;
+    g.fillText(padLabel, PX + PW - padPillW + 14, CY + 146);
+
+    g.fillStyle = '#9ba1aa';
+    g.font = `400 19px ${TEXT}`;
+    const addrTxt = p.address ? `${p.address.slice(0, 5)}…${p.address.slice(-5)}` : '';
+    g.fillText(`${fmtAge(p.age_hours)} old  ·  ${addrTxt}  ·  as of ${stamp(described(card), true)}`, PX, CY + 188);
+
+    /* 3. Hero Odds Panel */
+    const HX = PX, HY = CY + 214, HW = PW, HH = 282;
+    rrect(g, HX, HY, HW, HH, 20);
+    g.fillStyle = '#1b1d23';
+    g.fill();
+    g.strokeStyle = hasOdds ? 'rgba(243,245,248,0.11)' : 'rgba(243,245,248,0.08)';
+    g.lineWidth = 1.5;
+    g.stroke();
+
+    if (hasOdds) {
+      const deadPctVal = Math.round(dead.p * 100);
+      const survPctVal = Math.max(0, 100 - deadPctVal);
+
+      /* Eyebrow label */
+      g.fillStyle = riskCol;
+      g.font = `600 15px ${DISP}`;
+      g.fillText('24-HOUR EXTINCTION PROBABILITY', HX + 32, HY + 38);
+
+      /* Big hero figure */
+      g.fillStyle = riskCol;
+      g.font = `700 124px ${DISP}`;
+      const mainNum = `${deadPctVal}%`;
+      g.fillText(mainNum, HX + 28, HY + 154);
+      const numW = g.measureText(mainNum).width;
+
+      /* Right side complement card inside hero */
+      const SX = HX + Math.max(330, numW + 66);
+      const SW = HX + HW - 32 - SX;
+      if (SW >= 220) {
+        rrect(g, SX, HY + 34, SW, 120, 16);
+        g.fillStyle = '#14161a';
+        g.fill();
+        g.strokeStyle = 'rgba(94,234,212,0.22)';
+        g.lineWidth = 1.5;
+        g.stroke();
+
+        g.fillStyle = '#9ba1aa';
+        g.font = `600 14px ${DISP}`;
+        g.fillText('24H SURVIVAL ODDS', SX + 22, HY + 66);
+        g.fillStyle = '#5eead4';
+        g.font = `700 48px ${DISP}`;
+        g.fillText(`${survPctVal}%`, SX + 22, HY + 120);
+        g.fillStyle = '#9ba1aa';
+        g.font = `400 14px ${TEXT}`;
+        g.fillText('not classified as dead', SX + 22, HY + 142);
+      }
+
+      /* Split probability bar */
+      const BX = HX + 32, BY = HY + 180, BW = HW - 64, BH = 12;
+      rrect(g, BX, BY, BW, BH, 6);
+      g.fillStyle = 'rgba(94,234,212,0.26)';
+      g.fill();
+      const fillW = Math.max(16, Math.round(BW * Math.min(1, Math.max(0, dead.p))));
+      rrect(g, BX, BY, fillW, BH, 6);
+      g.fillStyle = riskCol;
+      g.fill();
+
+      /* Verdict sentence */
       g.fillStyle = '#f3f5f8';
-      g.font = `500 32px ${DISP}`;
-      wrapText(g, `of the ${count(dead.n)} pools most like this one at ${fmtAge(p.age_hours)} old ` +
-        'were dead 24 hours later.', 64, 470, W - 128, 40);
-      g.fillStyle = '#9ba1aa';
-      g.font = `400 20px ${TEXT}`;
-      g.fillText(`95% CI ${pct(dead.ci95[0])}–${pct(dead.ci95[1])} · N = ${count(dead.n)} lookalikes, ` +
-        'same launchpad, same age', 64, 556);
+      g.font = `500 24px ${DISP}`;
+      wrapText(
+        g,
+        `of the ${count(dead.n)} pools most like this one at ${fmtAge(p.age_hours)} old were dead 24 hours later.`,
+        HX + 32, HY + 228, HW - 64, 32
+      );
     } else {
+      g.fillStyle = '#e3b866';
+      g.font = `600 15px ${DISP}`;
+      g.fillText('HONEST ABSTENTION · SAMPLE THRESHOLD', HX + 32, HY + 46);
       const line = s.reason === 'no_candles_by_age'
         ? 'No complete candle yet: the first honest read comes once its first 15-minute bucket closes.'
         : s.reason
           ? 'No labelled lookalikes are observable at this age, so no odds are published.'
           : `Only ${count(dead.n)} lookalikes have a 24-hour outcome at this age: below 300, no odds are published.`;
-      g.fillStyle = '#9ba1aa';
-      g.font = `500 30px ${DISP}`;
-      wrapText(g, line, 64, 400, W - 128, 40);
+      g.fillStyle = '#ccd2d9';
+      g.font = `500 28px ${DISP}`;
+      wrapText(g, line, HX + 32, HY + 112, HW - 64, 38);
     }
 
+    /* 4. Bottom Strip: 3 Calibration Stat Tiles + Auto-Scaled Mini Survival Curve */
+    const MY = CY + 518, MH = 178;
+    const pts = (card.path && card.path.life && card.path.life.points) || [];
+    const hasCurve = pts.length >= 3;
+    const leftW = hasCurve ? Math.round(PW * 0.44) : PW;
+
+    if (hasOdds) {
+      const stats = [
+        { k: '95% CONFIDENCE', v: `${pct(dead.ci95[0])}–${pct(dead.ci95[1])}`, c: '#f3f5f8' },
+        { k: 'MATCHED COHORT', v: `${count(dead.n)} pools`, c: '#5eead4' },
+        { k: 'CALIBRATION', v: `${padLabel} · 24h`, c: '#d6adf2' },
+      ];
+      const tileH = hasCurve ? 52 : 108;
+      const gap = 11;
+      stats.forEach((st, idx) => {
+        const tx = hasCurve ? PX : PX + idx * ((PW - gap * 2) / 3 + gap);
+        const ty = hasCurve ? MY + idx * (tileH + gap) : MY;
+        const tw = hasCurve ? leftW : (PW - gap * 2) / 3;
+        rrect(g, tx, ty, tw, tileH, 14);
+        g.fillStyle = '#1b1d23';
+        g.fill();
+        g.strokeStyle = 'rgba(243,245,248,0.08)';
+        g.lineWidth = 1.5;
+        g.stroke();
+
+        if (hasCurve) {
+          g.fillStyle = '#9ba1aa';
+          g.font = `600 13px ${DISP}`;
+          g.fillText(st.k, tx + 18, ty + 31);
+          g.fillStyle = st.c;
+          g.font = `700 20px ${DISP}`;
+          const vw = g.measureText(st.v).width;
+          g.fillText(st.v, tx + tw - 18 - vw, ty + 33);
+        } else {
+          g.fillStyle = '#9ba1aa';
+          g.font = `600 14px ${DISP}`;
+          g.fillText(st.k, tx + 20, ty + 36);
+          g.fillStyle = st.c;
+          g.font = `700 26px ${DISP}`;
+          g.fillText(st.v, tx + 20, ty + 78);
+        }
+      });
+    }
+
+    if (hasCurve) {
+      const KX = PX + leftW + 20, KY = MY, KW = PW - leftW - 20, KH = MH;
+      rrect(g, KX, KY, KW, KH, 16);
+      g.fillStyle = '#1b1d23';
+      g.fill();
+      g.strokeStyle = 'rgba(94,234,212,0.18)';
+      g.lineWidth = 1.5;
+      g.stroke();
+
+      const maxAlive = Math.max(...pts.map((pt) => Number(pt.alive || 0)));
+      const yMax = Math.max(0.18, Math.min(1.0, maxAlive * 1.25));
+
+      g.fillStyle = '#9ba1aa';
+      g.font = `600 13px ${DISP}`;
+      g.fillText(`${padLabel.toUpperCase()} SURVIVAL CURVE (0–${Math.round(yMax * 100)}%)`, KX + 20, KY + 30);
+
+      const gx0 = KX + 24, gy0 = KY + 46, gw = KW - 48, gh = KH - 74;
+      const lastPt = pts[pts.length - 1];
+      const hMax = Math.max(6, lastPt.h || 24);
+      const pxAt = (h) => gx0 + (Math.min(h, hMax) / hMax) * gw;
+      const pyAt = (a) => gy0 + (1 - Math.max(0, Math.min(1, a / yMax))) * gh;
+
+      g.strokeStyle = 'rgba(243,245,248,0.06)';
+      g.lineWidth = 1;
+      [0.33, 0.66].forEach((r) => {
+        const yy = gy0 + r * gh;
+        g.beginPath(); g.moveTo(gx0, yy); g.lineTo(gx0 + gw, yy); g.stroke();
+      });
+
+      g.beginPath();
+      pts.forEach((pt, i) => {
+        if (i === 0) g.moveTo(pxAt(pt.h), pyAt(pt.alive));
+        else g.lineTo(pxAt(pt.h), pyAt(pt.alive));
+      });
+      g.lineTo(pxAt(lastPt.h), gy0 + gh);
+      g.lineTo(pxAt(pts[0].h), gy0 + gh);
+      g.closePath();
+      const areaG = g.createLinearGradient(0, gy0, 0, gy0 + gh);
+      areaG.addColorStop(0, 'rgba(94,234,212,0.28)');
+      areaG.addColorStop(1, 'rgba(94,234,212,0.02)');
+      g.fillStyle = areaG;
+      g.fill();
+
+      g.beginPath();
+      pts.forEach((pt, i) => {
+        if (i === 0) g.moveTo(pxAt(pt.h), pyAt(pt.alive));
+        else g.lineTo(pxAt(pt.h), pyAt(pt.alive));
+      });
+      g.strokeStyle = '#5eead4';
+      g.lineWidth = 3;
+      g.stroke();
+
+      const ageVal = Number(p.age_hours);
+      if (Number.isFinite(ageVal) && ageVal >= pts[0].h && ageVal <= lastPt.h) {
+        const atPt = pts.filter((pt) => pt.h <= ageVal).pop() || pts[0];
+        const nextPt = pts.find((pt) => pt.h > ageVal);
+        const mx = pxAt(ageVal);
+        const alive = nextPt
+          ? atPt.alive + ((ageVal - atPt.h) / (nextPt.h - atPt.h)) * (nextPt.alive - atPt.alive)
+          : atPt.alive;
+        const my = pyAt(alive);
+        g.beginPath(); g.arc(mx, my, 7, 0, Math.PI * 2);
+        g.fillStyle = riskCol; g.fill();
+        g.strokeStyle = '#15171b'; g.lineWidth = 2.5; g.stroke();
+      }
+
+      g.fillStyle = '#858b94';
+      g.font = `400 13px ${TEXT}`;
+      g.fillText('0h', gx0, KY + KH - 10);
+      const endLab = `${hMax}h`;
+      g.fillText(endLab, gx0 + gw - g.measureText(endLab).width, KY + KH - 10);
+    }
+
+    /* 5. Footer Attribution */
+    g.fillStyle = 'rgba(243,245,248,0.08)';
+    g.fillRect(PX, CY + CH - 92, PW, 1.5);
+
+    g.fillStyle = '#f3f5f8';
+    g.font = `600 18px ${DISP}`;
+    g.fillText('baserate.sieralabs.com', PX, CY + CH - 52);
+
     g.fillStyle = '#858b94';
-    g.font = `400 18px ${TEXT}`;
-    g.fillText('Base Rate · SIERA Labs · Powered by CoinGecko API · dead = no trade in 24h, or price ≤ 10% of peak', 64, 598);
+    g.font = `400 15px ${TEXT}`;
+    g.fillText('dead = no trade in 24h, or price ≤ 10% of peak · zero blind guesses', PX, CY + CH - 26);
+
+    const cgLabel = 'Powered by CoinGecko API';
+    g.font = `600 15px ${DISP}`;
+    const cgW = g.measureText(cgLabel).width + 26;
+    rrect(g, PX + PW - cgW, CY + CH - 72, cgW, 34, 17);
+    g.fillStyle = 'rgba(141,198,63,0.14)';
+    g.fill();
+    g.strokeStyle = 'rgba(141,198,63,0.42)';
+    g.lineWidth = 1.5;
+    g.stroke();
+    g.fillStyle = '#a3e635';
+    g.fillText(cgLabel, PX + PW - cgW + 13, CY + CH - 50);
+
     return c;
   }
 

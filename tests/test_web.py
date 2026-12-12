@@ -371,6 +371,11 @@ class TestServerStartup(unittest.TestCase):
                          N_PUMP + N_RARE + len(LIVE_POOLS) + 2)   # + blink fixture + ANCIENT
         self.assertEqual(health["cohort_unbiased"], N_PUMP + N_RARE + 1)
 
+        status, _, body = http_get(port, "/health")
+        self.assertEqual(status, 200)
+        root_health = json.loads(body)
+        self.assertEqual(root_health, health)
+
         status, _, body = http_get(port, "/api/featured")
         self.assertEqual(status, 200)
         items = json.loads(body)["items"]
