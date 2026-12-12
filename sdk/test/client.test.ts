@@ -124,6 +124,17 @@ test("postBlink sends the Actions JSON body", async () => {
   });
 });
 
+test("postBlink rejects a missing mint before making a request", async () => {
+  const { fetchMock, calls } = mockFetch({ type: "post" });
+  const client = new BaseRateClient({ baseUrl: "https://api.example.test", fetch: fetchMock });
+
+  await assert.rejects(
+    client.postBlink({ account: "wallet-address" } as unknown as { account: string; mint: string }),
+    /requires a token mint/,
+  );
+  assert.equal(calls.length, 0);
+});
+
 test("fetch is invoked without the client as its receiver", async () => {
   let receiver: unknown = "not-called";
   function fetchMock(this: unknown): Promise<Response> {

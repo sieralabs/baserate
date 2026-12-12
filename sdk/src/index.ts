@@ -181,7 +181,7 @@ export interface BlinkActionMetadata {
 
 export interface BlinkPostRequest {
   account: string;
-  mint?: string;
+  mint: string;
 }
 
 export interface BlinkPostResponse {
@@ -241,11 +241,11 @@ export class BaseRateClient {
   }
 
   async postBlink(request: BlinkPostRequest): Promise<BlinkPostResponse> {
-    const suffix = request.mint ? `?${new URLSearchParams({ mint: request.mint }).toString()}` : "";
-    const body: { account: string; data?: { mint: string } } = { account: request.account };
-    if (request.mint) {
-      body.data = { mint: request.mint };
+    if (!request.mint) {
+      throw new TypeError("postBlink requires a token mint");
     }
+    const suffix = `?${new URLSearchParams({ mint: request.mint }).toString()}`;
+    const body = { account: request.account, data: { mint: request.mint } };
     return this.request<BlinkPostResponse>(`/api/blink${suffix}`, {
       method: "POST",
       body: JSON.stringify(body),
