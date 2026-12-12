@@ -170,7 +170,7 @@ curl -sS -H "X-API-Key: br_live_YOUR_KEY" \
 ## TypeScript SDK & MCP Server
 
 - [`sdk/`](sdk/) (`@sieralabsbaserate/sdk`) — typed TypeScript client published on npm for the verified public API endpoints (`/api/health`, `/api/featured`, `/api/score`, `/api/pool`, `/api/ask`, `/actions.json`, and `/api/blink`), with mock-HTTP tests.
-- [`mcp/`](mcp/) (`@sieralabsbaserate/mcp`) — workspace stdio MCP server exposing those endpoints as MCP tools, with a client configuration snippet.
+- [`mcp/`](mcp/) (`@sieralabsbaserate/mcp`) — stdio MCP server published on npm exposing those endpoints as MCP tools, with an `npx` client configuration snippet.
 
 Both packages build from the repository root with `npm install && npm run build`. Wallet-authenticated billing, key-management, and Solana relay endpoints are intentionally outside the SDK surface.
 
@@ -222,20 +222,20 @@ The example uses the live public API by default. Pass `new BaseRateClient({ apiK
 
 ### 3. Run the MCP server
 
-After `npm install && npm run build`, start the stdio server from the repository root:
+Run the published `@sieralabsbaserate/mcp` server over stdio via `npx`:
 
 ```bash
-node mcp/dist/index.js
+npx -y @sieralabsbaserate/mcp
 ```
 
-MCP client configuration (use the absolute path to your checkout):
+MCP client configuration:
 
 ```json
 {
   "mcpServers": {
     "baserate": {
-      "command": "node",
-      "args": ["/absolute/path/to/baserate/mcp/dist/index.js"],
+      "command": "npx",
+      "args": ["-y", "@sieralabsbaserate/mcp"],
       "env": {
         "BASERATE_BASE_URL": "https://baserate.sieralabs.com"
       }
@@ -243,6 +243,8 @@ MCP client configuration (use the absolute path to your checkout):
   }
 }
 ```
+
+Or run from a local source build (`npm install && npm run build`, then `node mcp/dist/index.js`).
 
 `BASERATE_BASE_URL` is optional because it defaults to the live service. Add `"BASERATE_API_KEY": "br_live_YOUR_KEY"` to `env` only when using a real metered key.
 

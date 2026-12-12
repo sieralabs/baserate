@@ -1,37 +1,31 @@
 # @sieralabsbaserate/mcp
 
-Stdio MCP server exposing the verified public Base Rate API endpoints as tools. It uses the `@sieralabsbaserate/sdk` client and runs from the compiled repository workspace.
+Stdio MCP server exposing the verified public Base Rate API endpoints as tools. Published on npm and powered by `@sieralabsbaserate/sdk`.
 
-## Build
+## Run published package
+
+```bash
+npx -y @sieralabsbaserate/mcp
+```
+
+## Build from source
 
 From the repository root:
 
 ```bash
 npm install
 npm run build
-```
-
-## Run
-
-```bash
 node mcp/dist/index.js
 ```
 
-Optional environment variables:
-
-- `BASERATE_BASE_URL` — defaults to `https://baserate.sieralabs.com`
-- `BASERATE_API_KEY` — optional metered Base Rate API key
-
 ## MCP client configuration
-
-Use an absolute path for this repository checkout:
 
 ```json
 {
   "mcpServers": {
     "baserate": {
-      "command": "node",
-      "args": ["/absolute/path/to/baserate/mcp/dist/index.js"],
+      "command": "npx",
+      "args": ["-y", "@sieralabsbaserate/mcp"],
       "env": {
         "BASERATE_BASE_URL": "https://baserate.sieralabs.com"
       }

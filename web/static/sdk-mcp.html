@@ -128,13 +128,13 @@ console.log(`${card.pool.symbol ?? card.pool.address}: dead@24h ${dead24?.p ?? &
     <div class="section-head">
       <p class="eyebrow">Step 03 · MCP server</p>
       <h2 id="mcp-title">Run the stdio server and connect your client.</h2>
-      <p>The workspace MCP server (<code>@sieralabsbaserate/mcp</code>) uses the same SDK client and exposes each verified public endpoint as a tool over stdio from a repository build.</p>
+      <p>The <code>@sieralabsbaserate/mcp</code> server is published on npm, uses <code>@sieralabsbaserate/sdk</code>, and exposes each verified public endpoint over stdio.</p>
     </div>
     <div class="sdk-step-grid">
       <div class="sdk-step">
-        <span class="sdk-kicker">Local stdio server</span>
-        <h3>Start from the repository root</h3>
-        <p>Run this after <code>npm install</code> and <code>npm run build</code>. The server stays attached to stdio for the MCP client.</p>
+        <span class="sdk-kicker">Published stdio server</span>
+        <h3>Run via npx (or local build)</h3>
+        <p>Start directly with <code>npx -y @sieralabsbaserate/mcp</code>, or run <code>node mcp/dist/index.js</code> after building the repository. The server stays attached to stdio for your MCP client.</p>
         <div class="sdk-links">
           <a href="https://github.com/sieralabs/baserate/tree/main/mcp" target="_blank" rel="noopener">MCP source ↗</a>
           <a href="/api/health" target="_blank" rel="noopener">Live health endpoint ↗</a>
@@ -142,10 +142,10 @@ console.log(`${card.pool.symbol ?? card.pool.address}: dead@24h ${dead24?.p ?? &
       </div>
       <div class="code-card">
         <div class="code-head">
-          <span class="code-title">Terminal · run MCP server</span>
+          <span class="code-title">Terminal · run published MCP server</span>
           <button class="copy" type="button" data-copy-target="code-mcp-run">Copy</button>
         </div>
-        <pre tabindex="0"><code id="code-mcp-run">node mcp/dist/index.js</code></pre>
+        <pre tabindex="0"><code id="code-mcp-run">npx -y @sieralabsbaserate/mcp</code></pre>
       </div>
     </div>
     <div class="code-card">
@@ -156,8 +156,8 @@ console.log(`${card.pool.symbol ?? card.pool.address}: dead@24h ${dead24?.p ?? &
       <pre tabindex="0"><code id="code-mcp-config">{
   &quot;mcpServers&quot;: {
     &quot;baserate&quot;: {
-      &quot;command&quot;: &quot;node&quot;,
-      &quot;args&quot;: [&quot;/absolute/path/to/baserate/mcp/dist/index.js&quot;],
+      &quot;command&quot;: &quot;npx&quot;,
+      &quot;args&quot;: [&quot;-y&quot;, &quot;@sieralabsbaserate/mcp&quot;],
       &quot;env&quot;: {
         &quot;BASERATE_BASE_URL&quot;: &quot;https://baserate.sieralabs.com&quot;
       }
