@@ -11,6 +11,7 @@
 2026-12-12 12:40 WIB — [sdk-mcp] — fixed second CodeRabbit SDK security finding — metered API keys now require HTTPS base URLs; 16/16 SDK tests passed
 2026-12-12 13:16 WIB — [sdk-mcp] — rebased the MCP PR onto the current SDK branch after CodeRabbit reviewed a stale stacked head — MCP head now includes the HTTPS and redirect protections; review thread resolved
 2026-12-12 13:26 WIB — [sdk-mcp] — fixed the CodeRabbit deployment URL architecture finding and restacked MCP — query and fragment delimiters, including empty suffixes, are rejected; 17/17 SDK tests passed
+2026-12-12 13:28 WIB — [sdk-mcp] — reran final MCP stdio e2e after review fixes — 8 tools listed and baserate_health returned ok=true with registry_pools=734655 and cohort_pools=114981
 
 ## CodeRabbit findings
 
