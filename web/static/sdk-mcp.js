@@ -21,10 +21,11 @@
   }
 
   document.querySelectorAll('[data-copy-target]').forEach((button) => {
+    const original = button.textContent;
+    let resetTimer;
     button.addEventListener('click', async () => {
       const target = document.getElementById(button.getAttribute('data-copy-target'));
       if (!target) return;
-      const original = button.textContent;
       try {
         await copyText(target.textContent);
         button.textContent = 'Copied';
@@ -32,7 +33,8 @@
       } catch {
         button.textContent = 'Select text';
       }
-      window.setTimeout(() => {
+      window.clearTimeout(resetTimer);
+      resetTimer = window.setTimeout(() => {
         button.textContent = original;
         button.classList.remove('is-copied');
       }, 1600);
