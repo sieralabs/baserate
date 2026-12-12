@@ -1308,13 +1308,7 @@ class Handler(BaseHTTPRequestHandler):
         self.status = None
         path, query = self._url()
         try:
-            if path == "/health":
-                self._json(
-                    200,
-                    self._health_payload(),
-                    extra=[("Access-Control-Allow-Origin", "*")],
-                )
-            elif path == "/actions.json":
+            if path == "/actions.json":
                 self._json(200, blink.actions_json(), extra=blink.ACTION_HEADERS)
             elif path == "/blink" or path.startswith("/blink/"):
                 if not self.book.allow(self.client()):
@@ -1337,7 +1331,7 @@ class Handler(BaseHTTPRequestHandler):
                 allow = self._allow_for_path(path)
                 self._error(405, "method_not_allowed", f"{allow} only",
                             extra=[("Allow", allow)])
-            elif not path.startswith("/api/"):
+            elif path != "/health" and not path.startswith("/api/"):
                 self._static(path)
             else:
                 q = parse_qs(query)
@@ -1561,7 +1555,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self._is_blink_path(path):
                 return self._blink_get(path, q)
-            if path == "/api/health":
+            if path in ("/health", "/api/health"):
                 return self._json(200, self._health_payload(), extra=cors)
             if path == "/api/featured":
                 items, stale = self.service.featured()

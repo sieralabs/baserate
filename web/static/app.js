@@ -1311,7 +1311,7 @@
         g.fillText(`${survPctVal}%`, SX + 22, HY + 120);
         g.fillStyle = '#9ba1aa';
         g.font = `400 14px ${TEXT}`;
-        g.fillText('still actively trading', SX + 22, HY + 142);
+        g.fillText('not classified as dead', SX + 22, HY + 142);
       }
 
       /* Split probability bar */
@@ -1442,11 +1442,15 @@
       g.lineWidth = 3;
       g.stroke();
 
-      const ageVal = Number(p.age_hours || 0);
-      if (ageVal >= 0 && ageVal <= hMax) {
-        const atPt = pts.filter((q) => q.h <= Math.max(1, Math.floor(ageVal))).pop() || pts[0];
-        const mx = pxAt(Math.max(pts[0].h, ageVal));
-        const my = pyAt(atPt.alive);
+      const ageVal = Number(p.age_hours);
+      if (Number.isFinite(ageVal) && ageVal >= pts[0].h && ageVal <= lastPt.h) {
+        const atPt = pts.filter((pt) => pt.h <= ageVal).pop() || pts[0];
+        const nextPt = pts.find((pt) => pt.h > ageVal);
+        const mx = pxAt(ageVal);
+        const alive = nextPt
+          ? atPt.alive + ((ageVal - atPt.h) / (nextPt.h - atPt.h)) * (nextPt.alive - atPt.alive)
+          : atPt.alive;
+        const my = pyAt(alive);
         g.beginPath(); g.arc(mx, my, 7, 0, Math.PI * 2);
         g.fillStyle = riskCol; g.fill();
         g.strokeStyle = '#15171b'; g.lineWidth = 2.5; g.stroke();
@@ -1454,7 +1458,7 @@
 
       g.fillStyle = '#858b94';
       g.font = `400 13px ${TEXT}`;
-      g.fillText(`${pts[0].h}h`, gx0, KY + KH - 10);
+      g.fillText('0h', gx0, KY + KH - 10);
       const endLab = `${hMax}h`;
       g.fillText(endLab, gx0 + gw - g.measureText(endLab).width, KY + KH - 10);
     }
