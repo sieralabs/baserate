@@ -15,7 +15,8 @@ web/cache/
 # droplet-only runbooks
 RUNBOOK.md
 
-# TypeScript SDK build outputs
+# TypeScript SDK and MCP build outputs
 node_modules/
 sdk/dist/
 sdk/dist-test/
+mcp/dist/
