@@ -180,7 +180,13 @@ Both packages build from the repository root with `npm install && npm run build`
 
 ### 1. Install and build
 
-Clone the repository and build both workspace packages:
+Install the published SDK directly from npm:
+
+```bash
+npm install @sieralabsbaserate/sdk
+```
+
+Or clone the repository and build both workspace packages from source:
 
 ```bash
 git clone https://github.com/sieralabs/baserate.git
@@ -189,18 +195,12 @@ npm install
 npm run build
 ```
 
-To use the SDK from another local project, install the folder directly:
-
-```bash
-npm install /path/to/baserate/sdk
-```
-
 ### 2. SDK quickstart
 
-Save this as `quickstart.mjs` in the repository root after the build, then run `node quickstart.mjs`:
+Save this as `quickstart.mjs`, then run `node quickstart.mjs`:
 
 ```js
-import { BaseRateClient } from "@baserate/sdk";
+import { BaseRateClient } from "@sieralabsbaserate/sdk";
 
 const client = new BaseRateClient();
 

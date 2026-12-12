@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { BaseRateClient } from "@baserate/sdk";
+import { BaseRateClient } from "@sieralabsbaserate/sdk";
 
 const client = new BaseRateClient({
   baseUrl: process.env.BASERATE_BASE_URL,

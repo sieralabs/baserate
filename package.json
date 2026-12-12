@@ -6,7 +6,7 @@
   ],
   "scripts": {
     "build": "npm run build --workspaces",
-    "test": "npm test --workspace @baserate/sdk"
+    "test": "npm test --workspace @sieralabsbaserate/sdk"
   },
   "devDependencies": {}
 }
