@@ -1,5 +1,5 @@
 {
-  "name": "@baserate/mcp",
+  "name": "@sieralabsbaserate/mcp",
   "version": "0.1.0",
   "description": "Stdio MCP server for the public Base Rate API",
   "type": "module",
@@ -15,7 +15,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@sieralabsbaserate/sdk": "0.1.0",
+    "@sieralabsbaserate/sdk": "0.1.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "zod": "^4.6.7"
   },

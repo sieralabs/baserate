@@ -1,6 +1,6 @@
-# Base Rate MCP server
+# @sieralabsbaserate/mcp
 
-Stdio MCP server exposing the verified public Base Rate API endpoints as tools. It uses the local `@sieralabsbaserate/sdk` client.
+Stdio MCP server exposing the verified public Base Rate API endpoints as tools. It uses the `@sieralabsbaserate/sdk` client and runs from the compiled repository workspace.
 
 ## Build
 

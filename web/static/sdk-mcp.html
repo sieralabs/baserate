@@ -88,7 +88,7 @@ npm run build</code></pre>
       <div class="sdk-step">
         <span class="sdk-kicker">Repository setup</span>
         <h3>Build both workspaces</h3>
-        <p>From a fresh checkout, install workspace dependencies and compile <code>@sieralabsbaserate/sdk</code> plus <code>@baserate/mcp</code>.</p>
+        <p>From a fresh checkout, install workspace dependencies and compile <code>@sieralabsbaserate/sdk</code> plus <code>@sieralabsbaserate/mcp</code>.</p>
       </div>
     </div>
   </section>
@@ -128,7 +128,7 @@ console.log(`${card.pool.symbol ?? card.pool.address}: dead@24h ${dead24?.p ?? &
     <div class="section-head">
       <p class="eyebrow">Step 03 · MCP server</p>
       <h2 id="mcp-title">Run the stdio server and connect your client.</h2>
-      <p>The MCP server uses the same SDK client and exposes each verified public endpoint as a tool over stdio.</p>
+      <p>The workspace MCP server (<code>@sieralabsbaserate/mcp</code>) uses the same SDK client and exposes each verified public endpoint as a tool over stdio from a repository build.</p>
     </div>
     <div class="sdk-step-grid">
       <div class="sdk-step">
