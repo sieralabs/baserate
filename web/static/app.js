@@ -861,16 +861,20 @@
       if (!opts.silent) fail(...ERROR_COPY.bad_address);
       return;
     }
-    if (!opts.silent && !opts.fresh) {
+    if (!opts.silent && !opts.fresh && !opts.skipCache) {
       const hit = getCardCache(cardKey(clean, state.age));
       if (hit && hit.card) {
         const ageMs = Date.now() - hit.readAt;
-        render(hit.card, hit.readAt);
-        if (!opts.preserveUrl) history.replaceState(null, '', cardUrl(clean));
-        if (ageMs > 30000) {
-          load(clean, { silent: true, age: state.age });
+        const freshCached = hit.card.pool.data === 'cohort_snapshot' || ageMs <= 60000;
+        if (freshCached) {
+          render(hit.card, hit.readAt);
+          if (!opts.preserveUrl) history.replaceState(null, '', cardUrl(clean));
+          if (ageMs > 30000) {
+            load(clean, { silent: true, age: state.age });
+          }
+          return;
         }
-        return;
+        opts = { ...opts, fallbackCard: opts.fallbackCard || hit.card };
       }
     }
     if (opts.silent && (state.busy || state.silentBusy)) {
@@ -965,6 +969,14 @@
     if (resBtn) resBtn.textContent = 'Rescore';
     if (status === 200 && body && body.ok) {
       render(body, askedAt);
+      if (!opts.preserveUrl) history.replaceState(null, '', cardUrl(clean));
+      drainPendingSilent();
+      return;
+    }
+    if (opts.fallbackCard && (status === 0 || status === 429 || status >= 500)) {
+      const fb = opts.fallbackCard;
+      const fbAt = Date.parse(fb.pool && fb.pool.as_of) - state.skew;
+      render(fb, isFinite(fbAt) ? Math.min(fbAt, Date.now()) : undefined);
       if (!opts.preserveUrl) history.replaceState(null, '', cardUrl(clean));
       drainPendingSilent();
       return;
@@ -1713,11 +1725,14 @@
       return true;
     }
     state.age = null;
-    /* the copy was read when the server read it, not now */
-    const readAt = Date.parse(first.pool.as_of) - state.skew;
-    render(first, isFinite(readAt) ? Math.min(readAt, Date.now()) : undefined);
-    /* the featured copy can be minutes old: re-read it now without altering the landing URL */
-    load(first.pool.address, { silent: true });
+    /* avoid flashing a minutes-old featured snapshot when /api/score can render live immediately */
+    const asOfMs = Date.parse(first.pool.as_of) - state.skew;
+    const isVeryFresh = first.pool.data === 'live' && isFinite(asOfMs) && (Date.now() - asOfMs) <= 60000;
+    if (isVeryFresh) {
+      render(first, Math.min(asOfMs, Date.now()));
+      return true;
+    }
+    load(first.pool.address, { preserveUrl: true, skipCache: true, fallbackCard: first });
     return true;
   }
 
