@@ -1,6 +1,6 @@
 {
   "name": "@sieralabsbaserate/sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Typed TypeScript client for the public Base Rate API",
   "type": "module",
   "main": "./dist/index.js",
