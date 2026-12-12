@@ -102,6 +102,19 @@ test("postBlink sends the Actions JSON body", async () => {
   });
 });
 
+test("fetch is invoked without the client as its receiver", async () => {
+  let receiver: unknown = "not-called";
+  function fetchMock(this: unknown): Promise<Response> {
+    receiver = this;
+    return Promise.resolve(new Response(JSON.stringify({ ok: true, model: "m", registry_pools: 1, cohort_pools: 1, cohort_unbiased: 1 })));
+  }
+  const client = new BaseRateClient({ baseUrl: "https://api.example.test", fetch: fetchMock as typeof fetch });
+
+  await client.health();
+
+  assert.equal(receiver, undefined);
+});
+
 test("HTTP errors expose status, code, detail, and body", async () => {
   const errorBody = { ok: false, error: "bad_address", detail: "invalid pool address" };
   const { fetchMock } = mockFetch(errorBody, 400);

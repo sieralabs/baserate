@@ -204,7 +204,10 @@ export class BaseRateClient {
   constructor(options: BaseRateClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.apiKey = options.apiKey;
-    this.fetchImpl = options.fetch ?? fetch;
+    const customFetch = options.fetch;
+    this.fetchImpl = customFetch
+      ? (input, init) => customFetch(input, init)
+      : (input, init) => fetch(input, init);
   }
 
   async health(): Promise<HealthResponse> {
