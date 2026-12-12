@@ -22,8 +22,8 @@
       proofHeroVal: '+10.3%',
       proofHeroDesc: 'Brier skill over launchpad baseline (0.07363 vs 0.08211)',
       kpis: [
-        { val: '680,540+', label: 'Birth pools recorded', id: 'deck-stat-registry' },
-        { val: '79,165', label: 'Survivorship-free cohort', id: 'deck-stat-cohort' },
+        { val: '732,000+', label: 'Birth pools recorded', id: 'deck-stat-registry' },
+        { val: '94,664', label: 'Survivorship-free cohort', id: 'deck-stat-cohort' },
         { val: '< 3 pts', label: 'Calibrated error (N ≥ 100)', id: 'deck-stat-error' }
       ],
       note: 'Lead directly with why traders and bots need an empirical base rate: surviving 7-day tokens hide the true mortality of early meme pools.'
@@ -115,7 +115,7 @@
         'Evaluated on out-of-sample birth days; forward predictions anchor SHA-256 hashes on Solana Devnet Memo every 6 hours.',
       rows: [
         { bin: '0.80 – 0.85', n: '138', pred: '83.2%', actual: '84.1%', gap: '+0.9 pts', cls: 'br-mint' },
-        { bin: '0.85 – 0.90', n: '95', pred: '87.9%', actual: '86.3%', gap: '-1.6 pts', cls: 'br-mint' },
+        { bin: '0.85 – 0.90', n: '95', pred: '88.2%', actual: '91.6%', gap: '+3.3 pts', cls: 'br-lav' },
         { bin: '0.90 – 0.95', n: '480', pred: '93.7%', actual: '91.7%', gap: '-2.0 pts', cls: 'br-mint' },
         { bin: '0.95 – 1.00', n: '665', pred: '97.8%', actual: '97.4%', gap: '-0.4 pts', cls: 'br-mint' },
         { bin: '7d Overall (13,464)', n: '13,464', pred: '0.00942 Brier', actual: 'vs 0.00956 base', gap: '+1.5% skill', cls: 'br-lav' }
@@ -167,8 +167,8 @@
         }
       ],
       bounds: [
-        { label: 'Registry Scale', value: '680,540+ pools recorded at birth', tone: 'mint' },
-        { label: 'Labelled Cohort', value: '79,165 pools w/ 15m candles', tone: 'mint' },
+        { label: 'Registry Scale', value: '732,000+ pools recorded at birth', tone: 'mint' },
+        { label: 'Labelled Cohort', value: '94,664 survivorship-free pools w/ 15m candles', tone: 'mint' },
         { label: 'Credential Hygiene', value: 'Server-only CoinGecko Pro key', tone: 'lav' }
       ],
       note: 'Highlight include_empty_intervals=true: without explicit zero-volume intervals, dead hours disappear and bias activity models.'
@@ -314,7 +314,7 @@
         {
           cap: 'Historical Birth Registry',
           screeners: 'Prunes dead meme tokens after days',
-          baserate: '680,540+ pools logged since birth + 79,165 cohort'
+          baserate: '732,000+ pools logged since birth + 94,664 cohort'
         },
         {
           cap: 'Feature Timing Integrity',
