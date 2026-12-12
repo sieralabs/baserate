@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "workspaces": [
+    "sdk"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces",
+    "test": "npm test --workspace @baserate/sdk"
+  },
+  "devDependencies": {}
+}

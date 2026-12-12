@@ -14,3 +14,8 @@ nohup.out
 web/cache/
 # droplet-only runbooks
 RUNBOOK.md
+
+# TypeScript SDK build outputs
+node_modules/
+sdk/dist/
+sdk/dist-test/
