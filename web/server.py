@@ -1300,12 +1300,21 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.path.split("?", 1)[0], ""
 
+    def _health_payload(self):
+        return {"ok": True, "model": "lookalike-v1", **self.service.stats()}
+
     def do_GET(self):
         started = time.time()
         self.status = None
         path, query = self._url()
         try:
-            if path == "/actions.json":
+            if path == "/health":
+                self._json(
+                    200,
+                    self._health_payload(),
+                    extra=[("Access-Control-Allow-Origin", "*")],
+                )
+            elif path == "/actions.json":
                 self._json(200, blink.actions_json(), extra=blink.ACTION_HEADERS)
             elif path == "/blink" or path.startswith("/blink/"):
                 if not self.book.allow(self.client()):
@@ -1553,9 +1562,7 @@ class Handler(BaseHTTPRequestHandler):
             if self._is_blink_path(path):
                 return self._blink_get(path, q)
             if path == "/api/health":
-                payload = {"ok": True, "model": "lookalike-v1",
-                           **self.service.stats()}
-                return self._json(200, payload, extra=cors)
+                return self._json(200, self._health_payload(), extra=cors)
             if path == "/api/featured":
                 items, stale = self.service.featured()
                 kh, ok = self._charge_key_headers(path, charge)
