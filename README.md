@@ -176,6 +176,91 @@ Both packages build from the repository root with `npm install && npm run build`
 
 ---
 
+## SDK + MCP Tutorial
+
+### 1. Install and build
+
+Clone the repository and build both workspace packages:
+
+```bash
+git clone https://github.com/sieralabs/baserate.git
+cd baserate
+npm install
+npm run build
+```
+
+To use the SDK from another local project, install the folder directly:
+
+```bash
+npm install /path/to/baserate/sdk
+```
+
+### 2. SDK quickstart
+
+Save this as `quickstart.mjs` in the repository root after the build, then run `node quickstart.mjs`:
+
+```js
+import { BaseRateClient } from "@baserate/sdk";
+
+const client = new BaseRateClient();
+
+const health = await client.health();
+console.log(`registry pools: ${health.registry_pools}`);
+
+const featured = await client.featured();
+const first = featured.items[0];
+if (!first) {
+  throw new Error("No featured pools are available right now");
+}
+
+const card = await client.score(first.pool.address);
+const dead24 = card.score.odds?.dead_next24h;
+console.log(`${card.pool.symbol ?? card.pool.address}: dead@24h ${dead24?.p ?? "hidden"} (N=${dead24?.n ?? 0})`);
+```
+
+The example uses the live public API by default. Pass `new BaseRateClient({ apiKey: "br_live_YOUR_KEY" })` only if you have a metered key; do not commit real keys.
+
+### 3. Run the MCP server
+
+After `npm install && npm run build`, start the stdio server from the repository root:
+
+```bash
+node mcp/dist/index.js
+```
+
+MCP client configuration (use the absolute path to your checkout):
+
+```json
+{
+  "mcpServers": {
+    "baserate": {
+      "command": "node",
+      "args": ["/absolute/path/to/baserate/mcp/dist/index.js"],
+      "env": {
+        "BASERATE_BASE_URL": "https://baserate.sieralabs.com"
+      }
+    }
+  }
+}
+```
+
+`BASERATE_BASE_URL` is optional because it defaults to the live service. Add `"BASERATE_API_KEY": "br_live_YOUR_KEY"` to `env` only when using a real metered key.
+
+### 4. MCP tools
+
+| Tool | Description |
+| --- | --- |
+| `baserate_health` | Get live service health, registry row counts, cohort counts, and held-out benchmark telemetry. |
+| `baserate_featured` | Get current featured pool cards with survival odds, paths, provenance, and cache status. |
+| `baserate_score` | Score a Solana DEX pool at its current age or a requested historical age. |
+| `baserate_pool` | Call the documented `/api/pool` alias for the same score response as `/api/score`. |
+| `baserate_ask` | Ask a supported plain-English cohort question and receive the deterministic answer and read-only SQL. |
+| `baserate_actions_json` | Get the Solana Actions mapping rules for Base Rate Blinks. |
+| `baserate_blink_metadata` | Get Base Rate Blink metadata, optionally for a specific token mint. |
+| `baserate_post_blink` | Run the read-only Blink action for a wallet account and token mint without requesting a transaction signature. |
+
+---
+
 ## Architecture
 
 ```text
