@@ -44,8 +44,8 @@ Built during the CoinGecko × Superteam Long Tail hackathon (December 2026). Fir
 
 | Benchmark & Dataset Metric | Live Verified Value | Scope & Source |
 | :--- | :--- | :--- |
-| **Birth Registry** | `680,540+` Solana pools recorded at birth | Continuous 5-min CoinGecko capture (`capture/capture_daemon.py` → `registry.db`) |
-| **Survivorship-Free Cohort** | `79,165` labelled pools with full 15m OHLCV | Closed-candle lookback without survivorship pruning |
+| **Birth Registry** | `732,000+` Solana pools recorded at birth | Continuous 5-min CoinGecko capture (`capture/capture_daemon.py` → `registry.db`; live count via `/api/health`) |
+| **Survivorship-Free Cohort** | `94,664+` survivorship-free labelled pools (`114,981` total cohort) | Closed-candle lookback without survivorship pruning |
 | **Held-Out 24h Brier Score** | `0.07363` vs `0.08211` baseline (**`+10.3%` skill**) | `1,483` unseen out-of-sample test births ([`docs/heldout-24h.json`](docs/heldout-24h.json)) |
 | **24h Calibration Accuracy** | `< 3 pts` error across every bin with `N ≥ 100` | Explicit `N < 300` censorship avoids thin-sample false confidence |
 | **Held-Out 7d Brier Score** | `0.00942` vs `0.00956` baseline (**`+1.5%` skill**) | `13,464` unseen 29 Nov test births ([`docs/heldout-7d.md`](docs/heldout-7d.md)); published miss on `0.85–0.90` (`N = 152`, `+3.8 pts`), while `0.90–0.95` (`+1.4 pts`) and `0.95–1.00` (`-0.3 pts`, 98% of pools) stay `< 3 pts` |
@@ -145,8 +145,8 @@ Public web cards and Blinks serve as an open distribution wedge; trading bots, c
 | :--- | :--- | :--- | :--- | :--- |
 | **Explorer Sandbox (`free`)** | `0 USDC` | `500 req/day` | `60 RPM` | Self-serve via Solflare SIWS (up to 3 active keys/wallet) |
 | **Pro 14-Day Trial (`pro_trial`)** | `0 USDC` (14d) | `50,000 req/day` | `300 RPM` | 1× wallet-gated instant trial via Solflare |
-| **Pro Agent API (`pro`)** | `10 USDC` | `50,000 req/day` | `300 RPM` | Mainnet USDC transfer (activates after finalized on-chain confirmation) |
-| **Enterprise High-Volume API (`enterprise`)** | `50 USDC` | `500,000 req/day` | `1,200 RPM` | Mainnet USDC transfer (activates after finalized on-chain confirmation; higher 500k/day & 1,200 RPM quota) |
+| **Pro Agent API (`pro`)** | `10 USDC` (one-time pass, no expiry) | `50,000 req/day` | `300 RPM` | Mainnet USDC transfer (activates after finalized on-chain confirmation) |
+| **Enterprise High-Volume API (`enterprise`)** | `50 USDC` (one-time pass, no expiry) | `500,000 req/day` | `1,200 RPM` | Mainnet USDC transfer (activates after finalized on-chain confirmation; higher 500k/day & 1,200 RPM quota) |
 
 > **Cached vs. Live CoinGecko Builds:** API-key daily and RPM ceilings govern `/api/ask`, `/api/featured`, and cached `/api/score` / `/api/pool` reads. Uncached live score builds requiring CoinGecko calls also share a per-IP burst budget (`10` initial live builds, refilling at `10/min`) with anonymous traffic and may return `429` during bursts even while key quota remains.
 

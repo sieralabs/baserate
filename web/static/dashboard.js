@@ -12,9 +12,9 @@
 
   const urlParams = new URLSearchParams(window.location.search);
   const PLAN_META = {
-    free: { name: 'Explorer Free Sandbox', price: '0 USDC', quota: '500 req/day · 60 RPM' },
-    pro: { name: 'Pro Agent API', price: '10 USDC', quota: '50,000 req/day · 300 RPM' },
-    enterprise: { name: 'Enterprise & Institutional', price: '50 USDC', quota: '500,000 req/day · 1,200 RPM' },
+    free: { name: 'Explorer Free Sandbox', price: '0 USDC · Forever', quota: '500 req/day · 60 RPM' },
+    pro: { name: 'Pro Agent API', price: '10 USDC (one-time pass)', quota: '50,000 req/day · 300 RPM' },
+    enterprise: { name: 'Enterprise & Institutional', price: '50 USDC (one-time pass)', quota: '500,000 req/day · 1,200 RPM' },
   };
   const planAlias = (urlParams.get('plan') || '').trim().toLowerCase();
   const rawTier = (urlParams.get('tier') || '').trim().toLowerCase();

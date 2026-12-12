@@ -846,6 +846,8 @@
     if (!opts.silent) {
       state.seq += 1;                         /* anything in flight loses the card */
       state.pendingSilent = null;
+      state.silentSeq += 1;                   /* abandon earlier background refresh so chip clicks update promptly */
+      state.silentBusy = false;
       if (state.loadCtl) {
         try { state.loadCtl.abort(); } catch (_) {}
         state.loadCtl = null;
