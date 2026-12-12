@@ -71,6 +71,14 @@ test("baseUrl rejects query and fragment components", () => {
     () => new BaseRateClient({ baseUrl: "https://api.example.test/prefix#tenant" }),
     /baseUrl must not include a query or fragment/,
   );
+  assert.throws(
+    () => new BaseRateClient({ baseUrl: "https://api.example.test/prefix?" }),
+    /baseUrl must not include a query or fragment/,
+  );
+  assert.throws(
+    () => new BaseRateClient({ baseUrl: "https://api.example.test/prefix#" }),
+    /baseUrl must not include a query or fragment/,
+  );
 });
 
 test("metered requests reject redirects before forwarding the API key", async () => {
