@@ -10,6 +10,7 @@
 2026-12-12 12:28 WIB — [sdk-mcp] — fixed first CodeRabbit SDK review round — nullable response types and redirect credential handling fixed; 15/15 SDK tests passed
 2026-12-12 12:40 WIB — [sdk-mcp] — fixed second CodeRabbit SDK security finding — metered API keys now require HTTPS base URLs; 16/16 SDK tests passed
 2026-12-12 13:16 WIB — [sdk-mcp] — rebased the MCP PR onto the current SDK branch after CodeRabbit reviewed a stale stacked head — MCP head now includes the HTTPS and redirect protections; review thread resolved
+2026-12-12 13:26 WIB — [sdk-mcp] — fixed the CodeRabbit deployment URL architecture finding and restacked MCP — query and fragment delimiters, including empty suffixes, are rejected; 17/17 SDK tests passed
 
 ## CodeRabbit findings
 
@@ -19,3 +20,4 @@
 - PR #11, `sdk/src/index.ts:275` — A configured HTTP base URL could send a metered API key in cleartext on the initial request — real security bug — non-empty API keys now require an HTTPS base URL, with documentation and a regression test.
 - PR #12, initial MCP review — no actionable comments were generated in the first completed review — no fix required.
 - PR #12, `RUNBOOK.md:18` — the runbook claimed HTTPS protection while the pre-rebase MCP head did not include the lower SDK fix — real stale-stack bug — cascading rebase applied so the current MCP head includes commit `9beecac` HTTPS enforcement; thread resolved.
+- PR #11, `sdk/src/index.ts` architecture review — a custom HTTPS deployment URL with a query or fragment could resolve metered requests outside the configured path prefix — real security bug — query and fragment delimiters, including empty suffixes, are rejected before URL normalization; regression tests cover the empty and non-empty forms.
