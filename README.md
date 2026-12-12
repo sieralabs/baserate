@@ -167,9 +167,12 @@ curl -sS -H "X-API-Key: br_live_YOUR_KEY" \
 
 ---
 
-## TypeScript SDK
+## TypeScript SDK & MCP Server
 
-[`sdk/`](sdk/) is a typed TypeScript client for the verified public API endpoints (`/api/health`, `/api/featured`, `/api/score`, `/api/pool`, `/api/ask`, `/actions.json`, and `/api/blink`), with mock-HTTP tests. It builds from the repository root with `npm install && npm run build`. Wallet-authenticated billing, key-management, and Solana relay endpoints are intentionally outside the SDK surface.
+- [`sdk/`](sdk/) — typed TypeScript client for the verified public API endpoints (`/api/health`, `/api/featured`, `/api/score`, `/api/pool`, `/api/ask`, `/actions.json`, and `/api/blink`), with mock-HTTP tests.
+- [`mcp/`](mcp/) — stdio MCP server exposing those endpoints as MCP tools, with a client configuration snippet.
+
+Both packages build from the repository root with `npm install && npm run build`. Wallet-authenticated billing, key-management, and Solana relay endpoints are intentionally outside the SDK surface.
 
 ---
 

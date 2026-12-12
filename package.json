@@ -1,7 +1,8 @@
 {
   "private": true,
   "workspaces": [
-    "sdk"
+    "sdk",
+    "mcp"
   ],
   "scripts": {
     "build": "npm run build --workspaces",
