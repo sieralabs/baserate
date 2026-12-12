@@ -71,7 +71,7 @@
           <span class="code-title">Terminal · install and build</span>
           <button class="copy" type="button" data-copy-target="code-install">Copy</button>
         </div>
-        <pre><code id="code-install">git clone https://github.com/sieralabs/baserate.git
+        <pre tabindex="0"><code id="code-install">git clone https://github.com/sieralabs/baserate.git
 cd baserate
 npm install
 npm run build</code></pre>
@@ -83,7 +83,7 @@ npm run build</code></pre>
           <span class="code-title">Terminal · use from another project</span>
           <button class="copy" type="button" data-copy-target="code-local-install">Copy</button>
         </div>
-        <pre><code id="code-local-install">npm install /path/to/baserate/sdk</code></pre>
+        <pre tabindex="0"><code id="code-local-install">npm install /path/to/baserate/sdk</code></pre>
       </div>
       <div class="sdk-step">
         <span class="sdk-kicker">Local package</span>
@@ -104,7 +104,7 @@ npm run build</code></pre>
         <span class="code-title">quickstart.mjs · live API example</span>
         <button class="copy" type="button" data-copy-target="code-quickstart">Copy</button>
       </div>
-      <pre><code id="code-quickstart">import { BaseRateClient } from &quot;@baserate/sdk&quot;;
+      <pre tabindex="0"><code id="code-quickstart">import { BaseRateClient } from &quot;@baserate/sdk&quot;;
 
 const client = new BaseRateClient();
 
@@ -145,7 +145,7 @@ console.log(`${card.pool.symbol ?? card.pool.address}: dead@24h ${dead24?.p ?? &
           <span class="code-title">Terminal · run MCP server</span>
           <button class="copy" type="button" data-copy-target="code-mcp-run">Copy</button>
         </div>
-        <pre><code id="code-mcp-run">node mcp/dist/index.js</code></pre>
+        <pre tabindex="0"><code id="code-mcp-run">node mcp/dist/index.js</code></pre>
       </div>
     </div>
     <div class="code-card">
@@ -153,7 +153,7 @@ console.log(`${card.pool.symbol ?? card.pool.address}: dead@24h ${dead24?.p ?? &
         <span class="code-title">MCP client configuration</span>
         <button class="copy" type="button" data-copy-target="code-mcp-config">Copy</button>
       </div>
-      <pre><code id="code-mcp-config">{
+      <pre tabindex="0"><code id="code-mcp-config">{
   &quot;mcpServers&quot;: {
     &quot;baserate&quot;: {
       &quot;command&quot;: &quot;node&quot;,
