@@ -1271,6 +1271,8 @@ class Handler(BaseHTTPRequestHandler):
             rel = "dashboard.html"
         elif path in ("/pitch", "/pitch/"):
             rel = "pitch.html"
+        elif path in ("/sdk-mcp", "/sdk-mcp/"):
+            rel = "sdk-mcp.html"
         else:
             rel = path.lstrip("/") or "index.html"
         full = os.path.realpath(os.path.join(STATIC, rel))
