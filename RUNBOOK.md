@@ -7,7 +7,11 @@
 2026-12-12 11:55 WIB — [sdk-mcp] — fixed four Devin Review SDK findings — fetch receiver, metered API-key scoping, required Blink mint, and custom baseUrl path handling; 13/13 SDK tests passed
 2026-12-12 11:58 WIB — [sdk-mcp] — reran MCP stdio e2e after SDK review fixes — 8 tools listed and baserate_health returned ok=true with registry_pools=732231 and cohort_pools=114981
 2026-12-12 12:04 WIB — [sdk-mcp] — fixed MCP bin linking on clean installs — committed executable shim, clean npm install linked baserate-mcp, build passed, and bin listed 8 tools
+2026-12-12 12:28 WIB — [sdk-mcp] — fixed first CodeRabbit SDK review round — nullable response types and redirect credential handling fixed; 15/15 SDK tests passed
 
 ## CodeRabbit findings
 
-No CodeRabbit findings completed yet.
+- PR #11, `sdk/src/index.ts:54-55` — Pool `name` and `symbol` can be explicit null but were typed only as optional strings — real bug — typed both as `string | null` and added a compile-time nullable payload regression test.
+- PR #11, `sdk/src/index.ts:157-160` — Health heldout metric fields can be explicit null but were typed only as optional numbers — real bug — typed all four as `number | null` and added a compile-time nullable payload regression test.
+- PR #11, `sdk/src/index.ts` architecture review — Metered requests could forward `x-api-key` through a cross-origin redirect — real bug — metered requests now use `redirect: "error"`, the behavior is documented, and a regression test checks the redirect mode.
+- PR #12, MCP review — No actionable comments were generated in the completed review — no fix required.
