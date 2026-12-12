@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { BaseRateApiError, BaseRateClient } from "../src/index.js";
+import type { HealthResponse, PoolInfo } from "../src/index.js";
 
 type FetchCall = {
   url: string;
@@ -53,6 +54,33 @@ test("metered data endpoints forward the API key", async () => {
   assert.equal(headers.get("x-api-key"), "br_live_test");
 });
 
+test("metered requests reject redirects before forwarding the API key", async () => {
+  const { fetchMock, calls } = mockFetch({ ok: true, generated_at: "now", pool: {}, score: {}, path: null });
+  const client = new BaseRateClient({ baseUrl: "https://api.example.test", apiKey: "br_live_test", fetch: fetchMock });
+
+  await client.score("pool-address");
+
+  assert.equal(calls[0]?.init?.redirect, "error");
+});
+
+test("nullable pool and health metric fields match the API payload types", () => {
+  const pool: PoolInfo = { address: "pool-address", name: null, symbol: null };
+  const health: HealthResponse = {
+    ok: true,
+    model: "lookalike-v1",
+    registry_pools: 1,
+    cohort_pools: 1,
+    cohort_unbiased: 1,
+    heldout_brier: null,
+    heldout_baseline_brier: null,
+    heldout_skill_pct: null,
+    heldout_n: null,
+  };
+
+  assert.equal(pool.name, null);
+  assert.equal(health.heldout_brier, null);
+});
+
 test("Actions and Blink endpoints do not forward the API key", async () => {
   const { fetchMock, calls } = mockFetch({ rules: [] });
   const client = new BaseRateClient({ baseUrl: "https://api.example.test", apiKey: "br_live_test", fetch: fetchMock });
@@ -62,6 +90,7 @@ test("Actions and Blink endpoints do not forward the API key", async () => {
 
   for (const call of calls) {
     assert.equal((call.init?.headers as Headers).get("x-api-key"), null);
+    assert.equal(call.init?.redirect, undefined);
   }
 });
 

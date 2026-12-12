@@ -77,6 +77,8 @@ Anonymous requests use the service's public limits. If you have a Base Rate API 
 const client = new BaseRateClient({ apiKey: "br_live_YOUR_KEY" });
 ```
 
+Metered requests that carry `x-api-key` reject redirects instead of forwarding the key to a redirect target; use the final deployment URL in `baseUrl`.
+
 A custom deployment or test server can be selected with `baseUrl`:
 
 ```ts

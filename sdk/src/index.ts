@@ -51,8 +51,8 @@ export interface ScoreFeatures {
 
 export interface PoolInfo {
   address: string;
-  name?: string;
-  symbol?: string;
+  name?: string | null;
+  symbol?: string | null;
   launchpad?: string;
   created_at?: string;
   age_hours?: number;
@@ -154,10 +154,10 @@ export interface HealthResponse {
   cohort_unbiased: number;
   stats_stale?: boolean;
   stats_collected_at?: string;
-  heldout_brier?: number;
-  heldout_baseline_brier?: number;
-  heldout_skill_pct?: number;
-  heldout_n?: number;
+  heldout_brier?: number | null;
+  heldout_baseline_brier?: number | null;
+  heldout_skill_pct?: number | null;
+  heldout_n?: number | null;
 }
 
 export interface ActionsJsonRule {
@@ -269,12 +269,15 @@ export class BaseRateClient {
     if (init.body && !headers.has("content-type")) {
       headers.set("content-type", "application/json");
     }
-    if (this.apiKey && acceptsMeteredApiKey(path)) {
-      headers.set("x-api-key", this.apiKey);
+    const apiKey = this.apiKey;
+    const sendApiKey = apiKey !== undefined && apiKey.length > 0 && acceptsMeteredApiKey(path);
+    if (sendApiKey) {
+      headers.set("x-api-key", apiKey);
     }
 
     const response = await this.fetchImpl(new URL(path.replace(/^\/+/, ""), `${this.baseUrl}/`), {
       ...init,
+      ...(sendApiKey ? { redirect: "error" as const } : {}),
       headers,
     });
     const text = await response.text();
