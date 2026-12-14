@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/be49c6c6-759a-45c6-a1da-64a44c89130f
 <p>
   <a href="https://www.coingecko.com/en/api"><img src="https://img.shields.io/badge/Data-CoinGecko_Pro_API-8DC63F?style=flat-square&logo=coingecko&logoColor=white" alt="CoinGecko Pro API" /></a>
   <a href="https://solana.com"><img src="https://img.shields.io/badge/Solana-Mainnet_USDC_%2B_Devnet_Memo-9945FF?style=flat-square&logo=solana&logoColor=white" alt="Solana" /></a>
-  <a href="#verify--tests"><img src="https://img.shields.io/badge/Core_Tests-243%2F243_Passing-10b981?style=flat-square" alt="Tests Passing" /></a>
+  <a href="#verify--tests"><img src="https://img.shields.io/badge/Core_Tests-259%2F259_Passing-10b981?style=flat-square" alt="Tests Passing" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12_(Stdlib_%2B_PyNaCl)-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License: MIT" /></a>
 </p>
@@ -312,11 +312,20 @@ set -a && source .env && set +a
 
 ### 2. Initialize Sample Registry or Real Data
 
-Choose one of the two paths below:
+Choose one of the paths below:
 
-#### Path A — Prebuilt `registry.db` (no `E2B_API_KEY` required)
+#### Path A — Empty Local Registry (Zero External Keys / UI, Docs & Auth Explorer)
 
-If you already built or pulled a `registry.db`, place it at `./data/registry.db`, write your CoinGecko Pro key into `./data/coingecko-api-key` for live scoring, skip `capture/sweep_driver.py` and the E2B/OHLCV backfill steps below, and jump directly to **Step 3**:
+Initialize an empty local SQLite registry with all schema tables (`pools`, `ohlcv_candles`, `pool_cohort`, `pool_features`, `pool_outcomes`) without needing `E2B_API_KEY` or `CG_API_KEY`, then continue directly to **Step 3** (pass `--no-warm` if `./data/coingecko-api-key` is absent, and select **Current origin** (`/`) in the Swagger UI `Servers` dropdown on `/api/docs` before clicking **Try it out** so requests stay on your local server):
+
+```bash
+mkdir -p ./data
+python3 -c "from capture import registry; from features import builder; con = registry.connect('./data/registry.db'); builder.ensure_schema(con); con.close()"
+```
+
+#### Path B — Prebuilt `registry.db` (no `E2B_API_KEY` required)
+
+If you already built or pulled a populated `registry.db`, place it at `./data/registry.db`, write your CoinGecko Pro key into `./data/coingecko-api-key` for live scoring, skip `capture/sweep_driver.py` and the E2B/OHLCV backfill steps below, and jump directly to **Step 3**:
 
 ```bash
 mkdir -p ./data
@@ -324,7 +333,7 @@ cp /path/to/prebuilt/registry.db ./data/registry.db
 (umask 077 && printf '%s\n' "$CG_API_KEY" > ./data/coingecko-api-key)
 ```
 
-#### Path B — Backfill from CoinGecko via E2B Sandbox
+#### Path C — Backfill from CoinGecko via E2B Sandbox
 
 Requires both `E2B_API_KEY` and `CG_API_KEY`:
 
@@ -348,7 +357,7 @@ python3 features/builder.py build --registry ./data/registry.db
 ### 3. Run the Web Server, Developer Console & Blinks
 
 ```bash
-# Development server (local HTTP)
+# Development server (local HTTP; add --no-warm and omit --key-file if using Path A without CG_API_KEY)
 python3 web/server.py --registry ./data/registry.db --key-file ./data/coingecko-api-key --port 3000
 ```
 
@@ -376,7 +385,7 @@ Run the core web, billing, NL-SQL, Telegram bot, and lookalike engine test suite
 python3 -m unittest tests.test_web tests.test_ask tests.test_bot tests.test_engine
 ```
 
-Latest verification run on the host with headless Chromium and Playwright installed: **`Ran 243 tests ... OK`** (covers PyNaCl Ed25519 SIWS auth, Mainnet USDC settlement verification, API quota enforcement, 14-day Pro trial guards, `/api/score`, `/api/ask`, `/api/blink`, Telegram formatting, and Playwright `TestBrowser`; note that `TestBrowser` skips automatically when Playwright or Chromium is unavailable), and the full suite via `python3 -m unittest discover -s tests` (including `tests/test_features.py` and `tests/test_engine_cohort.py`) passes **`Ran 259 tests ... OK`**. You can run the Playwright UI suite explicitly with:
+Latest verification run on the VPS host with headless Chromium and Playwright installed: **`Ran 259 tests ... OK`** across `tests.test_web`, `tests.test_ask`, `tests.test_bot`, and `tests.test_engine` (covers PyNaCl Ed25519 SIWS auth, Mainnet USDC settlement verification, API quota enforcement, 14-day Pro trial guards, `/api/score`, `/api/ask`, `/api/blink`, `/docs`, `/api/docs`, `/api/docs/json`, Telegram formatting, and Playwright `TestBrowser`; note that `TestBrowser` skips automatically when Playwright or Chromium is unavailable). You can run the Playwright UI suite explicitly with:
 
 ```bash
 python3 -m unittest tests.test_web.TestBrowser
