@@ -4908,6 +4908,47 @@ class TestKeysHTTP(_TestAPIBase):
             html = raw.decode("utf-8")
             self.assertGreaterEqual(html.count('href="/pitch"'), 2)
 
+    def test_docs_and_openapi_routes(self):
+        for route in ("/docs", "/docs/"):
+            status, headers, raw = self.get(route)
+            self.assertEqual(status, 200)
+            self.assertIn("text/html", headers.get("content-type", ""))
+            html = raw.decode("utf-8")
+            self.assertIn("Base Rate Documentation", html)
+            self.assertIn('href="/api/docs"', html)
+            self.assertIn('class="mobile-dock"', html)
+
+        status, headers, raw = self.get("/api/docs")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers.get("content-type", ""))
+        swagger_html = raw.decode("utf-8")
+        self.assertIn("SwaggerUIBundle", swagger_html)
+        self.assertIn('url: "/api/docs/json"', swagger_html)
+
+        status, headers, raw = self.get("/api/docs/json")
+        self.assertEqual(status, 200)
+        self.assertIn("application/json", headers.get("content-type", ""))
+        spec = json.loads(raw)
+        self.assertEqual(spec["openapi"], "3.0.3")
+        for expected_path in (
+            "/api/health",
+            "/api/featured",
+            "/api/score",
+            "/api/pool",
+            "/api/ask",
+            "/actions.json",
+            "/api/blink",
+            "/api/keys",
+            "/api/billing/intent",
+            "/api/billing/confirm",
+            "/api/docs",
+            "/api/docs/json",
+        ):
+            self.assertIn(expected_path, spec["paths"])
+        rotate_schema = spec["paths"]["/api/keys/rotate"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        self.assertIn({"required": ["key_id"]}, rotate_schema.get("anyOf", []))
+        self.assertIn({"required": ["id"]}, rotate_schema.get("anyOf", []))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

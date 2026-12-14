@@ -149,6 +149,7 @@ def keystore_db_path(cache_dir=None, state_dir=None):
 
 import blink                                       # noqa: E402
 import keys                                        # noqa: E402
+import openapi                                     # noqa: E402
 from service import FEATURED_REFRESH_S, CardService   # noqa: E402
 
 REFRESH_S = FEATURED_REFRESH_S
@@ -1269,6 +1270,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "not_found", "no such asset")
         if path in ("/dashboard", "/dashboard/"):
             rel = "dashboard.html"
+        elif path in ("/docs", "/docs/"):
+            rel = "docs.html"
         elif path in ("/pitch", "/pitch/"):
             rel = "pitch.html"
         elif path in ("/sdk-mcp", "/sdk-mcp/"):
@@ -1381,7 +1384,8 @@ class Handler(BaseHTTPRequestHandler):
             return "GET, HEAD, OPTIONS"
         if path == "/api/blink" or path.startswith("/api/blink/"):
             return "GET, HEAD, POST, OPTIONS"
-        if path in ("/api/score", "/api/pool", "/api/ask", "/api/featured"):
+        if path in ("/api/score", "/api/pool", "/api/ask", "/api/featured",
+                    "/api/docs", "/api/docs/json"):
             return "GET, HEAD, OPTIONS"
         if path in KEY_ROUTE_METHODS:
             return KEY_ROUTE_METHODS[path]
@@ -1474,7 +1478,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(204, b"", "application/json",
                        extra=blink.ACTION_HEADERS + [
                            ("Allow", self._allow_for_path(path))])
-        elif path in ("/api/score", "/api/pool", "/api/ask", "/api/featured"):
+        elif path in ("/api/score", "/api/pool", "/api/ask", "/api/featured",
+                      "/api/docs", "/api/docs/json"):
             self._send(204, b"", "application/json",
                        extra=DATA_KEY_CORS + [("Allow", self._allow_for_path(path))])
         elif path in KEY_ROUTE_METHODS:
@@ -1559,6 +1564,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._blink_get(path, q)
             if path in ("/health", "/api/health"):
                 return self._json(200, self._health_payload(), extra=cors)
+            if path == "/api/docs":
+                return self._send(
+                    200,
+                    openapi.render_swagger_html().encode("utf-8"),
+                    "text/html; charset=utf-8",
+                    cache="no-cache",
+                )
+            if path == "/api/docs/json":
+                return self._json(200, openapi.OPENAPI_SPEC, extra=DATA_KEY_CORS)
             if path == "/api/featured":
                 items, stale = self.service.featured()
                 kh, ok = self._charge_key_headers(path, charge)
