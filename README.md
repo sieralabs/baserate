@@ -15,11 +15,25 @@ https://github.com/user-attachments/assets/be49c6c6-759a-45c6-a1da-64a44c89130f
 </p>
 
 <p>
+  <a href="https://baserate.sieralabs.com/docs"><img src="https://img.shields.io/badge/Handbook-Technical_Docs-0ea5e9?style=flat-square" alt="Technical Handbook" /></a>
+  <a href="https://baserate.sieralabs.com/api/docs"><img src="https://img.shields.io/badge/API_Docs-OpenAPI_%2F_Swagger_UI-85EA2D?style=flat-square&logo=swagger&logoColor=black" alt="OpenAPI / Swagger UI" /></a>
+  <a href="https://baserate.sieralabs.com/api/docs/json"><img src="https://img.shields.io/badge/OpenAPI-3.0.3_JSON-38bdf8?style=flat-square" alt="OpenAPI 3.0.3 JSON" /></a>
+  <a href="https://baserate.sieralabs.com/pitch"><img src="https://img.shields.io/badge/Pitch_Deck-10_Slides-f59e0b?style=flat-square" alt="10-Slide Pitch Deck" /></a>
+</p>
+
+<p>
   <a href="https://www.coingecko.com/en/api"><img src="https://img.shields.io/badge/Data-CoinGecko_Pro_API-8DC63F?style=flat-square&logo=coingecko&logoColor=white" alt="CoinGecko Pro API" /></a>
   <a href="https://solana.com"><img src="https://img.shields.io/badge/Solana-Mainnet_USDC_%2B_Devnet_Memo-9945FF?style=flat-square&logo=solana&logoColor=white" alt="Solana" /></a>
   <a href="#verify--tests"><img src="https://img.shields.io/badge/Core_Tests-259%2F259_Passing-10b981?style=flat-square" alt="Tests Passing" /></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12_(Stdlib_%2B_PyNaCl)-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow?style=flat-square" alt="License: MIT" /></a>
+</p>
+
+<p>
+  <a href="https://baserate.sieralabs.com/docs">Technical Handbook</a> ·
+  <a href="https://baserate.sieralabs.com/api/docs">OpenAPI / Swagger UI</a> ·
+  <a href="https://baserate.sieralabs.com/api/docs/json">OpenAPI 3.0.3 JSON</a> ·
+  <a href="https://baserate.sieralabs.com/pitch">10-Slide Pitch Deck</a>
 </p>
 
 <p>
@@ -61,6 +75,10 @@ Built during the CoinGecko × Superteam Long Tail hackathon (December 2026). Fir
 | **Developer Console (`/dashboard`)** | [baserate.sieralabs.com/dashboard](https://baserate.sieralabs.com/dashboard) | Solflare Ed25519 SIWS login, Free Sandbox keys, 14-day Pro Trial & Mainnet USDC checkout |
 | **Solana Actions / Blinks** | [baserate.sieralabs.com/actions.json](https://baserate.sieralabs.com/actions.json) | Token-mint odds preview (`GET/POST /api/blink`) for Blink-compatible Solana clients |
 | **Live Health & Proof Telemetry** | [baserate.sieralabs.com/api/health](https://baserate.sieralabs.com/api/health) | Real-time registry SQLite row counts + out-of-sample held-out Brier stats |
+| **Technical Handbook (`/docs`)** | [baserate.sieralabs.com/docs](https://baserate.sieralabs.com/docs) | Technical Handbook covering survival methodology, zero-lookahead features & calibration proofs |
+| **OpenAPI / Swagger UI (`/api/docs`)** | [baserate.sieralabs.com/api/docs](https://baserate.sieralabs.com/api/docs) | Interactive OpenAPI / Swagger UI explorer for all public & metered Base Rate endpoints |
+| **OpenAPI 3.0.3 JSON (`/api/docs/json`)** | [baserate.sieralabs.com/api/docs/json](https://baserate.sieralabs.com/api/docs/json) | Machine-readable OpenAPI 3.0.3 JSON specification for SDKs, agents & client codegen |
+| **10-Slide Pitch Deck (`/pitch`)** | [baserate.sieralabs.com/pitch](https://baserate.sieralabs.com/pitch) | 10-Slide Pitch Deck covering the survivorship bias problem, dataset moat, architecture & business model |
 | **Telegram Bot** | [@baserate_solana_bot](https://t.me/baserate_solana_bot) | Instant mobile lookup for any Solana token mint or pool address |
 
 ---
@@ -159,7 +177,7 @@ curl -sS "https://baserate.sieralabs.com/api/health"
 
 # Score any Solana DEX pool (with optional API key metering headers)
 curl -sS -H "X-API-Key: br_live_YOUR_KEY" \
-  "https://baserate.sieralabs.com/api/score?address=3W7gugHENhZdMQZNXreqceS1aSZrcyxT4wfkcLqhqJG5m"
+  "https://baserate.sieralabs.com/api/score?address=DkgGgYzmMA7ZodNeBLdpTZoPkZQUupaSfRyXb21pPK1C"
 
 # Deterministic Natural-Language -> Read-Only SQL Cohort Query
 curl -sS -H "X-API-Key: br_live_YOUR_KEY" \
