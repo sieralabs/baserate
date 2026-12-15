@@ -249,7 +249,7 @@
         }
       ],
       curlCmd:
-        'curl -sS -H "X-API-Key: br_live_YOUR_KEY" \\\n  "https://baserate.sieralabs.com/api/score?address=3W7gugHENhZdMQZNXreqceS1aSZrcyxT4wfkcLqhqJG5m"',
+        'curl -sS -H "X-API-Key: br_live_YOUR_KEY" \\\n  "https://baserate.sieralabs.com/api/score?address=DkgGgYzmMA7ZodNeBLdpTZoPkZQUupaSfRyXb21pPK1C"',
       sampleJson: `{
   "launchpad": "pump-fun",
   "age_hours": 6.68,
